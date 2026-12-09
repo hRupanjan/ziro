@@ -155,3 +155,36 @@ def test_entry_point_key_source(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(cs.KEY_SOURCE_ENV, "nope")
     with pytest.raises(secrets_mod.SecretStoreError, match="not keyring, passphrase"):
         cs.EncryptedFileStore(store.home).get("X_API_KEY")
+
+
+# -- 5. migration offer -----------------------------------------------------------------------------
+
+
+def _plaintext_key() -> None:
+    from ziro.state.env_store import user_env_path
+
+    p = user_env_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("OPENROUTER_API_KEY=sk-plain\nOPENROUTER_MODEL=m\n")
+
+
+def test_accepting_the_offer_moves_the_keys_and_keeps_a_backup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.state.env_store import read_env_file, user_env_path
+    from ziro_cli.cli import secrets as cli
+    from ziro_cli.secrets_store import default_store
+
+    _plaintext_key()
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    lines = cli.offer_migration(lambda _: "")
+    assert any("Moved OPENROUTER_API_KEY" in line for line in lines)
+    assert read_env_file() == {"OPENROUTER_MODEL": "m"} and default_store().get("OPENROUTER_API_KEY") == "sk-plain"
+    assert "sk-plain" in user_env_path().with_name(".env.bak").read_text()
+
+
+def test_declining_is_remembered(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro_cli.cli import secrets as cli
+
+    _plaintext_key()
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    assert "Not moved" in cli.offer_migration(lambda _: "n")[0]
+    assert cli.offer_migration(lambda _: pytest.fail("asked twice")) == []

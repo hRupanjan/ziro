@@ -553,6 +553,10 @@ async def chat(
             secret_notice = await asyncio.to_thread(plaintext_key_notice)
             if secret_notice:  # F57: keys still in plaintext, and the command that encrypts them
                 console.print(secret_notice, style="yellow", markup=False)
+                from ziro_cli.cli.secrets import offer_migration
+
+                for line in await asyncio.to_thread(offer_migration, input):
+                    console.print(line, style="dim", markup=False)
             # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
             # show its prior chat history so resuming isn't indistinguishable from
             # starting over. A no-op on an empty/unknown thread.

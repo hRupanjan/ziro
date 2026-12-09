@@ -11,6 +11,7 @@ import base64
 import getpass
 import secrets as _random
 import sys
+from collections.abc import Callable
 
 from ziro.secrets import SecretStoreError
 from ziro_cli.secrets_store import STORES_ENV, EncryptedFileStore, default_store, source_names
@@ -55,9 +56,45 @@ def _migrate() -> int:
     store = default_store()
     for name, value in found.items():
         store.set(name, value)  # raises before the file is touched
+    backup = env_path.with_name(env_path.name + ".bak")
+    backup.write_bytes(env_path.read_bytes())  # the user deletes it once the store works for them
+    backup.chmod(0o600)
     persist_env(dict.fromkeys(found, ""), path=env_path)  # an explicit path writes the file only
-    print(f"Moved {', '.join(sorted(found))} from {env_path} into {store.path}.")
+    print(f"Moved {', '.join(sorted(found))} from {env_path} into {store.path}. "
+          f"A copy of the old file is in {backup}; delete it once ziro works.")
     return 0
+
+
+DECLINED_FILE = ".secrets-migrate-declined"
+
+
+def offer_migration(ask: Callable[[str], str]) -> list[str]:
+    """F57 item 10: at an interactive launch, offer once to move this home's plaintext provider keys
+    into the store. A "no" is remembered in the home, so the offer does not repeat; the launch
+    notice and ``ziro config doctor`` keep saying the keys are in plaintext."""
+    from ziro.core.paths import resolve_user_root
+    from ziro_cli.secrets_store import store_available
+
+    declined = resolve_user_root() / DECLINED_FILE
+    if declined.exists() or not sys.stdin.isatty() or not store_available():
+        return []
+    try:
+        answer = ask("Move these keys into the encrypted store now? [Y/n] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return []
+    if answer not in ("", "y", "yes"):
+        declined.write_text("declined\n")
+        return [f"Not moved. Run `ziro secrets migrate` any time (delete {declined} to be asked again)."]
+    import contextlib
+    import io
+
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            _migrate()
+    except SecretStoreError as exc:
+        return [f"Not moved: {exc}"]
+    return out.getvalue().splitlines()
 
 
 def main(argv: list[str] | None = None) -> int:
