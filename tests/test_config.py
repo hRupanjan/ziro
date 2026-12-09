@@ -135,8 +135,11 @@ def test_langfuse_creds_resolve_dynamically_at_call_time(monkeypatch):
     )
     handler = config.get_langfuse_handler()
     assert isinstance(handler, _FakeHandler)
+    from ziro.core.config import _langfuse_mask
+
     assert seen["init"] == {
         "public_key": "pk-live", "secret_key": "sk-live", "host": "https://example.test",
+        "mask": _langfuse_mask,  # F57: secret values are redacted before a trace leaves
     }
 
     # Rotate mid-"session" — no reload(), no restart — the very next call picks it up.

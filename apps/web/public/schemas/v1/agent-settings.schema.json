@@ -2522,6 +2522,14 @@
           "default": null,
           "title": "Sandbox Launcher"
         },
+        "secrets": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Secrets",
+          "type": "array"
+        },
         "session": {
           "default": "oneshot",
           "enum": [
@@ -2961,6 +2969,24 @@
           "title": "Env",
           "type": "object"
         },
+        "secrets": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Secret names granted to the process: each value is read from the secret store into its environment. Nothing else from the store or the shell's keys reaches it.",
+          "title": "Secrets"
+        },
         "timeout_s": {
           "anyOf": [
             {
@@ -3069,6 +3095,24 @@
           "description": "Extra environment variables for the process.",
           "title": "Env",
           "type": "object"
+        },
+        "secrets": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Secret names granted to the process: each value is read from the secret store into its environment. Nothing else from the store or the shell's keys reaches it.",
+          "title": "Secrets"
         },
         "timeout_s": {
           "anyOf": [
