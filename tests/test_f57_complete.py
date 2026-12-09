@@ -108,3 +108,50 @@ def test_index_records_names_never_values(tmp_path, capsys: pytest.CaptureFixtur
     text = index_path().read_text()
     assert "OPENROUTER_API_KEY" in text and "sk-value-not-to-leak" not in text
     assert homes_main() == 0 and "OPENROUTER_API_KEY" in capsys.readouterr().out
+
+
+# -- 4. key sources ---------------------------------------------------------------------------------
+
+
+def test_passphrase_source_round_trips_without_a_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
+    import keyring
+    from keyring.backends import fail
+    from ziro_cli import secrets_store as cs
+
+    keyring.set_keyring(fail.Keyring())
+    monkeypatch.setenv(cs.KEY_SOURCE_ENV, "passphrase")
+    monkeypatch.setenv(cs.PASSPHRASE_ENV, "correct horse")
+    cs.capture_env_key()
+    assert cs.PASSPHRASE_ENV not in __import__("os").environ and cs.store_available()
+    store = cs.EncryptedFileStore(cs.default_store().home)
+    store.set("OPENROUTER_API_KEY", "sk-1")
+    assert cs.EncryptedFileStore(store.home).get("OPENROUTER_API_KEY") == "sk-1"
+    monkeypatch.setattr(cs, "_passphrase", "wrong")
+    with pytest.raises(secrets_mod.SecretStoreError):
+        cs.EncryptedFileStore(store.home).get("OPENROUTER_API_KEY")
+
+
+def test_entry_point_key_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro_cli import secrets_store as cs
+
+    class Source:
+        def __init__(self, home) -> None:
+            pass
+
+        def data_key(self, create: bool) -> bytes:
+            return b"k" * 32
+
+    class EP:
+        name = "kms"
+
+        def load(self):
+            return Source
+
+    monkeypatch.setattr("importlib.metadata.entry_points", lambda group: [EP()] if group == "ziro.key_sources" else [])
+    monkeypatch.setenv(cs.KEY_SOURCE_ENV, "kms")
+    store = cs.EncryptedFileStore(cs.default_store().home)
+    store.set("X_API_KEY", "v")
+    assert cs.EncryptedFileStore(store.home).get("X_API_KEY") == "v"
+    monkeypatch.setenv(cs.KEY_SOURCE_ENV, "nope")
+    with pytest.raises(secrets_mod.SecretStoreError, match="not keyring, passphrase"):
+        cs.EncryptedFileStore(store.home).get("X_API_KEY")

@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets as _random
+import sys
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -65,18 +66,82 @@ def _check_name(name: str) -> None:
 _env_key = ""  # ZIRO_SECRETS_KEY once capture_env_key has moved it out of os.environ
 
 
+KEY_SOURCE_ENV = "ZIRO_SECRETS_KEY_SOURCE"  # keyring (default) | passphrase | env | a ziro.key_sources entry point
+PASSPHRASE_ENV = "ZIRO_SECRETS_PASSPHRASE"
+SALT_FILE = "secrets.salt"
+_passphrase = ""  # moved here from PASSPHRASE_ENV, or typed once
+
+
+def key_source() -> str:
+    return (os.environ.get(KEY_SOURCE_ENV) or "keyring").strip().lower()
+
+
+def _passphrase_key(home: Path, *, create: bool) -> bytes:
+    """scrypt over a per-home salt. The passphrase comes from ``ZIRO_SECRETS_PASSPHRASE`` (moved out of
+    the environment at startup) or a hidden prompt, asked once per process."""
+    global _passphrase
+    import getpass
+    import hashlib
+
+    salt_path = home / SALT_FILE
+    try:
+        salt = salt_path.read_bytes()
+    except FileNotFoundError:
+        if not create:
+            raise SecretStoreError(f"{salt_path} is missing, so the passphrase key cannot be derived") from None
+        salt = _random.token_bytes(16)
+        home.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(salt_path, base64.urlsafe_b64encode(salt).decode())
+    else:
+        salt = base64.urlsafe_b64decode(salt)
+    if not _passphrase:
+        if not sys.stdin.isatty():
+            raise SecretStoreError(f"{KEY_SOURCE_ENV}=passphrase needs {PASSPHRASE_ENV} or a terminal to ask on")
+        _passphrase = getpass.getpass(f"Passphrase for the ziro secrets in {home}: ")
+        if not _passphrase:
+            raise SecretStoreError("no passphrase given")
+    return hashlib.scrypt(_passphrase.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 2**20, dklen=32)
+
+
+def _entry_point_key(name: str, home: Path, *, create: bool) -> bytes:
+    """A ``ziro.key_sources`` entry point: a factory ``(home) -> object`` whose
+    ``data_key(create: bool) -> bytes`` returns the 32-byte key (a KMS or Vault transit unwrap)."""
+    from importlib.metadata import entry_points
+
+    found = [ep for ep in entry_points(group="ziro.key_sources") if ep.name == name]
+    if not found:
+        raise SecretStoreError(f"{KEY_SOURCE_ENV}={name!r} is not keyring, passphrase, env or an installed key source")
+    try:
+        key = found[0].load()(home).data_key(create)
+    except SecretStoreError:
+        raise
+    except Exception as exc:  # noqa: BLE001, a third-party source: its type only, the message may quote data
+        raise SecretStoreError(f"key source {name} failed ({type(exc).__name__})") from None
+    if not isinstance(key, bytes) or len(key) != 32:
+        raise SecretStoreError(f"key source {name} did not return a 32-byte key")
+    return key
+
+
 def capture_env_key() -> None:
     """Move ``ZIRO_SECRETS_KEY`` from ``os.environ`` into this process's memory. A user MCP server or
     hook inherits the whole environment and can read ``secrets.enc``, so it must not get the key."""
-    global _env_key
+    global _env_key, _passphrase
     value = os.environ.pop(KEY_ENV, "")
     if value:
         _env_key = value
+    phrase = os.environ.pop(PASSPHRASE_ENV, "")
+    if phrase:
+        _passphrase = phrase
 
 
 def store_available() -> bool:
     """True when a write to the file store can get a data key (no keyring prompt, no write)."""
-    return bool(os.environ.get(KEY_ENV) or _env_key) or keyring_available()
+    if os.environ.get(KEY_ENV) or _env_key:
+        return True
+    source = key_source()
+    if source == "passphrase":
+        return bool(_passphrase) or sys.stdin.isatty()
+    return keyring_available() if source == "keyring" else source != "env"
 
 
 class EncryptedFileStore:
@@ -107,6 +172,15 @@ class EncryptedFileStore:
                 raise SecretStoreError(f"{KEY_ENV} must be urlsafe base64 of 32 bytes (see `ziro secrets keygen`)")
             self._key = key
             return key
+        source = key_source()
+        if source == "env":
+            raise SecretStoreError(f"{KEY_SOURCE_ENV}=env but {KEY_ENV} is not set")
+        if source == "passphrase":
+            self._key = _passphrase_key(self.home, create=create)
+            return self._key
+        if source != "keyring":
+            self._key = _entry_point_key(source, self.home, create=create)
+            return self._key
         if not keyring_available():
             raise SecretStoreError(
                 f"no OS credential store is available to hold the secrets key; set {KEY_ENV} "

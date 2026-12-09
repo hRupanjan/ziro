@@ -30,6 +30,7 @@ SENSITIVE_DENY_DEFAULTS: list[str] = [
     ".ziro",          # ~/.ziro state (key, users, token cache)
     "secrets.enc",    # F57 encrypted secret store, in any ZIRO_HOME (not only one named .ziro)
     "ziro-home.json", # F57 home id: deleting it loses the home's keyring entries and secrets
+    "secrets.salt",   # F57 passphrase key salt: changing it makes secrets.enc unreadable
 ]
 
 

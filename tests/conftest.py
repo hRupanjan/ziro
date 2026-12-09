@@ -304,6 +304,9 @@ def _isolate_user_root(monkeypatch, tmp_path_factory):
     import ziro_cli.secrets_store as cli_store
 
     monkeypatch.setattr(cli_store, "_env_key", "")
+    monkeypatch.setattr(cli_store, "_passphrase", "")
+    monkeypatch.delenv("ZIRO_SECRETS_KEY_SOURCE", raising=False)
+    monkeypatch.delenv("ZIRO_SECRETS_PASSPHRASE", raising=False)
     monkeypatch.setattr(cli_store, "_STORES", {})
     monkeypatch.setattr(cli_store, "_SOURCES", {})
     monkeypatch.setattr(cli_store, "_WARNED", set())
