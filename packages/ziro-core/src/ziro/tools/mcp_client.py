@@ -127,19 +127,33 @@ _PLUGIN_DIRS_ENV = "ZIRO_PLUGIN_DIRS"  # = ziro.plugins.inline.ENV_VAR; not impo
 _HELPER_MAX_OUTPUT = 1_000_000  # chars of stdout; more fails closed
 
 
+_USER_SERVER_PREFIXES = ("NPM_CONFIG_", "NVM_", "PNPM_", "BUN_", "UV_")
+_USER_SERVER_ALLOW = frozenset({"VIRTUAL_ENV", "NODE_PATH", "PYTHONPATH", "CONDA_PREFIX", "JAVA_HOME", "GOPATH"})
+
+
 def _child_env(cfg: Mapping[str, object]) -> dict[str, str]:
     """The environment of a stdio MCP server; the server's own ``env`` wins.
 
-    A user-configured server gets the full environment (``npx`` needs PATH, npm config, APPDATA on
-    Windows), less the session's ``--plugin-dir`` list. A PLUGIN's server gets the allowlist a hook, an
-    LSP server and a monitor get: provider keys and every ``ZIRO_*`` setting stay out, only its own
-    declared ``env`` (user options expanded) comes in."""
-    if cfg.get("plugin_id") is not None:
-        from ziro.hooks.cc import allowed_env
+    Every server gets the allowlist a hook, an LSP server and a monitor get (OS basics, locale,
+    proxy and CA settings): provider keys, tokens and every ``ZIRO_*`` setting stay out (F57 item 8).
+    A user-configured server also gets the npm and virtualenv settings ``npx``/``uvx`` need, and the
+    secrets its config grants by name (``secrets: [NAME]``). A PLUGIN's server gets only its own
+    declared ``env`` (user options expanded) on top."""
+    from ziro.hooks.cc import allowed_env
 
-        env = allowed_env()
-    else:
-        env = {k: v for k, v in os.environ.items() if k != _PLUGIN_DIRS_ENV}
+    env = allowed_env()
+    if cfg.get("plugin_id") is None:
+        env.update({k: v for k, v in os.environ.items()
+                    if k.upper().startswith(_USER_SERVER_PREFIXES) or k.upper() in _USER_SERVER_ALLOW})
+        granted = cfg.get("secrets")
+        if isinstance(granted, list):
+            from ziro.secrets import get_secret
+
+            for name in granted:
+                if isinstance(name, str) and (value := get_secret(name)):
+                    env[name] = value
+                else:
+                    logger.warning("MCP server secret grant {!r} has no value in the secret store", name)
     extra = cfg.get("env")
     if isinstance(extra, Mapping):
         env.update(extra)

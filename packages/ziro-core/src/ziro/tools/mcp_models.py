@@ -121,6 +121,11 @@ class StdioServer(_ServerBase):
     env: dict[str, str] = Field(
         default_factory=dict, description="Extra environment variables for the process."
     )
+    secrets: _StrList = Field(
+        default_factory=list,
+        description="Secret names granted to the process: each value is read from the secret store "
+        "into its environment. Nothing else from the store or the shell's keys reaches it.",
+    )
 
 
 def _oauth_type(value: object) -> object:

@@ -1127,6 +1127,10 @@ def make_shell_tool(cfg: ShellConfig):
             return None, {}, None, f"[blocked: {decision.reason}]"
 
         env = _scrub_env(cfg.env_passthrough)
+        if cfg.secrets:  # F57 item 8: only what the agent's config grants by name
+            from ziro.secrets import get_secret
+
+            env.update({n: v for n in cfg.secrets if (v := get_secret(n))})
         # F27: deterministic UTF-8 in the child so output encoding does not vary by
         # host locale (and Windows tools stop emitting cp1252).
         env.setdefault("PYTHONUTF8", "1")

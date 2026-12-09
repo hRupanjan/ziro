@@ -50,3 +50,33 @@ def test_the_tool_node_redacts_before_the_cap() -> None:
 
     src = inspect.getsource(nodes.make_dynamic_tool_node)
     assert "redactor(text) if redactor is not None else text" in src
+
+
+# -- 2. child processes get secrets only by grant --------------------------------------------------
+
+
+def test_a_user_mcp_server_gets_only_granted_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.tools.mcp_client import _child_env
+
+    monkeypatch.setattr(secrets_mod, "_default", DictStore({"GH_TOKEN": "gh-value-123"}))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-in-shell")
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://r.example")
+    env = _child_env({"command": "npx", "secrets": ["GH_TOKEN", "MISSING"], "env": {"X": "1"}})
+    assert env["GH_TOKEN"] == "gh-value-123" and env["X"] == "1"
+    assert env["NPM_CONFIG_REGISTRY"] == "https://r.example"
+    assert "OPENROUTER_API_KEY" not in env and "MISSING" not in env and "PATH" in env
+
+
+def test_a_plugin_server_cannot_grant_itself_store_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.tools.mcp_client import _child_env
+
+    monkeypatch.setattr(secrets_mod, "_default", DictStore({"GH_TOKEN": "gh-value-123"}))
+    env = _child_env({"command": "x", "plugin_id": "mkt/p", "secrets": ["GH_TOKEN"]})
+    assert "GH_TOKEN" not in env
+
+
+def test_shell_secret_grants_are_a_protected_key() -> None:
+    from ziro.core.trust import DANGEROUS_KEYS
+    from ziro.tools.shell_models import ShellConfig
+
+    assert "secrets" in DANGEROUS_KEYS["shell"] and ShellConfig().secrets == []
