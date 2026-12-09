@@ -2888,6 +2888,23 @@ class ZiroTUI(App):
 
             self.push_screen(UserPickerScreen(), _picked_user)
             return True
+        if name == "secrets" and arg.split()[:1] == ["set"] and len(arg.split()) == 2:
+            # F57: the REPL's getpass cannot run here; a masked modal takes the value instead
+            from ziro_cli.commands.builtins import store_secret
+            from ziro_cli.tui.screens.secret_input import SecretInputScreen
+
+            secret_name = arg.split()[1]
+
+            def _secret_done(value: str | None) -> None:
+                if value:
+                    async def _store() -> None:
+                        reply = await asyncio.to_thread(store_secret, secret_name, value)
+                        self.notify(reply, timeout=10, markup=False)
+
+                    self.run_worker(_store(), group="secret-store")
+
+            self.push_screen(SecretInputScreen(secret_name), _secret_done)
+            return True
         if name == "settings":
             from ziro_cli.tui.screens.wizard import SettingsResult, SettingsScreen
 

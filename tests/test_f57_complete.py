@@ -188,3 +188,31 @@ def test_declining_is_remembered(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     assert "Not moved" in cli.offer_migration(lambda _: "n")[0]
     assert cli.offer_migration(lambda _: pytest.fail("asked twice")) == []
+
+
+# -- 6. /secrets ------------------------------------------------------------------------------------
+
+
+def test_secrets_command_lists_names_and_never_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro_cli.commands.builtins import secrets_lines, store_secret
+
+    assert store_secret("OPENROUTER_API_KEY", "sk-hidden-value") == "Stored OPENROUTER_API_KEY."
+    lines = secrets_lines()
+    assert "OPENROUTER_API_KEY  set" in lines and not any("sk-hidden-value" in x for x in lines)
+    assert store_secret("OPENROUTER_API_KEY", "") == "Deleted OPENROUTER_API_KEY."
+    assert store_secret("OPENROUTER_API_KEY", "") == "OPENROUTER_API_KEY is not stored."
+
+
+async def test_secret_modal_returns_the_typed_value() -> None:
+    from textual.app import App
+    from ziro_cli.tui.screens.secret_input import SecretInputScreen
+
+    got: list[str | None] = []
+
+    class Host(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(SecretInputScreen("X_API_KEY"), got.append)
+
+    async with Host().run_test() as pilot:
+        await pilot.press(*"abc", "enter")
+    assert got == ["abc"]
