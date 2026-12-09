@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
 from loguru import logger
 
+from ziro.redact import Redactor
 from ziro.graph.nodes import (
     _schema_bytes,
     bound_tools,
@@ -627,6 +628,7 @@ def build_graph(
         permission_policy=permission_policy,
         store=store,
         modes_config=modes_config,
+        redactor=Redactor(secret_store),
     )
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---

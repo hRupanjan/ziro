@@ -987,8 +987,21 @@ def get_langfuse_handler():
         public_key=public_key,
         secret_key=secret_key,
         host=host,
+        mask=_langfuse_mask,  # F57: no secret value leaves for the trace backend
     )
     return CallbackHandler(public_key=public_key)
+
+
+def _langfuse_mask(*, data: object, **_: object) -> object:
+    from ziro.redact import redact
+
+    if isinstance(data, str):
+        return redact(data)
+    if isinstance(data, dict):
+        return {k: _langfuse_mask(data=v) for k, v in data.items()}
+    if isinstance(data, list | tuple):
+        return [_langfuse_mask(data=v) for v in data]
+    return data
 
 
 def reset_langfuse_handler():

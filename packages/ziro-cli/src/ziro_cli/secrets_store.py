@@ -32,6 +32,9 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+if TYPE_CHECKING:
+    from loguru import Record
+
 from ziro.secrets import (
     HOME_FILE,
     SecretStore,
@@ -401,6 +404,12 @@ def install() -> None:
     capture_env_key()
     set_default_secret_store(CliSecretStore())
     set_plugin_secret_store(KeyringPluginSecrets())
+    from ziro.redact import redact
+
+    def _patch(record: Record) -> None:
+        record["message"] = redact(record["message"])
+
+    logger.configure(patcher=_patch)
 
 
 def plaintext_key_notice() -> str | None:

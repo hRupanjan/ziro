@@ -8,7 +8,7 @@ import random
 import threading
 import time
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -1249,6 +1249,7 @@ def make_dynamic_tool_node(
     permission_policy=None,
     store: BaseStore | None = None,
     modes_config=None,
+    redactor: Callable[[str], str] | None = None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -1901,7 +1902,9 @@ def make_dynamic_tool_node(
                 # model AND the ⎿ feed line. A raw non-message return (defensive) is
                 # flattened the same way.
                 raw = result.content if isinstance(result, ToolMessage) else result
-                text = _cap_tool_text(_tool_content_text(raw), max_tool_message_tokens)
+                # F57: secrets out before the cap, so a truncation cannot leave half a key behind
+                text = _tool_content_text(raw)
+                text = _cap_tool_text(redactor(text) if redactor is not None else text, max_tool_message_tokens)
                 if data := _hook_data([pre_context, post.context_text], max_tool_message_tokens, text):
                     text += f"\n\n{data}"
                 if lsp_manager is not None and lsp_budget is not None and (lsp_block := await _lsp_after_tool(
