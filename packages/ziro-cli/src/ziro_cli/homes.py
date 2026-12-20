@@ -23,6 +23,13 @@ def home_path(value: str) -> Path:
     return Path.home() / f".ziro-{value}"
 
 
+def _check_home(value: str) -> None:
+    if not value.strip():
+        raise SystemExit("ziro: --home is empty; give a home name (work) or a path")
+    if value.startswith("-"):
+        raise SystemExit(f"ziro: --home {value!r} looks like a flag; give a home name (work) or a path")
+
+
 def apply_home(argv: list[str]) -> list[str]:
     """Strip ``--home X`` / ``--home=X`` from ``argv`` (up to a bare ``--``) and set ``ZIRO_HOME``."""
     out: list[str] = []
@@ -33,11 +40,15 @@ def apply_home(argv: list[str]) -> list[str]:
         if arg == "--":
             out.extend(argv[i:])
             break
-        if arg == "--home" and i + 1 < len(argv):
+        if arg == "--home":
+            if i + 1 >= len(argv):
+                raise SystemExit("ziro: --home needs a home name or path")
             home, i = argv[i + 1], i + 2
+            _check_home(home)
             continue
         if arg.startswith("--home="):
             home, i = arg.split("=", 1)[1], i + 1
+            _check_home(home)
             continue
         out.append(arg)
         i += 1

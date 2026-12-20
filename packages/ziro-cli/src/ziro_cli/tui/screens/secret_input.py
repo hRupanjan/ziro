@@ -22,7 +22,7 @@ class SecretInputScreen(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label(f"Value for {self.secret_name} (hidden). Enter saves, Esc cancels.")
+            yield Label(f"Value for {self.secret_name} (hidden). Enter saves, Esc cancels.", markup=False)
             yield Input(password=True, id="secret-value")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:

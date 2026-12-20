@@ -10,7 +10,10 @@ import argparse
 import base64
 import getpass
 import secrets as _random
+import contextlib
+import os
 import sys
+import threading
 from collections.abc import Callable
 
 from ziro.secrets import SecretStoreError
@@ -57,8 +60,12 @@ def _migrate() -> int:
     for name, value in found.items():
         store.set(name, value)  # raises before the file is touched
     backup = env_path.with_name(env_path.name + ".bak")
-    backup.write_bytes(env_path.read_bytes())  # the user deletes it once the store works for them
-    backup.chmod(0o600)
+    data = env_path.read_bytes()
+    with contextlib.suppress(FileNotFoundError):
+        backup.unlink()  # an old backup: replaced, and the new one is created private from the start
+    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:  # the user deletes it once the store works for them
+        fh.write(data)
     persist_env(dict.fromkeys(found, ""), path=env_path)  # an explicit path writes the file only
     print(f"Moved {', '.join(sorted(found))} from {env_path} into {store.path}. "
           f"A copy of the old file is in {backup}; delete it once ziro works.")
@@ -83,18 +90,41 @@ def offer_migration(ask: Callable[[str], str]) -> list[str]:
     except (EOFError, KeyboardInterrupt):
         return []
     if answer not in ("", "y", "yes"):
-        declined.write_text("declined\n")
+        with contextlib.suppress(OSError):  # not remembered: asked again next launch, nothing lost
+            declined.write_text("declined\n")
         return [f"Not moved. Run `ziro secrets migrate` any time (delete {declined} to be asked again)."]
-    import contextlib
     import io
 
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             _migrate()
-    except SecretStoreError as exc:
-        return [f"Not moved: {exc}"]
+    except Exception as exc:  # noqa: BLE001 - startup must go on; the keys stay where they were
+        return [f"Not moved: {exc if isinstance(exc, SecretStoreError) else type(exc).__name__}"]
     return out.getvalue().splitlines()
+
+
+async def aoffer_migration() -> list[str]:
+    """``offer_migration`` on a DAEMON thread: Ctrl-C at the prompt must not leave the process waiting
+    on a non-daemon executor thread for Enter (the same reason as ``repl_input.aread_chat_line``)."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[list[str]] = loop.create_future()
+
+    def run() -> None:
+        try:
+            lines = offer_migration(input)
+        except BaseException:  # noqa: BLE001 - the offer is optional
+            lines = []
+        def deliver() -> None:
+            if not done.done():
+                done.set_result(lines)
+
+        loop.call_soon_threadsafe(deliver)
+
+    threading.Thread(target=run, name="secrets-migrate-offer", daemon=True).start()
+    return await done
 
 
 def main(argv: list[str] | None = None) -> int:

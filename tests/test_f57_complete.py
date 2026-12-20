@@ -49,7 +49,9 @@ def test_the_tool_node_redacts_before_the_cap() -> None:
     from ziro.graph import nodes
 
     src = inspect.getsource(nodes.make_dynamic_tool_node)
-    assert "redactor(text) if redactor is not None else text" in src
+    # redacted before the cap (no half key left), again after hook/LSP text, and on the error path
+    assert src.index("asyncio.to_thread(redactor, text)") < src.index("_cap_tool_text(text, max_tool_message_tokens)")
+    assert src.count("asyncio.to_thread(redactor, text)") == 2 and "to_thread(redactor, str(exc))" in src
 
 
 # -- 2. child processes get secrets only by grant --------------------------------------------------
@@ -216,3 +218,108 @@ async def test_secret_modal_returns_the_typed_value() -> None:
     async with Host().run_test() as pilot:
         await pilot.press(*"abc", "enter")
     assert got == ["abc"]
+
+
+# -- review fixes and the MCP migration path --------------------------------------------------------
+
+
+def test_the_env_store_does_not_turn_every_env_var_into_a_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.redact import Redactor
+
+    monkeypatch.setenv("SOME_PLAIN_SETTING", "/home/someone/project")
+    r = Redactor(EnvSecretStore())
+    assert r("cwd=/home/someone/project") == "cwd=/home/someone/project"
+
+
+def test_granted_names_are_redacted_wherever_the_value_lives(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.redact import Redactor, add_names
+
+    monkeypatch.setenv("DB_PASSWORD", "hunter2-long-enough")
+    monkeypatch.setattr("ziro.redact._granted", set())
+    add_names(["DB_PASSWORD"])
+    assert Redactor(EnvSecretStore())("pw=hunter2-long-enough") == "pw=[secret:DB_PASSWORD]"
+
+
+def test_inherit_env_is_the_explicit_migration_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.tools.mcp_client import _child_env
+
+    monkeypatch.setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "ghp-legacy")
+    assert _child_env({"command": "npx", "inherit_env": True})["GITHUB_PERSONAL_ACCESS_TOKEN"] == "ghp-legacy"
+    assert "GITHUB_PERSONAL_ACCESS_TOKEN" not in _child_env({"command": "npx"})
+    plugin = _child_env({"command": "x", "plugin_id": "mkt/p", "inherit_env": True})
+    assert "GITHUB_PERSONAL_ACCESS_TOKEN" not in plugin  # a plugin cannot opt itself back in
+
+
+def test_doctor_points_each_user_server_at_the_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.config_doctor.checks import check_mcp_env
+
+    monkeypatch.setattr("ziro.tools.mcp_catalog.load_mcp_catalog", lambda: {
+        "gh": {"command": "npx"}, "old": {"command": "x", "inherit_env": True},
+        "ok": {"command": "y", "secrets": ["T"]}, "web": {"url": "https://m.example"}})
+    issues = {i.path: i.message for i in check_mcp_env()}
+    assert set(issues) == {"mcp.servers.gh", "mcp.servers.old"}
+    assert "secrets: [NAME]" in issues["mcp.servers.gh"] and "inherit_env" in issues["mcp.servers.old"]
+
+
+@pytest.mark.parametrize("argv", [["--home"], ["--home", ""], ["--home=-p"], ["--home", "-p", "hi"]])
+def test_a_bad_home_value_is_an_error(argv: list[str]) -> None:
+    from ziro_cli.homes import apply_home
+
+    with pytest.raises(SystemExit):
+        apply_home(argv)
+
+
+def test_env_backup_is_private_from_creation() -> None:
+    import stat
+
+    from ziro.state.env_store import user_env_path
+    from ziro_cli.cli import secrets as cli
+
+    _plaintext_key()
+    assert cli._migrate() == 0
+    mode = stat.S_IMODE(user_env_path().with_name(".env.bak").stat().st_mode)
+    assert mode == 0o600
+
+
+def test_a_failing_migration_never_breaks_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro_cli.cli import secrets as cli
+
+    _plaintext_key()
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(cli, "_migrate", lambda: (_ for _ in ()).throw(OSError("disk full")))
+    assert cli.offer_migration(lambda _: "y") == ["Not moved: OSError"]
+
+
+def test_repl_secrets_set_never_reads_the_terminal_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from rich.console import Console
+    from ziro_cli.commands import builtins
+
+    asked: list[tuple[str, bool]] = []
+
+    class Reader:
+        def ask(self, question: str, *, secret: bool = False) -> str:
+            asked.append((question, secret))
+            return "sk-typed-123456"
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda *a, **k: pytest.fail("a second terminal reader"))
+    session = SimpleNamespace(repl_input=Reader(), pending_coro=None)
+    console = Console(record=True)
+    builtins._secrets(session, "set OPENROUTER_API_KEY", console)  # type: ignore[arg-type]
+    asyncio.run(session.pending_coro)
+    assert asked == [("OPENROUTER_API_KEY (input hidden): ", True)]
+    assert "sk-typed-123456" not in console.export_text()
+    builtins._secrets(session, "set OPENROUTER_API_KEY sk-on-argv", console)  # type: ignore[arg-type]
+    assert "usage: /secrets" in console.export_text()
+
+
+def test_shell_grants_are_named_in_the_approval_prompt() -> None:
+    from ziro.tools.shell import make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    run_shell = make_shell_tool(ShellConfig(secrets=["GITHUB_TOKEN"]))[0]
+    assert run_shell.metadata == {"granted_secrets": ["GITHUB_TOKEN"]}
+    assert not (make_shell_tool(ShellConfig())[0].metadata or {}).get("granted_secrets")

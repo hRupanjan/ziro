@@ -8,6 +8,7 @@ loop to await (rebuilds are async). Utility handlers print or write directly.
 from __future__ import annotations
 
 import asyncio
+import sys
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -877,16 +878,35 @@ def store_secret(name: str, value: str) -> str:
     return f"{'Stored' if value else 'Deleted'} {name}" + (" (and removed its plaintext copy from .env)." if dropped else ".")
 
 
+SECRETS_USAGE = "usage: /secrets [set NAME | delete NAME]; a value is never typed on the command line"
+
+
 def _secrets(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """F57 item 6: list, set (hidden input) or delete this home's secrets."""
-    import getpass as _getpass
-
     parts = arg.split()
     if parts[:1] == ["delete"] and len(parts) == 2:
         console.print(store_secret(parts[1], ""), markup=False)
     elif parts[:1] == ["set"] and len(parts) == 2:
-        value = _getpass.getpass(f"{parts[1]} (input hidden): ").strip()
-        console.print(store_secret(parts[1], value) if value else "No value given; nothing stored.", markup=False)
+        # The REPL's input thread is already reading the terminal: a second reader (getpass) would
+        # race it and the typed key could be sent to the model as a chat line. Ask on that reader.
+        repl_input = getattr(session, "repl_input", None)
+        if repl_input is None or not sys.stdin.isatty():
+            console.print(f"Run `ziro secrets set {parts[1]}` in a terminal.", markup=False)
+            return CommandResult()
+        name = parts[1]
+
+        async def _ask_and_store() -> None:
+            try:
+                value = (await asyncio.to_thread(repl_input.ask, f"{name} (input hidden): ", secret=True)).strip()
+            except (EOFError, KeyboardInterrupt):
+                console.print("cancelled", markup=False)
+                return
+            reply = await asyncio.to_thread(store_secret, name, value) if value else "No value given; nothing stored."
+            console.print(reply, markup=False)
+
+        session.pending_coro = _ask_and_store()
+    elif parts:
+        console.print(SECRETS_USAGE, markup=False)
     else:
         for line in secrets_lines():
             console.print(line, markup=False)

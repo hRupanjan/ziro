@@ -1128,7 +1128,10 @@ def make_shell_tool(cfg: ShellConfig):
 
         env = _scrub_env(cfg.env_passthrough)
         if cfg.secrets:  # F57 item 8: only what the agent's config grants by name
+            from ziro.redact import add_names
             from ziro.secrets import get_secret
+
+            add_names(cfg.secrets)
 
             env.update({n: v for n in cfg.secrets if (v := get_secret(n))})
         # F27: deterministic UTF-8 in the child so output encoding does not vary by
@@ -1494,4 +1497,6 @@ def make_shell_tool(cfg: ShellConfig):
         bg.close()
         return f"Killed background command {handle!r}."
 
+    if cfg.secrets:  # F57 item 8: the approval prompt names what the command will receive
+        run_shell.metadata = {**(run_shell.metadata or {}), "granted_secrets": list(cfg.secrets)}
     return [run_shell, read_shell, kill_shell]

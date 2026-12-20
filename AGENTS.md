@@ -518,11 +518,15 @@ instant shell. `ziro setup` re-opens the wizard.
   `ZIRO_SECRETS_KEY_SOURCE` picks keyring | passphrase (scrypt, `<home>/secrets.salt`) | env | a
   `ziro.key_sources` entry point. Redaction: `ziro/redact.py` `Redactor(store)` runs where a tool result
   becomes a `ToolMessage` (before the cap), on loguru records (CLI patcher) and as the Langfuse `mask`.
-  Child grants: user stdio MCP servers get `allowed_env()` plus npm/venv vars plus `secrets: [NAME]`;
-  `run_shell` gets `shell.secrets` (a DANGEROUS_KEY an untrusted project cannot set). Interactive REPL
+  Child grants: user stdio MCP servers get `allowed_env()` plus npm/venv vars plus `secrets: [NAME]`
+  (`inherit_env: true` is the warned migration opt-out; `check_mcp_env` in the doctor flags both);
+  `run_shell` gets `shell.secrets` (a DANGEROUS_KEY an untrusted project cannot set), named in the
+  approval prompt via the tool's `metadata["granted_secrets"]`. Granted names join the redactor
+  (`redact.add_names`); `EnvSecretStore` names are never redaction names (that is every env var). Interactive REPL
   launch offers `migrate` once (`<home>/.secrets-migrate-declined` remembers a no; migrate keeps
-  `.env.bak`). `/secrets` (TUI: `SecretInputScreen` masked modal for `set`). Not built: `DbSecretStore`,
-  a TUI migration prompt (the TUI shows the notice), the `run_shell` grant in the approval prompt.
+  `.env.bak`, created 0600). `/secrets` (REPL: asks on `session.repl_input`, never `getpass`, which
+  would race the chat reader; TUI: `SecretInputScreen` masked modal). Not built: `DbSecretStore`, a TUI
+  migration prompt (the TUI shows the notice).
 - **Launch order** `compute_steps()`: `wizard` (missing key / forced) → `user` → `flavour` (≥2) → `thread`
   (if any) → `agent` (new thread + ≥2 enabled). Skip-when-trivial throughout. Headless
   (`-p`/`--json`/`chat_once`) never runs wizard/pickers — resolves `--user`/`last_user()`, fails fast.

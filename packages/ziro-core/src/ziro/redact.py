@@ -28,6 +28,31 @@ SHAPES = re.compile(
 )
 
 
+_granted: set[str] = set()
+
+
+def add_names(names: object) -> None:
+    """Names a grant hands to a child process (``shell.secrets``, MCP ``secrets``): their values are
+    redacted too, wherever they came from (env, a ZIRO_SECRET_STORES source)."""
+    if isinstance(names, list | tuple | set | frozenset):
+        _granted.update(n for n in names if isinstance(n, str))
+
+
+def _listed_names(store: SecretStore) -> list[str]:
+    """``store.names()`` without stores that list the whole environment: ``EnvSecretStore.names()``
+    is every env var, and redacting HOME or PATH would mangle every tool result."""
+    from ziro.secrets import ChainSecretStore, EnvSecretStore
+
+    if isinstance(store, EnvSecretStore):
+        return []
+    if isinstance(store, ChainSecretStore):
+        return [n for s in store.stores for n in _listed_names(s)]
+    try:
+        return list(store.names())
+    except Exception:  # noqa: BLE001, a store that cannot list still has the provider keys
+        return []
+
+
 class Redactor:
     """Known values from ``store`` (None: the process default), refreshed at most every 5 s."""
 
@@ -39,19 +64,19 @@ class Redactor:
 
     def _known(self) -> list[tuple[str, str]]:
         now = time.monotonic()
-        # non-blocking: a store read can log, and the log patcher redacts, so a refresh re-enters here
-        if now - self._at < _TTL_S or not self._lock.acquire(blocking=False):
+        if now - self._at < _TTL_S:
+            return self._values
+        # Non-blocking once loaded: a store read can log, and the log patcher redacts, so a refresh
+        # re-enters here; a caller racing a refresh gets the previous values. The very first load
+        # blocks (with a timeout, so re-entry cannot deadlock), so nobody gets an empty list.
+        if not self._lock.acquire(blocking=self._at < 0, timeout=5 if self._at < 0 else -1):
             return self._values
         try:
             from ziro.secrets import default_secret_store, get_secret
             from ziro.state.env_store import provider_key_names
 
             store = self._store if self._store is not None else default_secret_store()
-            names = set(provider_key_names())
-            try:
-                names.update(store.names())
-            except Exception:  # noqa: BLE001, a store that cannot list still has the provider keys
-                pass
+            names = set(provider_key_names()) | _granted | set(_listed_names(store))
             pairs = [(get_secret(n, store), n) for n in names]
             # longest first, so a value that contains another is replaced whole
             self._values = sorted(((v, n) for v, n in pairs if len(v) >= _MIN_LEN), key=lambda p: -len(p[0]))

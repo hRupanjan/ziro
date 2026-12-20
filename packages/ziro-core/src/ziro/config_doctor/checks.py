@@ -607,6 +607,33 @@ def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]:
     return issues
 
 
+def check_mcp_env() -> list[Issue]:
+    """F57 migration: user stdio MCP servers no longer inherit the whole environment. Flag a server
+    that opted back in (``inherit_env``), and point every server that names no ``secrets`` and no
+    ``env`` at the fix, since one that read a token from the environment now starts without it."""
+    from ziro.tools.mcp_catalog import load_mcp_catalog
+
+    try:
+        catalog = load_mcp_catalog()
+    except Exception:  # noqa: BLE001 - the settings checks report a broken file
+        return []
+    out: list[Issue] = []
+    for sid, cfg in sorted(catalog.items()):
+        if not isinstance(cfg, dict) or cfg.get("plugin_id") is not None or cfg.get("url"):
+            continue
+        path = f"mcp.servers.{sid}"
+        if cfg.get("inherit_env") is True:
+            out.append(Issue("settings.yaml", None, "mcp", "warning", path,
+                             "inherit_env: true passes every environment variable; list the ones the server "
+                             "needs under secrets: [NAME] and drop inherit_env.", E.MCP_INHERITS_ENV))
+        elif not cfg.get("secrets") and not cfg.get("env"):
+            out.append(Issue("settings.yaml", None, "mcp", "warning", path,
+                             "since F57 this server gets no API keys or tokens from the environment. If it needs "
+                             "one, add secrets: [NAME] (set the value with `ziro secrets set NAME`), or "
+                             "inherit_env: true to keep the old behaviour for now.", E.MCP_MINIMAL_ENV))
+    return out
+
+
 def check_plugin_mcp() -> list[Issue]:
     """Installed plugins' MCP servers under a built-in tool namespace: the runtime
     refuses them (``tools/bootstrap.py``), and only the plugin's author can rename it."""

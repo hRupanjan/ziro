@@ -223,8 +223,32 @@ their secret names, never values. Inside a session, `/secrets` lists, sets
 **Keys reach child processes only by grant.** A user MCP server gets the OS
 basics, proxy settings and npm/virtualenv variables, plus the secrets its config
 names: `secrets: [GITHUB_TOKEN]`. `run_shell` gets the names in the agent's
-`shell.secrets` list. Known secret values and common key shapes are replaced
-with `[secret:NAME]` in tool results, logs and Langfuse traces.
+`shell.secrets` list, and the approval prompt shows them. Known secret values
+and common key shapes are replaced with `[secret:NAME]` in tool results, logs
+and Langfuse traces.
+
+**Upgrading: MCP servers that read a token from your environment.** Before
+this release a user MCP server inherited your whole environment, so a server
+that needed `GITHUB_PERSONAL_ACCESS_TOKEN` simply found it. Now it starts
+without it. To move a server:
+
+1. Run `ziro config doctor`. It lists every user stdio server that names no
+   `secrets` and no `env`.
+2. Store the value once: `ziro secrets set GITHUB_PERSONAL_ACCESS_TOKEN`.
+3. Grant it to the server in `settings.yaml`:
+
+   ```yaml
+   mcp:
+     servers:
+       github:
+         command: npx
+         args: [-y, "@modelcontextprotocol/server-github"]
+         secrets: [GITHUB_PERSONAL_ACCESS_TOKEN]
+   ```
+
+To keep the old behaviour while you migrate, add `inherit_env: true` to the
+server. It passes every environment variable, keys included; ziro logs a
+warning each session and the doctor keeps flagging it.
 
 **Embedding ziro (SDK).** The library never reads the encrypted file or the
 keyring. Pass a store and every key that agent reads comes from it, and only

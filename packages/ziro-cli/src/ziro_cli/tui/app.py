@@ -2888,6 +2888,11 @@ class ZiroTUI(App):
 
             self.push_screen(UserPickerScreen(), _picked_user)
             return True
+        if name == "secrets" and arg.split()[:1] == ["set"] and len(arg.split()) != 2:
+            from ziro_cli.commands.builtins import SECRETS_USAGE
+
+            self.notify(SECRETS_USAGE, severity="warning", markup=False)
+            return True
         if name == "secrets" and arg.split()[:1] == ["set"] and len(arg.split()) == 2:
             # F57: the REPL's getpass cannot run here; a masked modal takes the value instead
             from ziro_cli.commands.builtins import store_secret

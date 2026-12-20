@@ -559,6 +559,12 @@
           "title": "Env",
           "type": "object"
         },
+        "inherit_env": {
+          "default": false,
+          "description": "Migration opt-out: pass the whole environment (keys included), as before F57. Prefer listing what the server needs under secrets.",
+          "title": "Inherit Env",
+          "type": "boolean"
+        },
         "secrets": {
           "anyOf": [
             {

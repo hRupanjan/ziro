@@ -67,7 +67,7 @@ def render_banner(
         head.append(f"  ·  think: {effort}", style="meta")
     session = Text(f"user {user_id}  ·  thread {thread_id}", style="meta")
     resume = Text(
-        f"resume:  python -m ziro_cli.main --user {user_id} "
+        f"resume:  ziro{_home_flag()} --user {user_id} "
         f"--agent {agent_id} --thread {thread_id}",
         style="meta",
     )
@@ -553,9 +553,9 @@ async def chat(
             secret_notice = await asyncio.to_thread(plaintext_key_notice)
             if secret_notice:  # F57: keys still in plaintext, and the command that encrypts them
                 console.print(secret_notice, style="yellow", markup=False)
-                from ziro_cli.cli.secrets import offer_migration
+                from ziro_cli.cli.secrets import aoffer_migration
 
-                for line in await asyncio.to_thread(offer_migration, input):
+                for line in await aoffer_migration():
                     console.print(line, style="dim", markup=False)
             # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
             # show its prior chat history so resuming isn't indistinguishable from
@@ -1488,9 +1488,24 @@ def _apply_plugin_dirs(
     return None
 
 
+def _home_flag() -> str:
+    """`` --home PATH`` when this run is not on the default home, so a pasted resume line finds the thread."""
+    import shlex
+    from pathlib import Path
+
+    from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
+
+    home = resolve_user_root()
+    return "" if home == Path.home() / CONFIG_DIRNAME else f" --home {shlex.quote(str(home))}"
+
+
 def main() -> None:
     import json
     import sys
+
+    from ziro_cli.homes import apply_home
+
+    sys.argv = [sys.argv[0], *apply_home(sys.argv[1:])]  # idempotent; covers `python -m ziro_cli.main`
 
     # Harden stdio to UTF-8 up front so EVERY path prints safely — including the
     # headless -p branch below, which never reaches the TUI/REPL setup that used
