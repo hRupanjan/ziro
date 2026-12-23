@@ -1,6 +1,8 @@
 """F57 completion: redaction, child-process grants, --home, key sources, migration offer, /secrets."""
 from __future__ import annotations
 
+import sys
+
 import pytest
 import ziro.secrets as secrets_mod
 from ziro.secrets import EnvSecretStore
@@ -269,6 +271,7 @@ def test_a_bad_home_value_is_an_error(argv: list[str]) -> None:
         apply_home(argv)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
 def test_env_backup_is_private_from_creation() -> None:
     import stat
 
