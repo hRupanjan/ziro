@@ -211,11 +211,11 @@ def test_backend_count_tokens_is_preferred(): ...         # a backend whose coun
 
 **Files:**
 - Modify: `guardrails/nodes.py` (`make_input_guard_node`, `_refusal_for_rule` now takes `Verdict`)
-- Modify: `runtime/runner.py` (`run_turn`: skip `record_turn` near `:1619` and `maybe_title_thread` near `:1640` when blocked)
+- Modify: `runtime/runner.py` (`run_turn`: skip `record_turn` near `:1677` and `maybe_title_thread` near `:1698` when blocked)
 - Test: `tests/test_guardrails_erasure.py`
 
 **Interfaces:**
-- Consumes: `Verdict` (Task 5); `HOOK_BLOCK_TAG` from `graph/state.py` (agent node already filters it from model input, `graph/nodes.py:441`).
+- Consumes: `Verdict` (Task 5); `HOOK_BLOCK_TAG` from `graph/state.py` (agent node already filters it from model input, `graph/nodes.py:459`).
 - Produces: `GUARD_INPUT_BLOCK = "ziro_guard_input_block"` and `GUARD_OUTPUT_BLOCK = "ziro_guard_output_block"` in `graph/state.py` (Global Constraints).
 - On a block the node returns `{"messages": [RemoveMessage(id=<blocked human id>), AIMessage(refusal, additional_kwargs={HOOK_BLOCK_TAG: True, GUARD_INPUT_BLOCK: True})], "guardrail_blocked": True, "guardrail_reason": v.reason, "guardrail_category": v.rule}` plus `turn_notices` from the verdict (also on a pass); refusal from `v.rule`.
 - The runner skips `record_turn` and titling when the last message carries `GUARD_INPUT_BLOCK` (not when `guardrail_blocked` is set: an output block still indexes and titles the turn).
@@ -227,8 +227,8 @@ def test_backend_count_tokens_is_preferred(): ...         # a backend whose coun
 ### Task 7: `/compact` instructions pass the input rules (§5.1.6)
 
 **Files:**
-- Modify: `compaction/node.py` (where `instructions` is read, near `:184`)
-- Modify: `graph/graph.py` (move `policies = profile.load_policies()` and the evaluator build from `:610-616` above the agent node build at `:586`; pass `guard=evaluator.check_input` to `_build_compaction_node` when `policies.input_active()`)
+- Modify: `compaction/node.py` (where `instructions` is read, near `:185`)
+- Modify: `graph/graph.py` (since #285 `policies` (`:585`) and the evaluator (`:591-593`) are already built above both the agent node (`:597`) and the compaction node (`:623`), so nothing moves; pass `guard=evaluator.check_input` to `_build_compaction_node` when `policies.input_active()`)
 - Test: `tests/test_guardrails_surfaces.py`
 
 **Interfaces:** `make_compaction_node(..., guard: Callable[[str], Verdict] | None = None)`. A blocked instruction ends compaction with the notice `"Compaction instructions were blocked by a guardrail: {reason}"` and no summarizer call.
@@ -239,7 +239,7 @@ def test_backend_count_tokens_is_preferred(): ...         # a backend whose coun
 
 **Files:**
 - Create: `guardrails/surfaces.py`
-- Modify: `graph/nodes.py` (tools node, before `out_messages.append(ToolMessage(text, tool_call_id=call_id))` near `:1835`); `graph/graph.py` (pass the checks into the tools node)
+- Modify: `graph/nodes.py` (tools node, before `out_messages.append(ToolMessage(text, tool_call_id=call_id))` near `:1914`); `graph/graph.py` (pass the checks into the tools node)
 - Test: `tests/test_guardrails_surfaces.py` (append)
 
 **Interfaces:**
@@ -361,8 +361,8 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 ### Task 16a: Gate replies in the agent node, remove `output_guard`
 
 **Files:**
-- Modify: `graph/nodes.py` (`make_agent_node`: replace the three `invoke` sites at `:621`, `:633`, `:653` on the gated path; post-turn block)
-- Modify: `graph/graph.py` (pass `evaluator` and `policies` into `make_agent_node`, already built above it since Task 7; delete the `output_guard` node and edges at `:711-738`; `_make_agent_router` loses `enable_output_guard` and gains a branch: last message tagged `GUARD_OUTPUT_BLOCK` goes to END)
+- Modify: `graph/nodes.py` (`make_agent_node`: replace the three `invoke` sites at `:688`, `:700`, `:720` on the gated path; post-turn block)
+- Modify: `graph/graph.py` (pass `evaluator` and `policies` into `make_agent_node`, already built above it since #285; #285 also added `input_guard=evaluator` (`:603`), which `graph/nodes.py:538` reads through the `evaluate_input` tuple for steers; delete the `output_guard` node and edges at `:715-742`; `_make_agent_router` loses `enable_output_guard` and gains a branch: last message tagged `GUARD_OUTPUT_BLOCK` goes to END)
 - Modify: `guardrails/nodes.py`, `guardrails/__init__.py` (remove `make_output_guard_node`)
 - Modify: `tests/test_graph_router.py` (every `_make_agent_router(enable_output_guard=...)` call), `tests/test_guardrails.py::test_graph_output_guard_removes_blocked_message` (becomes a gate test)
 - Test: `tests/test_guardrails_output_gate_graph.py`
@@ -408,7 +408,7 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 
 ### Task 16c: Reasoning stays out of memory and child reports
 
-**Files:** Modify `memory/extract.py` (input to `extract`, `:197`), `subagents/orchestrator.py` (report text near `:467`), `graph/state.py` only if `collect_turn_reply` keeps `<think>` spans; Test `tests/test_guardrails_reasoning.py`
+**Files:** Modify `memory/extract.py` (input to `extract`, `:205`), `subagents/orchestrator.py` (report text near `:467`), `graph/state.py` only if `collect_turn_reply` keeps `<think>` spans; Test `tests/test_guardrails_reasoning.py`
 
 **Interfaces:** Produces `strip_reasoning(text: str) -> str` in `graph/state.py` (removes `<think>...</think>` spans; uses `ThinkSplitter`). Memory extraction input and child reports pass message text through it; reasoning content blocks are already excluded by `extract_text` (verify with a test).
 
@@ -417,9 +417,9 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 ### Task 17: Runner and TUI use the gated stream
 
 **Files:**
-- Modify: `runtime/runner.py` (`TurnRunner._invoke` near `:1769`, streaming branch only: `stream_mode=["messages", "values", "custom"]`; pass a config copy with `configurable.stream_tokens = True`; forward custom events unchanged as `{"type": "custom", "data": ...}`; the `ainvoke` branch is untouched)
+- Modify: `runtime/runner.py` (`TurnRunner._invoke` near `:1830`, streaming branch only: `stream_mode=["messages", "values", "custom"]`; pass a config copy with `configurable.stream_tokens = True`; forward custom events unchanged as `{"type": "custom", "data": ...}`; the `ainvoke` branch is untouched)
 - Modify: `io/turn_stream.py` (`TurnStream` handles custom events: `gate_on` switches the stream into gated mode for the rest of the turn, which drops messages-mode events with `metadata["langgraph_node"] == "agent"` and hides reasoning; `gated_text` renders as answer text and sets `_answer_streamed = True`, so `on_state` (`:156`) does not replay the last message)
-- Modify: `packages/ziro-cli/src/ziro_cli/tui/app.py` only if `:3562` or `:3575` render tokens outside `TurnStream` (the TUI builds `TurnStream` at `:3428`; no new constructor argument is needed, since the gate announces itself per turn and survives an agent switch)
+- Modify: `packages/ziro-cli/src/ziro_cli/tui/app.py` only if `:3999` or `:4012` render tokens outside `TurnStream` (the TUI builds `TurnStream` at `:3854`; no new constructor argument is needed, since the gate announces itself per turn and survives an agent switch)
 - Test: `tests/test_turn_stream_gated.py`
 
 - [ ] **Steps 1-5:** tests `test_no_unchecked_token_reaches_renderer` (through `TurnRunner` with a fake streaming LLM and a gate that blocks sentence 3: rendered text equals sentences 1-2 plus the refusal), `test_gated_text_not_replayed_by_state`, `test_reasoning_hidden_when_gated`, `test_ungated_stream_unchanged` (Review Focus 4); FAIL; implement; PASS (regenerate any changed TUI snapshot on Linux); commit `feat(tui): show only checked text when replies are guarded`.
@@ -434,14 +434,14 @@ One PR, stacked on Phase 3.
 
 **Files:** Modify `runtime/side.py` (`side_question`); Test `tests/test_guardrails_surfaces.py` (append)
 
-**Interfaces:** Inside `side_question`, `policies = profile.load_policies()`; build `GuardrailEvaluator.from_policies(policies, extra_backends=...)` (same call as `graph/graph.py:613-616`). Question through `check_input`, whole answer through `check_output` (each passes at once when its side is inactive, Task 5). A block returns the rule's refusal instead. Fail-open notices are appended to the answer as a last line. Signature unchanged.
+**Interfaces:** Inside `side_question`, `policies = profile.load_policies()`; build `GuardrailEvaluator.from_policies(policies, extra_backends=...)` (same call as `graph/graph.py:591-593`). Question through `check_input`, whole answer through `check_output` (each passes at once when its side is inactive, Task 5). A block returns the rule's refusal instead. Fail-open notices are appended to the answer as a last line. Signature unchanged.
 
 - [ ] **Steps 1-5:** tests `test_side_question_blocked`, `test_side_answer_blocked`, `test_side_inactive_output_guard_skips_check`; FAIL; implement; PASS; commit `fix(guardrails): /side passes the guardrails`.
 
 ### Task 19: Interrupt answers pass the input rules, on every resume path
 
 **Files:**
-- Modify: `graph/interrupts.py` (new function), `runtime/runner.py:1604`, `queue/worker.py:358`, `subagents/orchestrator.py:807`, `packages/ziro-cli/src/ziro_cli/main.py:511`, `packages/ziro-cli/src/ziro_cli/commands/session.py:749`
+- Modify: `graph/interrupts.py` (new function), `runtime/runner.py:1662`, `queue/worker.py:358`, `subagents/orchestrator.py:807`, `packages/ziro-cli/src/ziro_cli/main.py:748`, `packages/ziro-cli/src/ziro_cli/commands/session.py:749`
 - Modify: `clarify/tools.py` (`ask_user_question` reads `payload.blocked`)
 - Test: `tests/test_guardrails_interrupts.py`
 
@@ -457,7 +457,7 @@ One PR, stacked on Phase 3.
 **Files:**
 - Create: `guardrails/merge.py`
 - Modify: `subagents/orchestrator.py` (`SpawnContext` gains `guard_policy: PolicyConfig | None = None` and `guard_backends: dict[str, GuardrailBackend] = field(default_factory=dict)`, next to `ceiling`; `get_child_graph(..., parent_policy: PolicyConfig | None = None, parent_backends: Mapping[str, GuardrailBackend] | None = None)`; cache key at `:333` gains `policy_digest(merged)` plus the sorted names and `id()`s of the backend objects; the child's own `SpawnContext` for further spawns carries the merged policy and backend objects, the same way `memory_write_kinds` and `ceiling` narrow)
-- Modify: `runtime/runner.py:840`, `queue/worker.py:281`, `packages/ziro-cli/src/ziro_cli/commands/session.py:417` (set `guard_policy=profile.load_policies()` and `guard_backends=` the profile's `guardrail_backend_objects()` when it has one, as `graph/graph.py:613` reads it)
+- Modify: `runtime/runner.py:854`, `queue/worker.py:281`, `packages/ziro-cli/src/ziro_cli/commands/session.py:417` (set `guard_policy=profile.load_policies()` and `guard_backends=` the profile's `guardrail_backend_objects()` when it has one, as `graph/graph.py:590` reads it)
 - Modify: `graph/graph.py` (`build_graph(..., policies_override: PolicyConfig | None = None, backends_override: Mapping[str, GuardrailBackend] | None = None)`; the evaluator merges `backends_override` over the profile's own objects; when building a child whose merged policy has an active output side, the `input_guard` node is added even if the input side is inactive, and it checks the first human message, the brief, with `check_output`)
 - Test: `tests/test_guardrails_merge.py`
 
