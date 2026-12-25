@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.11+, `pydantic-monty~=1.7` (optional extra), LangGraph, pytest, mypy.
 
-**Spec:** `docs/superpowers/specs/2026-12-25-programmatic-tool-calling-design.md` (cited as "spec N").
+**Spec:** `docs/superpowers/specs/2026-12-25-programmatic-tool-calling-design.md` (cited as "spec N"). Issue: #296.
 
 ## Global Constraints
 
@@ -28,7 +28,8 @@
 2. After a crash a write runs twice because the code used the clock (Task 4, `test_restart_with_clock_in_arguments_does_not_repeat_a_write`).
 3. Twenty parallel calls raise twenty prompts (Task 4, `test_parallel_asks_raise_one_prompt`).
 4. A script swallows a failed write and the model reports success (Task 5, `test_every_failure_is_listed`).
-5. A result carries a secret, the code encodes it, and the filter misses it (Task 4, `test_result_is_redacted_before_code_sees_it`).
+5. One script approval leaks into later calls, or covers a call that must ask on its own (Task 4, `test_script_approval_ends_with_the_script`, `test_script_approval_still_asks_for`).
+6. A result carries a secret, the code encodes it, and the filter misses it (Task 4, `test_result_is_redacted_before_code_sees_it`).
 
 ---
 
@@ -118,7 +119,8 @@ PARALLEL_NAMESPACES = frozenset({"fs", "rag", "webfetch", "websearch", "lsp", "s
 @dataclass(frozen=True)
 class CallRecord: name: str; args: str; ok: bool; reason: str
 class CodeBridge:
-    def __init__(self, ctx: RoundContext, parent_call_id: str, *, max_calls: int) -> None: ...
+    def __init__(self, ctx: RoundContext, parent_call_id: str, *, max_calls: int,
+                 approvals: Literal["call", "script"], code: str) -> None: ...
     functions: dict[str, ToolFn]
     records: list[CallRecord]
     extras: list[str]
@@ -136,6 +138,10 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
   - `test_grant_from_code_reaches_the_thread`: a direct call in the next round does not ask. `test_grant_survives_a_crash_after_the_script`.
   - `test_nested_command_message_becomes_text`: no `ToolMessage` with an unknown id reaches the thread.
   - `test_prompt_shows_real_arguments_and_origin`.
+  - With `approvals="script"`: `test_one_prompt_covers_the_script` (calls to three different `ask` tools, one prompt, all run); `test_script_prompt_shows_the_code_and_the_first_call` (arguments and code pass through `redact_args`; options are `allow` and `deny` only); `test_script_denied_ends_the_script`; `test_script_without_asks_raises_no_prompt`.
+  - `test_script_approval_ends_with_the_script`: the next script and the next direct call ask again; no thread, session or durable grant is written.
+  - `test_script_approval_still_asks_for`: parametrized over destructive git and a hook's `ask`; F55 and F51 add their own row when they land. `test_script_approval_never_passes_a_deny`: deny rule, `readonly` mode, hook deny.
+  - `test_restart_after_script_approval_does_not_ask_again`.
   - `test_nobody_to_ask_is_a_refusal`; `test_third_denial_ends_the_script`.
   - `test_reads_run_together_and_writes_in_order`.
   - `test_call_limit_counts_parallel_calls`: 60 in a `gather` with a limit of 50 run exactly 50.
@@ -143,14 +149,14 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
   - `test_result_is_redacted_before_code_sees_it` (after F57 #293; until then the hook point is an identity function with a test that it is called).
   - `test_large_result_is_not_cut_to_the_message_cap`; `test_result_over_one_megabyte_is_marked`; `test_media_result_is_text_only`; `test_json_text_is_parsed_into_data`.
 - [ ] **Step 2:** run, expect FAIL.
-- [ ] **Step 3: implement.** One lock around `judge`; one lock around `execute` for everything outside `PARALLEL_NAMESPACES`; a semaphore for the rest. Reserve the call count before the first `await`. The nested id is a hash of canonical JSON, so journal and approval keys follow from it. Nested rows are never deleted early; `CallJournal.open` drops them at the next round. A function may bring its own lock and runner, which F46's `task()` needs to run children side by side and to reattach them.
+- [ ] **Step 3: implement.** Script approval lives in `RoundContext` keyed by the parent call id and is journaled as that call's `asked` row; `judge` consults it only where a permission rule returned `ask`. One lock around `judge`; one lock around `execute` for everything outside `PARALLEL_NAMESPACES`; a semaphore for the rest. Reserve the call count before the first `await`. The nested id is a hash of canonical JSON, so journal and approval keys follow from it. Nested rows are never deleted early; `CallJournal.open` drops them at the next round. A function may bring its own lock and runner, which F46's `task()` needs to run children side by side and to reattach them.
 - [ ] **Step 4:** PASS, and mypy. **Step 5:** commit `feat(code): call ziro's tools from code (F60)`.
 
 ### Task 5: The tool, the setting and `only`
 
 **Files:** Create `code/tool.py`, `code/config.py`. Modify `graph/nodes.py` (`bound_tools` :77, the agent node's binding :609-740, `BASE_SYSTEM` and `render_system_prompt` :369), `graph/graph.py` (compaction's `schema_bytes_fn` :114, and building the tool per graph), `subagents/orchestrator.py` (:250-262, `run_code` stays outside the rights intersection), `permissions/policy.py`, `hooks/guards.py` (:77), `tools/bootstrap.py`, `tools/meta_tools.py` (signatures in the `load_tools` reply), `tools/namespaces.py` (reserve `code`), `graph/journal.py` (`code:run_code` in `REATTACH_TOOLS`), `core/config.py`, `core/trust.py` (`NARROW_KEYS`), `config_doctor/`, `plugins/tool_map.py`, schemas. Test `tests/test_run_code_tool.py`, `tests/test_code_config.py`.
 
-**Interfaces (produces):** `CodeConfig(mode: Literal["off", "mixed", "only"] = "off", max_calls: int = 50)`; `load_code_config(profile) -> CodeConfig`; tool `run_code(code: str) -> Command` as `code:run_code`; `bound_tools(..., code_mode: str = "off")`, used by all three callers (agent node, tool node, compaction's size estimate) so they agree. F46 later replaces the argument with a small access object. `run_code` is dispatched by the tool node, which hands it the live `RoundContext`; it does not rebuild one from `config`.
+**Interfaces (produces):** `CodeConfig(mode: Literal["off", "mixed", "only"] = "off", approvals: Literal["call", "script"] = "call", max_calls: int = 50)`; `load_code_config(profile) -> CodeConfig`; tool `run_code(code: str) -> Command` as `code:run_code`; `bound_tools(..., code_mode: str = "off")`, used by all three callers (agent node, tool node, compaction's size estimate) so they agree. F46 later replaces the argument with a small access object. `run_code` is dispatched by the tool node, which hands it the live `RoundContext`; it does not rebuild one from `config`.
 
 - [ ] **Step 1: failing tests**
   - `test_off_binds_exactly_what_today_binds` (names, order and schema bytes); the same for a missing extra under `only`, plus one notice.
@@ -161,7 +167,7 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
   - `test_script_error_after_two_calls_reports_the_calls`.
   - `test_hook_text_and_diagnostics_reach_the_message`.
   - `test_code_counts_as_one_round`; `test_hard_budget_removes_run_code`.
-  - `test_untrusted_project_can_only_narrow`: order is `off < mixed < only`; `max_calls` takes the lower value.
+  - `test_untrusted_project_can_only_narrow`: order is `off < mixed < only`; `script` becomes `call`, never the reverse; `max_calls` takes the lower value.
   - `test_child_code_reaches_only_the_childs_tools`; `test_child_with_code_under_a_parent_without_it`; `test_no_queue_no_tool`.
   - `test_run_code_is_allowed_under_ask_everything_and_nested_calls_still_ask`; `test_deny_rule_naming_code_blocks_it`.
   - `test_only_prompt_and_load_reply_say_call_from_code`; `test_off_prompt_is_byte_identical`.
@@ -186,9 +192,9 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
 
 - [ ] **Step 1: hermetic test** `test_code_edits_files_after_one_approval`: a scripted model sends one `run_code` that greps, reads three files and edits two in `only` mode; the user approves once; both edits are on disk and five nested calls are on screen.
 - [ ] **Step 2: eval** with `off`, `mixed`, `only` on at least three models. It costs money, so the owner starts it. Report success, billed tokens, model turns and time.
-- [ ] **Step 3: docs:** how to turn it on, when it helps and when it does not, that approvals stay per call, and what code cannot do.
+- [ ] **Step 3: docs:** how to turn it on, when it helps and when it does not, the two approval settings and what `script` gives up, and what code cannot do.
 - [ ] **Step 4:** full suite, mypy, and one live TUI run with `/stop` in the middle. Commit `docs: programmatic tool calling (F60)`.
-- [ ] **Step 5: the default** is a separate one-line PR per agent, only if spec 7's rule is met, with the numbers in its description.
+- [ ] **Step 5: the default** stays `off`. Changing it is a separate owner decision, with the numbers from step 2.
 
 ## Deviations from the spec
 None planned. If Task 1 replaces the runtime, only Task 3 and the extra change.

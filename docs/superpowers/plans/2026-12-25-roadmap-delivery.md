@@ -4,8 +4,9 @@ Status: draft for approval (2026-12-25). Checked against master at `45dd7e01`,
 the open PRs and every open issue on that day.
 
 This is the index for the remaining roadmap. Each row links a spec and a plan;
-those hold the detail. `ROADMAP.md` is not edited here, because #286 replaces
-it. Once #286 merges, the order below should go into `docs/planning/roadmap.md`.
+those hold the detail. `ROADMAP.md` gains only a short F60 entry here. #286
+moves that file to `docs/planning/roadmap.md`, so whichever PR merges second carries
+the entry over; the order below should go there too.
 
 ## 1. Where the open PRs stand
 
@@ -47,12 +48,12 @@ F57 needs no new spec or plan: its four design documents are on those branches.
 | F46 dynamic subagents | [#205](https://github.com/hRupanjan/ziro/issues/205) | [spec](../specs/2026-12-25-dynamic-subagents-design.md) | [plan](2026-12-25-f46-dynamic-subagents.md) |
 | F19d binaries | [#207](https://github.com/hRupanjan/ziro/issues/207) | [spec](../specs/2026-12-25-standalone-binaries-design.md) | [plan](2026-12-25-f19d-standalone-binaries.md) |
 | F59 agent teams | [#259](https://github.com/hRupanjan/ziro/issues/259) | [spec](../specs/2026-12-25-agent-teams-design.md) | [plan](2026-12-25-f59-agent-teams.md) |
-| **F60 programmatic tool calling** (new) | none; needs an issue | [spec](../specs/2026-12-25-programmatic-tool-calling-design.md) | [plan](2026-12-25-f60-programmatic-tool-calling.md) |
+| **F60 programmatic tool calling** (new) | [#296](https://github.com/hRupanjan/ziro/issues/296) | [spec](../specs/2026-12-25-programmatic-tool-calling-design.md) | [plan](2026-12-25-f60-programmatic-tool-calling.md) |
 | Prompt caching | [#208](https://github.com/hRupanjan/ziro/issues/208), [#209](https://github.com/hRupanjan/ziro/issues/209) | [spec](../specs/2026-12-25-prompt-caching-design.md) | [plan](2026-12-25-prompt-caching.md) |
 | CI and tests | [#137](https://github.com/hRupanjan/ziro/issues/137), [#175](https://github.com/hRupanjan/ziro/issues/175), [#176](https://github.com/hRupanjan/ziro/issues/176), [#181](https://github.com/hRupanjan/ziro/issues/181), [#185](https://github.com/hRupanjan/ziro/issues/185) | [spec](../specs/2026-12-25-open-issues-design.md) | [plan](2026-12-25-ci-and-tests.md) |
 | Correctness follow-ups | [#126](https://github.com/hRupanjan/ziro/issues/126), [#177](https://github.com/hRupanjan/ziro/issues/177), [#183](https://github.com/hRupanjan/ziro/issues/183), [#184](https://github.com/hRupanjan/ziro/issues/184), [#242](https://github.com/hRupanjan/ziro/issues/242), [#244](https://github.com/hRupanjan/ziro/issues/244) | [same spec](../specs/2026-12-25-open-issues-design.md) | [plan](2026-12-25-correctness-followups.md) |
 | SDK tool namespaces | [#243](https://github.com/hRupanjan/ziro/issues/243) | [same spec](../specs/2026-12-25-open-issues-design.md) | [plan](2026-12-25-sdk-tool-namespaces.md) |
-| Local guardrails | none; needs an issue | [spec](../specs/2026-11-15-guardrails-local-design.md) | [plan](2026-11-16-guardrails-local.md) (2026-11-16, line references refreshed) |
+| Local guardrails | [#297](https://github.com/hRupanjan/ziro/issues/297) | [spec](../specs/2026-11-15-guardrails-local-design.md) | [plan](2026-11-16-guardrails-local.md) (2026-11-16, line references refreshed) |
 
 ## 4. Order
 
@@ -122,7 +123,7 @@ are the ones that change what gets built or when:
 | 4 | F56 on Windows? | Not until Windows has a sandbox backend |
 | 5 | Delete finished background jobs after `result_ttl_days` (7)? | Yes, with a release note. The setting exists today and does nothing |
 | 6 | Pull F38 and F46 out of the backlog? | F38 yes, after F37. F46 yes, after F60: it is small once `run_code` exists |
-| 7 | F60: should code become the only way to act, or an extra way? | The only way (`only`) for agents that pass the eval, `coder` first. It ships `off` |
+| 7 | F60: how is it offered? | **Decided 2026-12-25:** optional and off by default. Approval per call or per script is a setting |
 
 ## 6. Before building any item
 

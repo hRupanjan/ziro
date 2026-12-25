@@ -1,6 +1,7 @@
 # Programmatic tool calling: the agent writes code that calls the tools (F60)
 
-Status: draft for approval (2026-12-25). Requested by the owner on 2026-12-25; it has no issue yet.
+Status: draft for approval (2026-12-25). Decisions 1, 2 and 4 were made by the owner on 2026-12-25.
+Issue: [#296](https://github.com/hRupanjan/ziro/issues/296).
 Related: F46 ([dynamic subagents](2026-12-25-dynamic-subagents-design.md)), which shares this runtime;
 prompt caching ([#209](https://github.com/hRupanjan/ziro/issues/209)); F51 (classifier); F57 (redaction).
 Plan: [2026-12-25-f60-programmatic-tool-calling.md](../plans/2026-12-25-f60-programmatic-tool-calling.md).
@@ -27,10 +28,11 @@ Four or more model turns become one, and the file contents never reach the conte
 ## 2. Requirements
 
 - **R1** One new tool, `run_code(code)`. The code calls ziro's tools as async functions.
-- **R2** The owner chooses how far it goes: `off`, `mixed` (code or direct calls), or `only` (eligible tools can be
+- **R2** The feature is optional. The user switches it on and chooses how far it goes: `off`, `mixed` (code or direct calls), or `only` (eligible tools can be
   called from code and not directly).
 - **R3** A call from code passes **every** check a direct call passes: mode, permission rules, grants, approval prompt,
-  git overlay, hooks, turn exclusions, the child's lease. There is one implementation of those checks, not two.
+  git overlay, hooks, turn exclusions, the child's lease. There is one implementation of those checks, not two. The user
+  can choose to answer the approval prompt once per script (5.5).
 - **R4** Code can call only what the agent could call directly in that turn.
 - **R5** The code itself reaches no file, network, environment or process. Tools are its only way out.
 - **R6** The user sees each tool call as it happens, and what each approval is for.
@@ -43,9 +45,10 @@ code the user or a file supplies; the providers' hosted versions (section 4).
 
 **Anti-goals (failure even if it works):**
 
-- A tool runs from code that would have been denied or asked about when called directly.
+- A tool runs from code that would have been denied when called directly, or that would have asked, without the user
+  having approved the call or, where they chose that, the script.
 - A failed call is hidden because the script ignored it.
-- One approval covers more than the same approval covers today.
+- An approval covers more than its prompt says.
 - The agent spends more tokens on code than it saves on results.
 
 ## 3. What exists today
@@ -137,7 +140,7 @@ In `only`, a direct call to an eligible tool is refused with one line that says 
 make such calls: Anthropic documents its own setting as guidance, not a hard block.
 
 `mixed` gives the model two ways to do one thing. Anthropic advises choosing one per tool. It is the safe first step,
-and `only` is the target, chosen per agent after the eval in section 7.
+and the user chooses per agent. The eval in section 7 informs any later change of default.
 
 ### 5.4 How the model learns the functions
 
@@ -152,12 +155,40 @@ In `only`, loading a tool therefore **no longer changes the bound tool list**, w
 
 ### 5.5 Approvals
 
+The user sets how often a script may stop to ask: `approvals: call` or `approvals: script`.
+
+| | `call` (default) | `script` |
+|---|---|---|
+| Prompts | one per tool that needs approval | one per script, at the first call that needs approval |
+| The prompt shows | that call's real arguments | the whole code, and the call that triggered it |
+| "Allow" covers | that tool for the rest of the thread, as today | every call in **this script** that a rule would ask about; nothing after it |
+| "Deny" | that call returns `ok: False` | the script ends |
+| Best for | seeing each action | fewer interruptions |
+
+A script that needs no approval raises no prompt in either setting. Neither do tools the user already allowed, nor
+anything in `auto` mode.
+
+**`script` does not loosen these.** Deny rules, read-only modes, turn exclusions and hooks apply to every call. Four
+things still ask on their own: destructive git, a hook that asks for confirmation, a tool that must always ask (creating
+a schedule, F55), and a call the classifier flags (F51).
+
+**What `script` gives up.** The user approves code, not final arguments. In `write_file(path=p)`, `p` may come from a
+file the script read a moment earlier. The prompt says so in one line.
+
+The script approval is saved with the script's own call, so a restart does not ask again, and it never becomes a thread,
+session or permanent grant.
+
+With `call`:
+
 - Each call asks for itself, with its real arguments, exactly as a direct call does. The prompt adds "called from code".
 - Calls are judged one at a time in the order the code made them, and a grant given in this script counts for its later
   calls. So twenty parallel calls to one `ask` tool raise one prompt. This differs from a direct round, where each
   parallel call prompts, but the grant is the same: "allow" already covers the tool for the rest of the thread.
   Destructive git asks each time.
 - A denial returns `ok: False` and the script goes on. Three denials in one script end it, so a loop cannot nag.
+
+In both settings:
+
 - With nobody to ask, `ask` becomes a denial, as today. `run_code` needs the approval queue; a host without one does
   not get the tool.
 - `run_code` itself is allowed unless a `deny` or `ask` rule names `code:` explicitly. It has no power of its own, and
@@ -218,7 +249,7 @@ There is no limit on total time: each tool has its own, and `/stop` always works
 
 - `run_code` belongs to each agent's own setting, not to the rights a parent hands down, because it adds no right. A
   subagent gets it when its own agent file enables it, and its code reaches only the child's tools. An untrusted
-  project can lower the setting and `max_calls`, never raise them.
+  project can lower `mode` and `max_calls` and turn `script` into `call`, never the reverse.
 - `PreToolUse` and `PostToolUse` hooks fire for each nested call under the tool's real name, so a hook that blocks
   `run_shell` still blocks it. `PostToolBatch` sees `run_code` once.
 - Guards that read history must see nested calls too, or the shipped shell loop guards never trip. Each `run_code` result
@@ -232,6 +263,7 @@ There is no limit on total time: each tool has its own, and `/stop` always works
 ```yaml
 code:
   mode: off          # off | mixed | only
+  approvals: call    # call | script
   max_calls: 50
 ```
 
@@ -250,7 +282,7 @@ restart rule.
 |---|---|
 | Files, network and environment from the code itself | Against what permitted tools do |
 | ziro from loops and memory bombs | Against a flaw in a young runtime (separate worker process, pinned version) |
-| Every permission rule, per call | Against text in a tool result steering later calls in the same script |
+| Every deny rule, mode and hook, per call | Against text in a tool result steering later calls in the same script |
 
 On the last row: no model turn sits between two calls, so the model cannot notice something odd halfway. Code also
 does not obey instructions hidden in a result, as a model might. Tool rules and prompts still apply.
@@ -258,12 +290,13 @@ does not obey instructions hidden in a result, as a model might. Tool rules and 
 ## 7. Tests and proof
 
 - The existing tool-node tests pass unedited after the move (5.1).
+- With `script`, one prompt covers a script's calls, and the four exceptions in 5.5 still ask.
 - One table test runs each kind of refusal directly and from code and compares verdict and reason text. Prompt counts
   differ on purpose (5.5).
 - Crash tests with the real journal; escape and loop tests with the real runtime.
 - **Eval before any default changes:** the coding and research sets with `off`, `mixed` and `only`, on at least three
-  models. Report success, billed tokens, model turns and time. An agent moves to `only` when success does not drop
-  and billed tokens fall by at least 15%.
+  models. Report success, billed tokens, model turns and time. The bar for proposing a new default for an agent:
+  success does not drop and billed tokens fall by at least 15%. The owner decides.
 
 Vendor figures are encouraging (Anthropic reports about 38% fewer billed input tokens on one 75-tool set), but their
 models are trained for their own format. Ours must be measured. Anthropic also names the weak case: strictly
@@ -273,10 +306,10 @@ sequential work where each call depends on the model's reading of the last.
 
 | # | Decision | Recommended default |
 |---|---|---|
-| 1 | Which setting is the target? | `only` for agents that pass the eval, starting with `coder`. `mixed` is a step, not the goal |
-| 2 | Default in the first release | `off` for everyone, one line to turn on |
+| 1 | Optional, or the only way to act? | **Decided:** optional. A user switches it on per agent, as `mixed` or `only`. It becomes the normal way later, by a separate decision, once the eval supports it |
+| 2 | Default in the first release | **Decided:** `off` for everyone, one line to turn on |
 | 3 | Our own tool or the providers' feature? | Our own (approach A) |
-| 4 | Do approvals stay per call? | Yes. The alternative, one approval for a whole script, is easier on the user and hides what runs |
+| 4 | Approve each call, or the whole script? | **Decided:** configurable (5.5). Recommended default: `call` |
 | 5 | Merge F46 into this tool? | Yes (5.12). F60 goes first |
 | 6 | MCP tools from code | Yes, one at a time |
 | 7 | Failures as values | Yes; the final message lists every failure |

@@ -197,7 +197,8 @@ and `dispatch_subagents` stay direct tools.
 | Every rule and hook on spawning | Against a prompt injection in a child's text steering later prompts |
 
 The last row is the same risk that `spawn_subagent` has, with one difference: no model turn sits between two
-children. Child permissions and approvals still apply to every action.
+children. Child permissions and approvals still apply to every action. With F60's `approvals: script`, the script's one
+approval covers spawning; a child's own tool calls still ask for themselves.
 
 ## 6. Tests
 
