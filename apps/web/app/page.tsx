@@ -22,24 +22,25 @@ const CHAPTERS: { id: string; scene: string; caption: string; note?: string; hre
 ];
 
 // Everything else, two words at most each. Glyphs reuse the instrument: a solid
-// dot is the agent, a ring is a boundary, a line is something moving.
+// dot is the agent, a ring is a boundary, a line is something moving. The `i-`
+// parts act out what the feature does (globals.css), and rest exactly as drawn.
 const INDEX: [string, string, React.ReactNode][] = [
-  ["Any model", "/guides/providers", <><circle cx="12" cy="12" r="10" /><circle className="f" cx="12" cy="2" r="2" /><circle className="f" cx="20.7" cy="17" r="2" /><circle className="f" cx="3.3" cy="17" r="2" /></>],
-  ["MCP", "/guides/mcp", <><circle cx="8" cy="12" r="6" /><path d="M14,12H23" /><circle className="f" cx="8" cy="12" r="2.4" /></>],
-  ["Claude Code plugins", "/guides/plugins", <><path d="M2,12a10,10 0 0 1 10,-10v6a4,4 0 0 0 0,8v6a10,10 0 0 1 -10,-10z" /><path className="f" d="M15,8h7v8h-7z" /></>],
-  ["Skills", "/guides/skills", <><path d="M4,3h16M4,9h16M4,15h10" /><circle className="f" cx="18" cy="19" r="3" /></>],
-  ["Memory", "/concepts/memory", <><circle cx="12" cy="12" r="10" /><circle cx="12" cy="12" r="6" /><circle className="f" cx="12" cy="12" r="2.6" /></>],
-  ["Compaction", "/concepts/compaction", <><path d="M2,3l8,7M22,3l-8,7M2,21l8,-7M22,21l-8,-7" /><circle className="f" cx="12" cy="12" r="2.6" /></>],
-  ["Workspaces", "/concepts/flavours", <><circle cx="8" cy="8" r="6" /><circle cx="16" cy="16" r="6" /><circle className="f" cx="12" cy="12" r="2" /></>],
-  ["Modes", "/interfaces/commands", <><path d="M12,12L19,5" /><circle cx="12" cy="12" r="10" /><circle className="f" cx="12" cy="12" r="2.6" /></>],
-  ["Background jobs", "/guides/background-jobs", <><circle cx="12" cy="12" r="10" strokeDasharray="4 3.85" /><circle className="f" cx="12" cy="12" r="2.6" /></>],
-  ["Web search", "/guides/web", <><circle cx="10" cy="10" r="8" /><path d="M16,16l6,6" /><circle className="f" cx="10" cy="10" r="2.4" /></>],
-  ["Guardrails", "/concepts/guardrails", <><path d="M5,1v22M19,1v22" /><circle className="f" cx="12" cy="12" r="3" /></>],
-  ["Encrypted keys", "/guides/providers", <><circle cx="7" cy="12" r="5" /><path d="M12,12h11M19,12v5" /><circle className="f" cx="7" cy="12" r="1.8" /></>],
-  ["Voice", "/guides/voice", <><path d="M3,9v6M8,4v16M13,7v10M18,2v20M23,10v4" /></>],
-  ["Headless", "/interfaces/headless", <><path d="M3,5l7,7l-7,7" /><path d="M13,19h9" /></>],
-  ["Python SDK", "/reference/sdk", <><path d="M8,3H3v18h5M16,3h5v18h-5" /><circle className="f" cx="12" cy="12" r="2.6" /></>],
-  ["Postgres", "/reference/environment", <><ellipse cx="12" cy="5" rx="9" ry="3.4" /><path d="M3,5v14c0,4.5 18,4.5 18,0V5M3,12c0,4.5 18,4.5 18,0" /></>],
+  ["Any model", "/guides/providers", <><circle cx="12" cy="12" r="10" /><circle className="f i-orbit" cx="12" cy="2" r="2" /><circle className="f i-orbit" cx="20.7" cy="17" r="2" /><circle className="f i-orbit" cx="3.3" cy="17" r="2" /></>],
+  ["MCP", "/guides/mcp", <><circle cx="8" cy="12" r="6" /><path className="i-plug" d="M14,12H23" /><circle className="f i-live" cx="8" cy="12" r="2.4" /></>],
+  ["Claude Code plugins", "/guides/plugins", <><path className="i-socket" d="M2,12a10,10 0 0 1 10,-10v6a4,4 0 0 0 0,8v6a10,10 0 0 1 -10,-10z" /><path className="f i-dock" d="M15,8h7v8h-7z" /></>],
+  ["Skills", "/guides/skills", <><path className="i-write" pathLength={1} d="M4,3h16" /><path className="i-write" pathLength={1} d="M4,9h16" /><path className="i-write" pathLength={1} d="M4,15h10" /><circle className="f i-drop" cx="18" cy="19" r="3" /></>],
+  ["Memory", "/concepts/memory", <><circle className="i-ripple" cx="12" cy="12" r="10" /><circle className="i-ripple" cx="12" cy="12" r="6" /><circle className="f i-beat" cx="12" cy="12" r="2.6" /></>],
+  ["Compaction", "/concepts/compaction", <><path className="i-squeeze" d="M2,3l8,7M22,3l-8,7M2,21l8,-7M22,21l-8,-7" /><circle className="f i-dense" cx="12" cy="12" r="2.6" /></>],
+  ["Workspaces", "/concepts/flavours", <><circle className="i-part" cx="8" cy="8" r="6" /><circle className="i-part" cx="16" cy="16" r="6" /><circle className="f i-visit" cx="12" cy="12" r="2" /></>],
+  ["Modes", "/interfaces/commands", <><path className="i-needle" d="M12,12L19,5" /><circle cx="12" cy="12" r="10" /><circle className="f" cx="12" cy="12" r="2.6" /></>],
+  ["Background jobs", "/guides/background-jobs", <><circle className="i-turn" cx="12" cy="12" r="10" strokeDasharray="4 3.85" /><circle className="f" cx="12" cy="12" r="2.6" /></>],
+  ["Web search", "/guides/web", <><g className="i-scan"><circle cx="10" cy="10" r="8" /><path d="M16,16l6,6" /></g><circle className="f i-found" cx="10" cy="10" r="2.4" /></>],
+  ["Guardrails", "/concepts/guardrails", <><path className="i-rail" d="M5,1v22" /><path className="i-rail" d="M19,1v22" /><circle className="f i-stopped" cx="12" cy="12" r="3" /></>],
+  ["Encrypted keys", "/guides/providers", <><g className="i-key"><circle className="i-bow" cx="7" cy="12" r="5" /><path d="M12,12h11" /><path className="i-bit" d="M19,12v5" /><circle className="f" cx="7" cy="12" r="1.8" /></g></>],
+  ["Voice", "/guides/voice", <><path className="i-level" d="M3,9v6" /><path className="i-level" d="M8,4v16" /><path className="i-level" d="M13,7v10" /><path className="i-level" d="M18,2v20" /><path className="i-level" d="M23,10v4" /></>],
+  ["Headless", "/interfaces/headless", <><path className="i-write" pathLength={1} d="M3,5l7,7l-7,7" /><path className="i-cursor" d="M13,19h9" /></>],
+  ["Python SDK", "/reference/sdk", <><path className="i-open" d="M8,3H3v18h5" /><path className="i-open" d="M16,3h5v18h-5" /><circle className="f i-out" cx="12" cy="12" r="2.6" /></>],
+  ["Postgres", "/reference/environment", <><ellipse className="i-stack" cx="12" cy="5" rx="9" ry="3.4" /><path className="i-stack" d="M3,5v7c0,4.5 18,4.5 18,0V5" /><path className="i-stack" d="M3,12v7c0,4.5 18,4.5 18,0V12" /></>],
 ];
 
 export default function Home() {

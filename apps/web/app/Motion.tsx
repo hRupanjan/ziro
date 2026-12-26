@@ -63,6 +63,44 @@ export default function Motion() {
     };
   }, []);
 
+  // "Also on board": each icon acts out its feature, once on the way into view and
+  // again on hover or focus. The moves are CSS; this only says when.
+  useEffect(() => {
+    if (still || reduce) return;
+    const links = $$<HTMLAnchorElement>(".index li a");
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const play = (a: Element) => {
+      if (a.hasAttribute("data-play")) return;
+      a.setAttribute("data-play", "");
+      const runs = $("svg", a).getAnimations({ subtree: true });
+      Promise.allSettled(runs.map((r) => r.finished)).then(() => a.removeAttribute("data-play"));
+    };
+    const enter = (e: Event) => play(e.currentTarget as Element);
+    const seen = new IntersectionObserver(
+      (entries) =>
+        entries
+          .filter((e) => e.isIntersecting)
+          .forEach(({ target }, i) => {
+            seen.unobserve(target);
+            timers.push(setTimeout(play, i * 80, target));
+          }),
+      { threshold: 1, rootMargin: "0px 0px -10% 0px" },
+    );
+    for (const a of links) {
+      seen.observe(a);
+      a.addEventListener("pointerenter", enter);
+      a.addEventListener("focus", enter);
+    }
+    return () => {
+      seen.disconnect();
+      timers.forEach(clearTimeout);
+      for (const a of links) {
+        a.removeEventListener("pointerenter", enter);
+        a.removeEventListener("focus", enter);
+      }
+    };
+  }, [still, reduce]);
+
   useGSAP(
     (_, contextSafe) => {
       const safe = contextSafe!;
