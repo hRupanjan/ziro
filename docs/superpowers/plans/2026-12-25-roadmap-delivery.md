@@ -87,7 +87,7 @@ Work in one lane lands one PR at a time, in this order. The rest can overlap.
 | `runtime/runner.py` | guardrails, F60, F53 stage 1, F49, F56, F50 if built, F59 |
 | `graph/graph.py` | correctness Task 9, guardrails, F60, SDK `replace`, F51, F52, F46, F59 |
 | `graph/interrupts.py` | guardrails, F53 stage 3, F60 |
-| `tui/app.py`, `ziro_cli/main.py` | guardrails, F47, F60, F37, F55, F49, F59 |
+| `tui/app.py`, `ziro_cli/main.py` | guardrails, F47, F60, F37, F55, F49, F56 Task 2, F59 |
 | `core/trust.py` | correctness Task 8, F60, F55, F51, F46, F56, F59 |
 | `permissions/` | F60, F55 Task 3, F59 |
 | `queue/worker.py` | correctness Task 7, guardrails, F53 stage 1, F55 Task 6 |
@@ -159,8 +159,8 @@ are the ones that change what gets built or when:
 | 9 | Keys for ACP users? | **Decided 2026-12-26:** through core's `SecretStore` protocol; the store never moves to core |
 | 10 | SDK tool named like a built-in? | **Decided 2026-12-26:** an error when the agent is constructed. `replace=` swaps a file, web or `search_rag` tool on purpose |
 | 11 | Another ziro as a child? | **Decided 2026-12-26:** not in F56; #299 |
-| 12 | F56: does each harness get its own home directory instead of the user's? | Yes, where the harness supports it. A file the deny list misses then does no harm. The user signs in once more |
-| 13 | F49: an editor opens a subfolder of a project. Which workspace? | The subfolder, with its own data (ACP spec, decision 8) |
+| 12 | F56: which settings and sign-in does a harness use? | **Decided 2026-12-26:** the user's current ones or a named profile, any number per harness |
+| 13 | F49: an editor opens a subfolder of a project. Which workspace? | The project, as in the CLI (ACP spec, decision 8). A subfolder does not become a workspace |
 
 ## 6. Before building any item
 

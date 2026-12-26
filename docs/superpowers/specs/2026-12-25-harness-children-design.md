@@ -176,7 +176,8 @@ In this order, each with its own readable refusal:
 
 1. `harness_children` is on, else `denied`.
 2. The agent file is not from an untrusted project and not from a plugin.
-3. The harness id is known and its program is found.
+3. The harness id is known, its program is found, and the named profile exists
+   (4.4).
 4. **Rights:** after the ceiling, the parent still holds `shell:run_shell`,
    `fs_write:write_file` and `fs_write:edit_file`. Otherwise the result is
    `denied` and lists the missing ones. A parent whose shell or writes are on
@@ -204,6 +205,7 @@ name: claude-reviewer
 description: Second opinion on a diff from Claude Code
 backend: harness
 harness: claude-code
+harness_profile: work        # optional; without it: current
 ---
 Review carefully. Report only defects you can prove.
 ```
@@ -222,16 +224,18 @@ harnesses:
   claude-code:
     command: [claude-agent-acp]
     allowed_domains: [api.anthropic.com]
-    state_dirs: ["~/.claude"]
+    home: ~/.claude                # where `current` lives
+    home_env: CLAUDE_CONFIG_DIR    # the variable that moves it
+    state_dirs: ["{home}"]
     deny_write:
-      - ~/.claude/settings.json
-      - ~/.claude/settings.local.json
-      - ~/.claude/hooks
-      - ~/.claude/plugins
-      - ~/.claude/skills
-      - ~/.claude/commands
-      - ~/.claude/agents
-      - ~/.claude/CLAUDE.md
+      - "{home}/settings.json"
+      - "{home}/settings.local.json"
+      - "{home}/hooks/"
+      - "{home}/plugins/"
+      - "{home}/skills/"
+      - "{home}/commands/"
+      - "{home}/agents/"
+      - "{home}/CLAUDE.md"
 ```
 
 The paths shown are candidates; plan Task 1 confirms each preset's lists.
@@ -245,8 +249,32 @@ The paths shown are candidates; plan Task 1 confirms each preset's lists.
 - From an untrusted project: `harnesses` is dropped, `harness_children` can
   only turn off, `require_sandbox` can only turn on. The three existing tables
   in `core/trust.py` express this.
-- The menu marks these children: `[external harness: claude-code; runs its own
-  tools]`.
+- The menu marks these children: `[external harness: claude-code, profile work;
+  runs its own tools]`.
+
+**Profiles.** Each harness can have several, each with its own sign-in, settings
+and history. The agent file names one, so two agent files can use the same harness
+with two accounts. The model never chooses a profile.
+
+- `current`, the default, is the user's own setup: the directory in `home_env` if
+  the user has set that variable, else `home`. No extra sign-in.
+- A named profile is the directory `<user root>/harnesses/<id>/<name>/`. Its
+  existence is the whole registration, so there is no second list to keep in step.
+
+```
+ziro harness profile add claude-code work      # creates it, prints how to sign in
+ziro harness profile list [claude-code]
+ziro harness profile remove claude-code work   # asks first; deletes sign-in and history
+```
+
+- `add` prints one line that starts the harness's own program with `home_env` set.
+  Ziro does not sign in for the user.
+- A name is lower-case letters, digits, `-` and `_`; `current` is reserved. An
+  unknown profile refuses the child and names the `add` command. A harness without
+  `home_env` has only `current`.
+- Harness and profile are shown together, for example `claude-code/work`: in the
+  menu, in the child's label on every permission prompt, in the record and in the
+  trace.
 
 ### 4.5 The ACP backend
 
@@ -314,12 +342,16 @@ ordinary tool result, with the same caps and guards as today.
   covers that harness's workspace config (`.codex`, `.gemini`, `.opencode`,
   `.mcp.json`). A harness that cannot run with its config read-only gets no preset. A single file outside
   the state directories, such as `~/.claude.json`, is never added as a root.
-- **A home of its own.** Where a harness has a variable for it, such as
-  `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, its preset sets it (`env` in the spec) to
-  `<user root>/harnesses/<id>/`. The user's own copy never reads that directory, so
-  a file the deny list misses does no harm there. The price is one more sign-in. The
-  policy opens exactly that one path under the user root, supplied by code. A
-  harness without such a variable uses the user's directory under the rules above.
+- **Which profile.** `{home}` is the directory of the chosen profile (4.4). With a
+  named one, ziro sets `home_env`, and the policy opens exactly that path under the
+  user root, supplied by code. Other profiles and the user's own directory cannot be
+  read, so one account's sign-in does not reach the other. With `current`, ziro
+  passes `home_env` on only if the user had set it. A path from that variable must
+  pass the checks for state directories.
+- **What `current` costs.** The user's own harness reads that directory later, so a
+  file the deny list misses matters there and does not in a named profile. The docs
+  say so. If a harness cannot run on `current` under these rules, the refusal says to
+  add a profile.
 - **Denied paths exist before the start.** Ziro creates the absent ones, empty, and
   refuses to start if one is a symlink. For an absent path `srt` makes a temporary
   stub, and when one of two overlapping sandboxes exits, the other one loses its
@@ -342,7 +374,7 @@ ordinary tool result, with the same caps and guards as today.
 
 ### 4.7 Records, cost and tracing
 
-- The spawn record stores `harness` as the provider and the harness id as the
+- The spawn record stores `harness` as the provider and `<id>/<profile>` as the
   model, plus a `harness_child` flag. After a crash the record ends as an error:
   `This subagent ran on an external harness, so its run was not continued.` It
   is never started again, because its work may be half done.
@@ -358,8 +390,7 @@ ordinary tool result, with the same caps and guards as today.
 
 **Not supported in this feature.** [#299](https://github.com/hRupanjan/ziro/issues/299) tracks it (owner decision,
 2026-12-26). F57 ships `--home`, `ziro homes` and one encrypted store per home,
-but three things are missing. Neither `HarnessSpec` nor `ziro-acp` can name a
-home. The sandbox hides the parent's home, and `<workspace>/.ziro`, where a
+but three things are missing. `ziro-acp` cannot name a home. The sandbox hides the parent's home, and `<workspace>/.ziro`, where a
 project keeps its data, is not writable. And nothing limits depth across
 processes.
 
@@ -380,6 +411,8 @@ A fake ACP agent (a small script on the SDK) replaces the real harnesses.
   it exists and when it does not, and the parent's own denies still hold.
 - `steer_subagent` and `spawn_teammate` refuse a harness child.
 - A provider key in ziro's environment is not in the child's.
+- Profiles: two agent files on one harness use two directories, neither can read the
+  other, and `current` follows the user's own variable.
 - Broken agents: exits at once, never answers, prints garbage, sends a 50 MB
   message, wrong protocol version.
 - Under `srt` on Linux: a write outside the roots fails and the workspace write
@@ -413,4 +446,4 @@ A fake ACP agent (a small script on the SDK) replaces the real harnesses.
 | 6 | A trusted project may define `harnesses` | Yes, as it may already define hooks |
 | 7 | If Task 1 shows a harness cannot run inside `srt` | Ship the others; document that one as `require_sandbox: false` only |
 | 8 | Another ziro as a child | **Decided 2026-12-26:** not here; [#299](https://github.com/hRupanjan/ziro/issues/299) |
-| 9 | Give each harness its own home instead of the user's (4.6)? | Yes, where the harness supports it. The user signs in once more |
+| 9 | Which settings and sign-in does a harness use? | **Decided 2026-12-26:** the user's current ones or a named profile; any number per harness (4.4) |

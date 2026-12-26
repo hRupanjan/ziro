@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - `ziro-core` imports `acp` only inside functions of `subagents/backends/acp.py`. It never imports `ziro_acp`.
-- The model never supplies a command, path, environment name or harness id. It supplies an `agent_id` and a task.
+- The model never supplies a command, path, environment name, harness id or profile. It supplies an `agent_id` and a task.
 - Fail closed: any missing check, answer or sandbox is a refusal or a rejection.
 - A subagent evaluates its own permission policy (AGENTS.md); a harness cannot, so rights are checked before it starts.
 - Existing subagent tests pass **unmodified**.
@@ -45,7 +45,7 @@ No product code. Settles the unknowns that could change the design.
 - Create: `docs/superpowers/specs/<date>-harness-srt-findings.md`
 
 - [ ] **Step 1: Long-lived stdio through `srt`.** Run the fake agent under `srt --settings ... --` with the settings `render_srt_settings` gives for a normal policy. Send `initialize`, `session/new` and two prompts. Record: do both directions stream without buffering; does closing stdin end it; does killing the process group leave anything.
-- [ ] **Step 2: Real harnesses.** For each one installed on the machine: version, program name, whether it starts under `srt`, the domains it needs, the narrowest directories it must write, every path in them that can run code or change its behaviour (settings, hooks, plugins, skills, commands, agents, MCP servers, instruction files) and its workspace equivalents, whether it still works with those read-only, and whether its own command sandbox works inside `srt`. Also check that `srt` on Linux blocks creating a denied path that does not exist yet; if it does not, stop and report, because the preset denies would not hold. Run that check with **two sandboxes that overlap** as well: `srt` puts a stub on the host for an absent denied path and deletes it on exit, and its source says that this detaches the mount in any other sandbox that still runs. For each harness find the variable that moves its home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, ...) and check that sign-in works there. Use a machine where `srt` starts: Ubuntu's AppArmor rule on user namespaces blocks it. Use a throwaway repository and one small prompt. Ask the owner before spending on a paid account.
+- [ ] **Step 2: Real harnesses.** For each one installed on the machine: version, program name, whether it starts under `srt`, the domains it needs, the narrowest directories it must write, every path in them that can run code or change its behaviour (settings, hooks, plugins, skills, commands, agents, MCP servers, instruction files) and its workspace equivalents, whether it still works with those read-only, and whether its own command sandbox works inside `srt`. Also check that `srt` on Linux blocks creating a denied path that does not exist yet; if it does not, stop and report, because the preset denies would not hold. Run that check with **two sandboxes that overlap** as well: `srt` puts a stub on the host for an absent denied path and deletes it on exit, and its source says that this detaches the mount in any other sandbox that still runs. For each harness find the variable that moves its home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, ...) and check that two directories hold two sign-ins side by side (on macOS the sign-in may be in the keychain), that the harness then leaves its default directory alone, and that it also runs on the user's own directory with the denies in place. Use a machine where `srt` starts: Ubuntu's AppArmor rule on user namespaces blocks it. Use a throwaway repository and one small prompt. Ask the owner before spending on a paid account.
 - [ ] **Step 3: SDK check.** Against the installed 1.1 wheel, confirm the signatures of `connect_to_agent`, `initialize`, `new_session`, `prompt`, `cancel` and the `Client` protocol, and what happens to a pending `prompt` when the stream closes. Set the stream limit explicitly; asyncio's default is 64 KB.
 - [ ] **Step 4: Decide.** Step 1 failing stops the plan: report to the owner. A harness failing in Step 2 is left out of the presets (spec decision 7).
 - [ ] **Step 5: Commit** `docs(f56): harness and srt findings` with the fake agent.
@@ -56,7 +56,8 @@ No product code. Settles the unknowns that could change the design.
 - Modify: `packages/ziro-core/src/ziro/subagents/models.py` (`SpawnPolicy`)
 - Create: `packages/ziro-core/src/ziro/subagents/backends/__init__.py`, `presets.py`
 - Modify: `core/agent_profiles.py` (`subagent_profile`, `:874`, and `AgentProfile`), `plugins/agents.py`, `core/trust.py`, `config_doctor/checks.py` (`check_subagent`), `config_doctor/effects.py`, generated schemas
-- Test: `tests/test_harness_config.py`, `tests/test_config_schemas.py`
+- Create: `packages/ziro-core/src/ziro/subagents/backends/profiles.py`, `packages/ziro-cli/src/ziro_cli/cli/harness.py`; modify the router in `ziro_cli/main.py`
+- Test: `tests/test_harness_config.py`, `tests/test_harness_profiles.py`, `tests/test_config_schemas.py`
 
 **Interfaces:**
 - Produces:
@@ -64,11 +65,12 @@ No product code. Settles the unknowns that could change the design.
 ```python
 class HarnessSpec(BaseModel):
     command: list[str] = Field(min_length=1)
-    env: dict[str, str] = {}            # fixed values, e.g. the variable that moves the harness's home; no secrets
+    home: str = ""                      # the user's own directory, e.g. ~/.claude
+    home_env: str = ""                  # the variable that moves it; empty: only the profile `current`
     env_passthrough: list[str] = []
     allowed_domains: list[str] = []
-    state_dirs: list[str] = []          # absolute or ~
-    deny_write: list[str] = []          # a name ending in "/" is a directory; absolute, ~ or workspace-relative; no globs (Linux drops them)
+    state_dirs: list[str] = []          # absolute, ~ or {home}
+    deny_write: list[str] = []          # a name ending in "/" is a directory; absolute, ~, {home} or workspace-relative; no globs (Linux drops them)
     install_hint: str = ""
 
 # SpawnPolicy
@@ -78,10 +80,21 @@ harnesses: dict[str, HarnessSpec] = {}
 
 # AgentProfile
 harness: str | None = None              # None: an ordinary child
+harness_profile: str = "current"
 harness_error: str | None = None        # set when the declaration is unusable
 
 PRESETS: dict[str, HarnessSpec]
 def harness_spec(harness: str, policy: SpawnPolicy) -> HarnessSpec | None: ...
+
+# profiles.py; a named profile is a directory below resolve_user_root() / "harnesses" / harness
+CURRENT = "current"
+@dataclass(frozen=True)
+class ProfileHome: path: Path | None; env: dict[str, str]     # env: home_env when it must be set, else empty
+def add_profile(harness: str, name: str) -> Path: ...         # mode 0700; ValueError on a bad or taken name
+def list_profiles(harness: str) -> list[str]: ...             # `current` first
+def remove_profile(harness: str, name: str) -> None: ...      # never `current`, never through a symlink
+def resolve_profile(harness: str, spec: HarnessSpec, name: str) -> ProfileHome: ...   # ValueError: unknown
+def with_home(spec: HarnessSpec, home: ProfileHome) -> HarnessSpec: ...               # fills in {home}
 ```
 
 - [ ] **Step 1: Failing tests**
@@ -92,11 +105,15 @@ def harness_spec(harness: str, policy: SpawnPolicy) -> HarnessSpec | None: ...
   - `test_deny_write_glob_rejected`.
   - `test_untrusted_layer_cannot_widen`: from an untrusted project, `harnesses` is dropped, `harness_children: true` and `require_sandbox: false` have no effect, `harness_children: false` and `require_sandbox: true` apply.
   - `test_state_dirs_validated`: a relative path, `/`, the home directory itself and ziro's user root are rejected.
-  - `test_doctor_findings`: ignored keys (`tools`, `model`, `skills`, `response_format`), unknown harness, program not found, `require_sandbox: false`, an untrusted file, a state directory with no `deny_write` below it, and a `template` sandbox launcher.
+  - `test_current_profile`: `home_env` unset gives `home` and an empty `env`; set by the user, it gives that directory; set to `/`, the home directory, ziro's user root or a relative path, it is refused.
+  - `test_named_profile`: its own directory, `home_env` set to it. `test_unknown_profile_names_the_add_command`. `test_profile_on_a_harness_without_home_env`: refused.
+  - `test_profile_names`: `current`, `..`, `A`, `a/b` and an empty name are refused.
+  - `test_profile_commands`: add prints the sign-in line and starts nothing; list shows `current` first; remove asks, removes on yes, and refuses `current`.
+  - `test_doctor_findings`: an unknown profile, ignored keys (`tools`, `model`, `skills`, `response_format`), unknown harness, program not found, `require_sandbox: false`, an untrusted file, a state directory with no `deny_write` below it, and a `template` sandbox launcher.
 - [ ] **Step 2: Run, expect FAIL.**
 - [ ] **Step 3: Implement.** Trust: add `harnesses` to `DANGEROUS_KEYS["subagents"]`, `harness_children` to `NARROW_KEYS["subagents"]`, `{"require_sandbox": True}` to `TIGHTEN_ONLY_VALUES` under `subagents`. Check that `narrow_untrusted` and `strip_untrusted` both run for that section. Presets hold only what Task 1 confirmed, each with its date in a comment.
 - [ ] **Step 4: Run, expect PASS.** Run `ziro schema --write`.
-- [ ] **Step 5: Commit** `feat(subagents): declare harness children in policy and agent files (F56)`
+- [ ] **Step 5: Commit** `feat(subagents): declare harness children and their profiles (F56)`
 
 ### Task 3: The seam and its gates
 
@@ -134,7 +151,7 @@ def note_progress(thread_id: str, run_id: str, line: str) -> None: ...
   - `test_backend_error_is_one_error_result`: one attempt, no failover.
   - `test_cancel_leaves_context`: killing the handle runs the backend's exit and settles the record.
   - `test_recovered_harness_child_is_not_restarted`: the message of spec 4.7.
-  - `test_progress_shown_by_read_subagent`, `test_menu_marks_harness`.
+  - `test_progress_shown_by_read_subagent`, `test_menu_marks_harness`, with the profile.
   - `test_parent_shell_config_reaches_backend`: a parent profile with its own `deny_read` is what `child_backend` receives, not the child profile's; a `SpawnContext` without one is refused.
   - `test_repl_session_can_start_a_harness_child`: a `ChatSession`'s `SpawnContext` carries its profile's shell config.
   - `test_foreground_timeout_detaches`: interactive, over `timeout_s`; the result names a handle, the backend is still open, and `kill_subagent` closes it. `test_foreground_timeout_kills_when_background_never`: the backend is closed.
@@ -168,12 +185,12 @@ def note_progress(thread_id: str, run_id: str, line: str) -> None: ...
 - Produces:
 
 ```python
-def harness_sandbox(spec: HarnessSpec, parent: SandboxConfig) -> SandboxConfig: ...   # spec 4.6 "Policy"
+def harness_sandbox(spec: HarnessSpec, home: ProfileHome, parent: SandboxConfig) -> SandboxConfig: ...   # spec 4.6 "Policy" and "Which profile"
 
-async def sandbox_refusal(spec: HarnessSpec, shell_cfg: ShellConfig, *, workspace: Path, scratch: Path) -> str | None: ...
+async def sandbox_refusal(spec: HarnessSpec, home: ProfileHome, shell_cfg: ShellConfig, *, workspace: Path, scratch: Path) -> str | None: ...
 
 @asynccontextmanager
-async def harness_process(spec: HarnessSpec, shell_cfg: ShellConfig, *, sandboxed: bool, workspace: Path, scratch: Path, stream_limit: int) -> AsyncIterator[HarnessProcess]: ...
+async def harness_process(spec: HarnessSpec, home: ProfileHome, shell_cfg: ShellConfig, *, sandboxed: bool, workspace: Path, scratch: Path, stream_limit: int) -> AsyncIterator[HarnessProcess]: ...
 
 @dataclass
 class HarnessProcess:
@@ -193,13 +210,13 @@ class HarnessProcess:
   - `test_symlink_in_state_dir_refused`: a `deny_write` path, or a directory above it inside the state directory, is a symlink.
   - `test_kill_leaves_no_invalid_config`: after SIGKILL no empty `settings.local.json` is left.
   - `test_program_in_a_write_root_refused`: also when only the resolved target lies there.
-  - `test_relocated_harness_home`: the user has `CLAUDE_CONFIG_DIR` set and the spec does not cover it: refused.
+  - `test_profiles_are_separate`, under `srt`: a child on `work` writes its own directory and can read neither profile `private` nor the user's own directory.
   - `test_stderr_is_bounded`: 10 MB on stderr does not block the child or grow the file past the cap.
   - `test_missing_program`: the refusal holds the install hint.
   - Linux with `srt`: `test_write_outside_roots_fails`.
   - Linux and macOS with `srt`: `test_harness_config_not_writable`, per preset with `HOME` pointing at a temporary directory: a write to each `deny_write` path fails when the path exists and when it does not, including by renaming its parent directory; a write elsewhere in the state directory succeeds.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Build the policy with `build_policy(harness_sandbox(spec, shell_cfg.sandbox), root=workspace, scratch=scratch, data_dir=resolve_workspace_data_dir(), user_root=resolve_user_root(), home=Path.home())`, as `tools/shell.py:1038` does. Take the backend from `resolve_backend(shell_cfg)` and refuse it when `applies_policy` is false, before `ready()`. The parent's `mode: host` does not matter: `require_sandbox` decides. Resolve the program with `shutil.which` on the scrubbed PATH and refuse a result, or its resolved target, inside any write root: the child could replace a program the user runs later. Before wrapping, create every absent `deny_write` path as an empty directory or a valid empty file, and refuse if that fails; `srt` then makes no stubs that another sandbox's exit can remove. Refuse symlinks there: the policy denies only the link's target, so the link itself could be replaced. Use `asyncio.create_subprocess_exec` in a new session or process group. The exit path is shielded from a second cancel. It records `tree_pids` before it closes stdin, waits up to 5 s, sends SIGTERM so that `srt` can clean up, then calls `kill_tree` and kills every recorded process that is still alive: on POSIX `kill_tree` reaches one group only. F53 stage 1 may have landed: its `wrap_spawn` applies the shell's own policy, and a harness needs a different one (its domains and state directories), so do not route through it. Add `subagents/backends/process.py` to the table of `test_every_spawn_site_is_classified` as `wrapped`.
+- [ ] **Step 3: Implement.** `spec` has gone through `with_home`, and `harness_process` adds the profile's `env` to the scrubbed environment. Build the policy with `build_policy(harness_sandbox(spec, home, shell_cfg.sandbox), root=workspace, scratch=scratch, data_dir=resolve_workspace_data_dir(), user_root=resolve_user_root(), home=Path.home())`, as `tools/shell.py:1038` does. Take the backend from `resolve_backend(shell_cfg)` and refuse it when `applies_policy` is false, before `ready()`. The parent's `mode: host` does not matter: `require_sandbox` decides. Resolve the program with `shutil.which` on the scrubbed PATH and refuse a result, or its resolved target, inside any write root: the child could replace a program the user runs later. Before wrapping, create every absent `deny_write` path as an empty directory or a valid empty file, and refuse if that fails; `srt` then makes no stubs that another sandbox's exit can remove. Refuse symlinks there: the policy denies only the link's target, so the link itself could be replaced. Use `asyncio.create_subprocess_exec` in a new session or process group. The exit path is shielded from a second cancel. It records `tree_pids` before it closes stdin, waits up to 5 s, sends SIGTERM so that `srt` can clean up, then calls `kill_tree` and kills every recorded process that is still alive: on POSIX `kill_tree` reaches one group only. F53 stage 1 may have landed: its `wrap_spawn` applies the shell's own policy, and a harness needs a different one (its domains and state directories), so do not route through it. Add `subagents/backends/process.py` to the table of `test_every_spawn_site_is_classified` as `wrapped`.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(subagents): sandboxed harness process with tree cleanup (F56)`
 
@@ -217,7 +234,7 @@ class HarnessProcess:
 ```python
 class AcpBackend:                      # satisfies ChildBackend
     name = "acp"
-    def __init__(self, harness: str, spec: HarnessSpec, policy: SpawnPolicy, shell_cfg: ShellConfig) -> None: ...
+    def __init__(self, harness: str, spec: HarnessSpec, home: ProfileHome, policy: SpawnPolicy, shell_cfg: ShellConfig) -> None: ...
 
 INITIALIZE_TIMEOUT_S = 60.0
 CLOSE_GRACE_S = 5.0
@@ -260,7 +277,7 @@ def chosen_option(options: Sequence[PermissionOption], resp: InterruptResponse) 
   - `test_allow_and_deny_reach_harness`: `allow` selects the `allow_once` id, `deny` the `reject_once` id.
   - `test_never_approved_without_human`: `ask` is `None`; the response source is not `human`; the cap is reached; the queue is closed; no `allow_once` is offered; `CHAT_ONCE_INTERRUPT_DEFAULT=allow` is set. No case returns an allow id.
   - `test_allow_always_never_selected`.
-  - `test_prompt_is_labelled_and_redacted`: the child's name and harness are shown, a `token` argument has no value, escape codes are gone.
+  - `test_prompt_is_labelled_and_redacted`: the child's name, harness and profile are shown, a `token` argument has no value, escape codes are gone.
   - `test_kill_while_waiting`: the queue entry disappears and the process is gone.
   - `test_wait_clock_paused`: time spent waiting for the user does not count against `timeout_s`.
   - `test_no_grant_stored`.
@@ -280,7 +297,7 @@ def chosen_option(options: Sequence[PermissionOption], resp: InterruptResponse) 
   - `test_span_recorded`: one span with harness id, stop reason, tokens and cost, and no task text beyond what other children record.
   - `test_hermetic_harness_child`: real `ziro`, scripted model, fake agent; the parent spawns, reads progress, gets the result; no process is left.
 - [ ] **Step 2: Run, expect FAIL, implement, run, expect PASS.**
-- [ ] **Step 3: Docs.** Turning it on, the sandbox and what it does not cover, why a parent on `ask` is refused, signing in to a harness, adding your own, and what is not supported.
+- [ ] **Step 3: Docs.** Turning it on, the sandbox and what it does not cover, why a parent on `ask` is refused, profiles (adding one, signing in, what `current` risks), adding your own harness, and what is not supported.
 - [ ] **Step 4: Live check.** One real run per harness from Task 1: a small edit, a permission prompt, a kill. Record versions and results in the PR.
 - [ ] **Step 5: Security review.** Run the review on the full diff with spec sections 4.3 to 4.6 as the checklist, before the PR leaves draft.
 - [ ] **Step 6: Commit** `feat(subagents): trace, docs and end-to-end check for harness children (F56)`

@@ -29,8 +29,8 @@ sessions. No TUI is involved and the engine is the same.
 4. A ziro permission `ask` is decided by the human in the editor. No answer,
    an unknown answer or a lost connection means deny.
 5. A session survives a restart: `session/load` replays it.
-6. The session runs in the `cwd` the client names, or is refused. It never
-   runs somewhere else.
+6. The session runs in the workspace that the client's `cwd` belongs to, found as
+   the CLI finds it, or is refused. It never runs somewhere else.
 7. Closing one session does not stop another session's shells or subagents.
 
 ### Non-goals
@@ -180,13 +180,17 @@ because `WORKSPACE_ROOT` and `ziro.core.config` freeze at import. For the same
 reason the path stays fixed once that import has begun, even if the session then
 fails, for example on an unknown flavour.
 
-The workspace is found as the CLI finds it, so both see the same threads. Only
-when that would give another folder than `cwd` does binding set `ZIRO_WORKSPACE`.
-That happens in a subfolder of a project: the session then stays in the
-subfolder, keeps its data in `<cwd>/.ziro/data`, and does not see the project's
-configuration or its CLI threads. `docs/acp.md` says so.
+The workspace is found as the CLI finds it. In a subfolder of a project it is the
+project: one workspace, with the project's rules, hooks and threads. The subfolder
+does not become a workspace of its own. That would drop the project's deny rules
+and hooks, and leave a second `.ziro` behind, which the CLI would then take for a
+project too. The agent can therefore reach the whole project, as in the CLI, and not
+only the folder the editor opened; `docs/acp.md` says so. Only when the result is
+neither `cwd` nor a parent of it, as in a source checkout of ziro, does binding set
+`ZIRO_WORKSPACE` to `cwd`.
 
-A later session with another `cwd` is refused with `-32602` and
+A later session is accepted when its `cwd` belongs to the same workspace, so two
+subfolders of one project work side by side. Any other is refused with `-32602` and
 `This ziro-acp process already serves <path>. Start another one for <other>.`
 `additionalDirectories` is not advertised.
 
@@ -374,7 +378,8 @@ is installed beside them.
 - **Two sessions:** closing one leaves the other's shell alive.
 - **Restart:** a new process loads a session, replays it in order, and
   continues it.
-- **Workspace:** a second `cwd` is refused and no file outside the first is
+- **Workspace:** a subfolder uses its project and gets no `.ziro`; a `cwd` of
+  another workspace is refused and no file outside the first is
   read.
 - **Conformance:** the protocol's own test kit (`acp-tck`, experimental) at a
   pinned tag, reported but not gating.
@@ -481,10 +486,10 @@ One optional callable in `configurable`, `read_text_override`, set by
 | # | Decision | Recommended default |
 | --- | --- | --- |
 | 1 | Depend on the official SDK? | Yes, `>=1.1,<2` |
-| 2 | A second `cwd` on one connection | Refuse in the first version; add the router if a real client needs it |
+| 2 | A `cwd` of another workspace on one connection | Refuse in the first version; add the router if a real client needs it |
 | 3 | Publish `ziro-acp` on PyPI from the first release? | Yes, after you register the trusted publisher |
 | 4 | Secrets for ACP users | **Decided 2026-12-26:** through core's `SecretStore` protocol. The encrypted store never moves to core; `ziro` publishes it as an entry point (4.8) |
 | 5 | Untrusted project | Limited run plus a notice; no trust prompt in the editor |
 | 6 | F50 | Do not build; close #206 with a link here. If unsaved buffers matter, build reads only |
 | 7 | ACP v2 | Wait until it is stable |
-| 8 | An editor opens a subfolder of a ziro project | The session stays in the subfolder, with its own data (4.4). The alternative, using the project root as the CLI does, gives the agent more files than the editor opened |
+| 8 | An editor opens a subfolder of a ziro project | The project is the workspace, as in the CLI (4.4). Changed on 2026-12-26 after the owner asked whether a second workspace is needed: it is not |
