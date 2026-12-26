@@ -215,6 +215,23 @@ Secrets Manager, Vault or 1Password source plugs in without ziro depending on
 its SDK, for example `ZIRO_SECRET_STORES=aws,file`. `ziro config doctor`
 reports a source that does not load.
 
+**Embedding ziro (SDK).** The library never reads the encrypted file or the
+keyring. Pass a store and every key that agent reads comes from it, and only
+from it:
+
+```python
+class MyStore:
+    def get(self, name: str) -> str | None: ...   # e.g. fetch from your vault
+    def names(self) -> list[str]: ...
+
+agent = create_agent(secret_store=MyStore())
+```
+
+That covers the main model, summarizer, reflection, thread titles,
+guardrails, hook prompts and subagents. Without `secret_store=` an agent
+reads the process environment, or whatever store the host installed with
+`ziro.secrets.set_default_secret_store`.
+
 Any process running as your user can ask the credential store for the key, so
 the encryption protects a copied file, not a live session; the OS sandbox (F53)
 is what keeps agent commands away from the credential store.

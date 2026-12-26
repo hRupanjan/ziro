@@ -859,7 +859,7 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
         key = _getpass.getpass("OpenRouter API key (hidden, Enter keeps): ").strip()
         if key:
             persist_env({"OPENROUTER_API_KEY": key})
-            from ziro.state.env_store import plaintext_key_notice
+            from ziro_cli.secrets_store import plaintext_key_notice
 
             if notice := plaintext_key_notice():  # F57: saved in plaintext, no credential store
                 console.print(notice, style="yellow", markup=False)

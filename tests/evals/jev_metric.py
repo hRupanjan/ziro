@@ -113,8 +113,9 @@ def _get_client() -> TypeSafeClient:
     if _client is None:
         if _BACKEND == "openrouter":
             from ziro.secrets import get_secret
+            from ziro_cli.secrets_store import CliSecretStore
 
-            key = get_secret("OPENROUTER_API_KEY")  # env first, then the home secret store (F57)
+            key = get_secret("OPENROUTER_API_KEY", CliSecretStore())  # env first, then the home secret store (F57)
             if not key:
                 raise RuntimeError(
                     "OPENROUTER_API_KEY is not configured — run 'ziro setup' first"

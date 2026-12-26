@@ -107,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{project} has no .ziro folder (run `ziro init` there first).", file=sys.stderr)
             return 2
         os.environ["ZIRO_PROJECT"] = os.environ["ZIRO_WORKSPACE"] = str(project)
-    report = run_doctor(extra_checks=[check_themes])
+    from ziro_cli.secrets_store import check_secrets
+
+    report = run_doctor(extra_checks=[check_themes, check_secrets])
     print(json.dumps(report.to_json(), indent=2) if args.json else render(report))
     return 1 if report.has_errors else 0

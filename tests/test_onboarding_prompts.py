@@ -1,7 +1,7 @@
 """F28 — console-prompt fallback drives the same flow as the TUI screens."""
 from __future__ import annotations
 
-from ziro.secrets import default_store
+from ziro_cli.secrets_store import default_store
 
 import pytest
 

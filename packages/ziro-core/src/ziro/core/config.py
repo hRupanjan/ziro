@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from ziro.tools.mcp_models import McpSelector
     from ziro.core.retry import RetryConfig
     from ziro.spec import PluginConfig
+    from ziro.secrets import SecretStore
 
 
 def _load_env() -> None:
@@ -27,9 +28,9 @@ def _load_env() -> None:
 _load_env()
 
 def get_api_key() -> str:
-    """The CURRENT OpenRouter key: the process env, then the home's secret store (F57),
-    re-read on every call so an in-session key change (/settings, F28) takes effect on
-    the next LLM (re)build."""
+    """The CURRENT OpenRouter key from the process default secret store (F57), re-read
+    on every call so an in-session key change (/settings, F28) takes effect on the next
+    LLM (re)build."""
     from ziro.secrets import get_secret
 
     return get_secret("OPENROUTER_API_KEY")
@@ -61,14 +62,14 @@ def get_default_provider() -> str:
     return default_provider()
 
 
-def provider_api_key(provider: str) -> str:
-    """The current API key for ``provider`` (re-read from env at call time).
+def provider_api_key(provider: str, secret_store: "SecretStore | None" = None) -> str:
+    """The current API key for ``provider`` from ``secret_store`` (None: the process default).
     ``provider`` may be a built-in or a dynamic custom label (resolved via
     ``provider_env``)."""
     from ziro.secrets import get_secret
     from ziro.state.env_store import provider_env
 
-    return get_secret(provider_env(provider)["key"])
+    return get_secret(provider_env(provider)["key"], secret_store)
 
 
 def missing_provider_key(agent: str | None = None) -> str | None:
@@ -770,6 +771,7 @@ def get_reflection_llm(
     model: str | None = None,
     retry_cfg: "RetryConfig | None" = None,
     provider: str | None = None,
+    secret_store: "SecretStore | None" = None,
 ):
     """Clean, tool-free LLMAdapter for the memory reflection pass — mirrors
     ``get_summary_llm``.
@@ -790,6 +792,7 @@ def get_reflection_llm(
         max_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
+        secret_store=secret_store,
     )
 
 
@@ -834,6 +837,7 @@ def get_summary_llm(
     model: str | None = None,
     retry_cfg: "RetryConfig | None" = None,
     provider: str | None = None,
+    secret_store: "SecretStore | None" = None,
 ):
     """Build a clean, tool-free LLMAdapter for running-summary generation.
 
@@ -854,6 +858,7 @@ def get_summary_llm(
         max_tokens=cfg.summary_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
+        secret_store=secret_store,
     )
 
 
@@ -863,6 +868,7 @@ def get_llm(
     reasoning_effort: str | None = None,
     retry_cfg: "RetryConfig | None" = None,
     provider: str | None = None,
+    secret_store: "SecretStore | None" = None,
 ):
     """Build the chat LLMAdapter.
 
@@ -884,6 +890,8 @@ def get_llm(
             (retry ON) — every adapter call is retried unless explicitly disabled.
         provider: LLM provider id (``ziro.llm.registry``). ``None`` →
             ``"openrouter"``.
+        secret_store: where the provider key comes from (the agent's store, passed
+            by the host). ``None`` → the process default store.
 
     Request params (``max_tokens``, ``reasoning``) are gated by the model's
     advertised ``supported_parameters``: we only send a param the model accepts,
@@ -905,10 +913,11 @@ def get_llm(
         max_tokens=max_tokens,
         reasoning_effort=effort,
         retry_cfg=retry_cfg,
+        secret_store=secret_store,
     )
 
 
-def get_agent_llm(profile, reasoning_effort: str | None = None):
+def get_agent_llm(profile, reasoning_effort: str | None = None, secret_store: "SecretStore | None" = None):
     """Build the chat LLMAdapter for an ``AgentProfile`` with a model-aware output
     cap, the agent's retry policy, and the agent's LLM provider.
 
@@ -937,6 +946,7 @@ def get_agent_llm(profile, reasoning_effort: str | None = None):
         reasoning_effort=effort,
         retry_cfg=profile.load_retry_config(),
         provider=provider,
+        secret_store=secret_store,
     )
 
 

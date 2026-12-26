@@ -548,7 +548,7 @@ async def chat(
             for line in await asyncio.to_thread(
                     marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True):
                 console.print(line, style="dim", markup=False)
-            from ziro.state.env_store import plaintext_key_notice
+            from ziro_cli.secrets_store import plaintext_key_notice
 
             secret_notice = await asyncio.to_thread(plaintext_key_notice)
             if secret_notice:  # F57: keys still in plaintext, and the command that encrypts them
@@ -1493,6 +1493,11 @@ def main() -> None:
     # to be the only caller. On Windows the default cp1252 stdout raised
     # UnicodeEncodeError on any non-latin glyph (e.g. a reply containing "✓").
     _make_console_encoding_safe()
+    # F57: the CLI is a host like any SDK embedder. It decides where secret values come from (env,
+    # ZIRO_SECRET_STORES sources, the encrypted home store) before anything reads a key.
+    from ziro_cli.secrets_store import install as install_secret_store
+
+    install_secret_store()
 
     # Subcommand router (F19b): `ziro init` / `ziro agents ...`. Anything else is
     # the chat session (the common case), parsed by the argparse below.

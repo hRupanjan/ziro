@@ -1,7 +1,7 @@
 """F28 — wizard + picker screens (Textual Pilot)."""
 from __future__ import annotations
 
-from ziro.secrets import default_store
+from ziro_cli.secrets_store import default_store
 
 from datetime import datetime, timedelta, timezone
 

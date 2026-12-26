@@ -12,7 +12,8 @@ import getpass
 import secrets as _random
 import sys
 
-from ziro.secrets import STORES_ENV, SecretStoreError, default_store, source_names
+from ziro.secrets import SecretStoreError
+from ziro_cli.secrets_store import STORES_ENV, default_store, source_names
 
 
 def _read_value(name: str) -> str:

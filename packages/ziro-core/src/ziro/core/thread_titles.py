@@ -15,6 +15,7 @@ from ziro.core.config import get_summary_llm
 
 if TYPE_CHECKING:
     from ziro.core.agent_profiles import AgentProfile
+    from ziro.secrets import SecretStore
 
 TITLE_PROMPT = (
     "Give this conversation a short title (3-6 words, no quotes, no trailing "
@@ -26,6 +27,7 @@ _SNIPPET_MAX = 500
 async def maybe_title_thread(
     thread_id: str, profile: "AgentProfile", human_text: str, reply_text: str,
     *, provider: str | None = None, model: str | None = None,
+    secret_store: "SecretStore | None" = None,
 ) -> None:
     """Best-effort, never raises. No-op unless the index entry exists and is
     still fallback-titled (an "llm" title is final; a failed attempt retries
@@ -46,7 +48,7 @@ async def maybe_title_thread(
         )
         llm = get_summary_llm(
             profile.load_compaction_config(), model=model or profile.model,
-            provider=provider or profile.provider,
+            provider=provider or profile.provider, secret_store=secret_store,
         )
         result = await llm.ainvoke(prompt)
         from ziro.graph.state import extract_text

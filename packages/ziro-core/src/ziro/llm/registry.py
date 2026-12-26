@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     # registry / capability facade torch-free; only build_adapter loads an adapter.
     from ziro.core.retry import RetryConfig
     from ziro.llm.adapter import LLMAdapter
+    from ziro.secrets import SecretStore
 
 DEFAULT_PROVIDER = "openrouter"
 EFFORT_ORDER: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
@@ -34,6 +35,7 @@ class AdapterBuild:
     reasoning_effort: str | None
     temperature: float | None
     retry_cfg: RetryConfig | None
+    secret_store: "SecretStore | None" = None  # a rebuild (more tokens, lower effort) keeps the agent's store
 
 _PROVIDERS: dict[str, ProviderSpec] = {
     "openrouter": openrouter.PROVIDER,
@@ -112,12 +114,13 @@ def build_adapter(
     reasoning_effort: str | None = None,
     temperature: float | None = None,
     retry_cfg: RetryConfig | None = None,
+    secret_store: "SecretStore | None" = None,
 ) -> LLMAdapter:
     """Build the adapter for ``provider`` — resolve its connection from the
     provider's own resolver, then hand the adapter a clean ``Connection`` +
-    ``GenParams``."""
+    ``GenParams``. The key comes from ``secret_store`` (None: the process default)."""
     spec = get_provider(provider)
-    conn = spec.connection.resolve()
+    conn = spec.connection.resolve(secret_store)
     adapter_cls = spec.adapter_loader()
     resolved_effort = clamp_effort(
         reasoning_effort,
@@ -141,6 +144,7 @@ def build_adapter(
             reasoning_effort=resolved_effort,
             temperature=temperature,
             retry_cfg=retry_cfg,
+            secret_store=secret_store,
         ))
     except AttributeError:
         pass
@@ -170,6 +174,7 @@ def raise_max_tokens_adapter(adapter: LLMAdapter) -> LLMAdapter | None:
         reasoning_effort=build.reasoning_effort,
         temperature=build.temperature,
         retry_cfg=build.retry_cfg,
+        secret_store=build.secret_store,
     )
 
 
@@ -204,6 +209,7 @@ def lower_effort_adapter(adapter: LLMAdapter, thread: str | None = None) -> LLMA
             reasoning_effort="off",
             temperature=build.temperature,
             retry_cfg=build.retry_cfg,
+            secret_store=build.secret_store,
         )
     return build_adapter(
         build.provider,
@@ -212,4 +218,5 @@ def lower_effort_adapter(adapter: LLMAdapter, thread: str | None = None) -> LLMA
         reasoning_effort=EFFORT_ORDER[index - 1],
         temperature=build.temperature,
         retry_cfg=build.retry_cfg,
+        secret_store=build.secret_store,
     )

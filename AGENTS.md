@@ -482,23 +482,35 @@ instant shell. `ziro setup` re-opens the wizard.
   `pickers.py` — reused by the launch flow AND in-chat `/user`/`/thread`/`/agent`).
 - **State files**: `~/.ziro/.env`, `~/.ziro/secrets.enc` + `ziro-home.json` (F57), `~/.ziro/users.json`,
   `<DATA_DIR>/threads.json` (thread meta; checkpoints own content).
-- **Secret store (F57 MVP)** `ziro/secrets.py`, spec `docs/superpowers/specs/2026-12-02-secret-store-mvp-design.md`.
-  A secret is a PROVIDER key: `env_store.provider_key_names()` (built-ins + `custom_providers.json` labels);
-  `persist_env`, `ziro secrets migrate` and the doctor all use it, and any other `*_API_KEY` stays in `.env`.
-  Store: `<home>/secrets.enc` (AES-GCM, AAD = the id in `<home>/ziro-home.json`), data key in the keyring
-  (service `ziro`, account `data-key:<home-id>`, plaintext backends refused via `keyring_available`) or
-  `ZIRO_SECRETS_KEY`. **Read every key through `get_secret(name)`** (process env, then each source in
-  `ZIRO_SECRET_STORES`, default `file`; other names are `ziro.secret_stores` entry points
-  `(home) -> SecretStore`), never `os.getenv`, and never copy a value into `os.environ`. `load_env_layers`
-  restores `ZIRO_PLUGIN_DIRS`, `ZIRO_SECRET_STORES` and `ZIRO_SECRETS_KEY` after the file layers (process env
-  only) and then `capture_env_key()` moves the key out of `os.environ`, so user MCP servers and hooks (full
-  env) never inherit it; tests reset `_env_key` and the store caches in conftest. With no store,
-  `persist_env` writes the key to `.env` and front-ends show `plaintext_key_notice()` (TUI and REPL start,
-  both `/settings`). Reads never touch the keyring while `secrets.enc` is absent. Plugin `userConfig`
-  secrets use keyring account `<home-id>:<plugin_id>:<key>`; the pre-F57 `<plugin_id>:<key>` is read (and
-  copied) only for an option this home's `config.json` marker lists, and unset/remove delete both. Langfuse
-  and `DATABASE_URL` stay in `.env`. Deferred to the full F57: `--home`, passphrase/KMS key sources, TUI
-  modal, per-server secret grants, redaction, automatic migration.
+- **Secret store (F57)** Core `ziro/secrets.py` knows only HOW to ask for a key, never where it lives: the
+  `SecretStore` protocol (`get`, `names`; `WritableSecretStore` adds `set`/`delete`), `EnvSecretStore` (the
+  default), `ChainSecretStore`, `set_default_secret_store`, and `get_secret(name, store=None)`. A passed store
+  is the ONLY source (the process env does not override a tenant's key). Specs:
+  `docs/superpowers/specs/2026-12-02-secret-store-mvp-design.md`, `2026-12-06-sdk-secret-store-design.md`.
+  **The store is plumbed explicitly, not via a contextvar** (hook pools do not copy contextvars):
+  `create_agent(secret_store=)` / `AgentSpec.secret_store` → `TurnRunner.secret_store` → `get_agent_llm`/`get_llm`,
+  `build_graph(secret_store=)` (compaction, reflection, extraction, guardrails `make_backend`,
+  `HookRunner.secret_store` → `runtime["secret_store"]` for prompt hooks; never `configurable`, it is
+  serialized), `maybe_title_thread`, `SpawnContext.secret_store` (child graphs; its `id()` is in the
+  `_GRAPH_CACHE` key; route checks), `HostJobBinding.secret_store`. A new key read takes the store; a
+  store-less `get_secret(name)` must be added to the allowlist in `tests/test_sdk_secret_store.py`
+  (catalogs, voice, CLI helpers read the process default). Core never imports `cryptography` or keyring for
+  this. The CLI is a host: `ziro_cli/secrets_store.py` holds `EncryptedFileStore` (`<home>/secrets.enc`,
+  AES-GCM, AAD = the id in `<home>/ziro-home.json`, data key in keyring service `ziro` account
+  `data-key:<home-id>` or `ZIRO_SECRETS_KEY`), `ZIRO_SECRET_STORES` (default `file`; other names are
+  `ziro.secret_stores` entry points `(home) -> SecretStore`) and `CliSecretStore` (process env, then those
+  sources; writes go to the file). `install()` runs first in `main()`, `chat_once` and `run_scenarios`:
+  `capture_env_key()` moves the key out of `os.environ` and `CliSecretStore` becomes the process default.
+  Tests: conftest resets the CLI module caches and installs a fresh `CliSecretStore`; a core test wanting
+  the SDK default sets `EnvSecretStore`. A secret is a PROVIDER key (`env_store.provider_key_names()`);
+  `persist_env` sends one to the default store when it is writable, else (or on `SecretStoreError`) to
+  `.env`, and the CLI shows `plaintext_key_notice()`. `load_env_layers` restores `ZIRO_PLUGIN_DIRS`,
+  `ZIRO_SECRET_STORES` and `ZIRO_SECRETS_KEY` after the file layers (process env only). Never copy a value
+  into `os.environ`. Plugin `userConfig` secrets still use core's keyring code, account
+  `<home-id>:<plugin_id>:<key>` (pre-F57 `<plugin_id>:<key>` read only for options the home's
+  `config.json` marker lists). Langfuse and `DATABASE_URL` stay in `.env`. Deferred: `--home`,
+  passphrase/KMS key sources, TUI modal, per-server secret grants, redaction, automatic migration, plugin
+  secrets behind the store.
 - **Launch order** `compute_steps()`: `wizard` (missing key / forced) → `user` → `flavour` (≥2) → `thread`
   (if any) → `agent` (new thread + ≥2 enabled). Skip-when-trivial throughout. Headless
   (`-p`/`--json`/`chat_once`) never runs wizard/pickers — resolves `--user`/`last_user()`, fails fast.
@@ -1239,7 +1251,7 @@ list plus the files whose location surprises people.
 | `ziro/sandbox/` | OS sandbox: `SandboxConfig` (`sandbox:` section), `policy.build_policy`/`render_srt_settings`, `select` (the one backend choice), `backends/{srt,template}`; fail-closed `ready` before each spawn |
 | `ziro/spec.py` / `ziro/agent.py` | Frozen `AgentSpec` tree / the `create_agent` code-first entry |
 | `ziro/state/` | `env_store` (env layers), `threads_index`, `projects_index`, `users` |
-| `ziro/secrets.py` | F57 encrypted per-home secret store; `get_secret` is the one way to read an API key |
+| `ziro/secrets.py` | F57 `SecretStore` protocol; `get_secret(name, store)` is the one way to read an API key (the CLI's file store is `ziro_cli/secrets_store.py`) |
 | `ziro_cli/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init`, `secrets` |
 | `ziro/io/{references,media_filter}.py`, `ziro/graph/refs_node.py`, `ziro_cli/tui/path_index.py` | `@` references, send-time media filter, ref pre-read node, picker file index |
 | `ziro_cli/tui/` | Textual front-end (`app`/`store`/`messages`/`widgets`/`theme`/`demo`, `screens/`) |
