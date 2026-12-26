@@ -55,12 +55,12 @@ sessions. No TUI is involved and the engine is the same.
 ## 2. What exists today
 
 - [`TurnRunner`](../../../packages/ziro-core/src/ziro/runtime/runner.py)
-  (`runner.py:282`) already drives a turn for any front-end:
-  `session()` (`:899`), `run_turn(human, renderer=, on_event=)` (`:1552`),
-  `resume_pending` (`:1730`), `switch_model` (`:1050`), `switch_effort`
-  (`:1100`), `set_mode` (`:585`), `get_state_messages` (`:1441`).
+  (`runner.py:283`) already drives a turn for any front-end:
+  `session()` (`:909`), `run_turn(human, renderer=, on_event=)` (`:1562`),
+  `resume_pending` (`:1741`), `switch_model` (`:1060`), `switch_effort`
+  (`:1110`), `set_mode` (`:592`), `get_state_messages` (`:1451`).
 - `on_event` receives `{"type": "token"}` and `{"type": "state"}` dicts
-  (`:1830`). [`TurnStream`](../../../packages/ziro-core/src/ziro/io/turn_stream.py)
+  (`:1841`). [`TurnStream`](../../../packages/ziro-core/src/ziro/io/turn_stream.py)
   turns those into `reasoning | answer | tool_start | tool_end | notice`
   events with redacted arguments.
 - The renderer is a sync or async `InterruptRequest -> InterruptResponse`
@@ -189,7 +189,7 @@ A later session with another `cwd` is refused with `-32602` and
   mode are resolved as they are for a new CLI thread. `ziro-acp --agent NAME`
   and `--user ID` choose agent and user at launch.
 - **One flavour per process.** Building a `TurnRunner` sets the process-wide
-  flavour (`runner.py:106`), the system prompt reads that global
+  flavour (`runner.py:107`), the system prompt reads that global
   (`graph/nodes.py:387`), and memory is keyed by flavour
   (`memory/scopes.py:51`), so two sessions cannot differ. It is resolved once at
   binding with the headless CLI rule: `--flavour`, else the user's last one, else
@@ -273,7 +273,7 @@ redacted arguments already show the change.
 | `validation` | as `handoff` | the `render_non_interactive` answer |
 
 **Permission options.** Ziro's `allow` is not a one-time answer: by default it
-saves a grant for the whole thread (`graph/nodes.py:1669`, and `:1532` after a
+saves a grant for the whole thread (`graph/nodes.py:1673`, and `:1533` after a
 restart). Showing it as ACP's `allow_once` would let every later shell command
 run unasked. So core gets one new answer, `allow_once`, which approves this call
 and saves no grant.
@@ -302,16 +302,22 @@ session option already covers it. The CLI's own prompts do not change.
   A model value carries `provider/model` as one string, because the pair
   resolves together.
 - **Client MCP servers.** `TurnRunner` gets `extra_mcp_servers`, merged after
-  the agent's own in `_rebuild` (`runner.py:704`). A configured server keeps
+  the agent's own in `_rebuild` (`runner.py:713`). A configured server keeps
   its name; a clashing client server is dropped with a notice. The usual MCP
   permission rules apply. `http` and `sse` are advertised.
 - **Trust.** Recorded trust is used (`core/trust.py:201`). An untrusted project
   runs with today's fail-closed limits and one notice per session:
   `This project is not trusted. Run ziro in it once to review and trust it.`
-- **Secrets.** On master, provider keys come from the environment. The
-  unmerged F57 stack puts the encrypted store in `ziro_cli/secrets_store.py`,
-  which `ziro-acp` cannot import. Until that module moves to core, an ACP user
-  passes keys in the editor's `env` for the agent. A missing key makes
+- **Secrets.** Core reads every provider key through its `SecretStore` protocol
+  (`ziro/secrets.py`) and does not know where values live. `ziro-acp` is a host,
+  so it supplies the store, as the CLI does. The encrypted store stays in
+  `ziro_cli`; the `ziro` package publishes it as the entry point `file` in the
+  existing group `ziro.secret_stores`, and `ziro-acp` loads it by name without
+  importing `ziro_cli` itself. The order is the CLI's: the environment (the
+  editor's `env`), then the sources in `ZIRO_SECRET_STORES`, default `file`. With
+  no `ziro` in the same environment, only variables work. It never prompts for a
+  passphrase: there is no terminal. Logs pass through `ziro.redact`. Sensitive
+  plugin options stay unavailable in v1. A missing key makes
   `session/new` fail with a message naming the variable, not the value.
 
 ### 4.9 Version 2 later
@@ -403,10 +409,11 @@ Task 1 of the F50 plan.
 5. **What if the call fails or times out?** Read the disk after 2 seconds, and
    say so in the tool result. A read is never retried through the client in the
    same turn after a timeout.
-6. **Does an edit see the buffer?** `edit_file` reads and writes the disk. If a
-   delegated read returned text that differs from the disk, `edit_file` on that
-   path is refused with `the editor has unsaved changes in this file; save it
-   first`. Otherwise the edit would silently lose one side.
+6. **Does an edit see the buffer?** `edit_file` reads and writes the disk. It asks
+   the editor at edit time, also after an earlier read timed out. If the buffer
+   differs from the disk, the edit is refused with `the editor has unsaved changes in this file; save it
+   first`. Otherwise the edit would silently lose one side. If the
+   editor does not answer, the disk is edited and the result says so.
 7. **Do grep, glob and git diff see the buffer?** No. They read the disk, and
    the read result says when a buffer differs.
 8. **Who turns it on?** The user, in their own config or in a project they have
@@ -460,7 +467,7 @@ One optional callable in `configurable`, `read_text_override`, set by
 | 1 | Depend on the official SDK? | Yes, `>=1.1,<2` |
 | 2 | A second `cwd` on one connection | Refuse in the first version; add the router if a real client needs it |
 | 3 | Publish `ziro-acp` on PyPI from the first release? | Yes, after you register the trusted publisher |
-| 4 | Secrets for ACP users | Environment now; move `EncryptedFileStore` from `ziro_cli` to core once the F57 stack merges |
+| 4 | Secrets for ACP users | **Decided 2026-12-26:** through core's `SecretStore` protocol. The encrypted store never moves to core; `ziro` publishes it as an entry point (4.8) |
 | 5 | Untrusted project | Limited run plus a notice; no trust prompt in the editor |
 | 6 | F50 | Do not build; close #206 with a link here. If unsaved buffers matter, build reads only |
 | 7 | ACP v2 | Wait until it is stable |

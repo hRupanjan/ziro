@@ -200,7 +200,7 @@ Messages: `sent to sub_2; it reads this before its next step`, `no such subagent
 ### Task 5: `/steer @handle` in both front-ends, and the SDK
 
 **Files:**
-- Modify: `packages/ziro-cli/src/ziro_cli/commands/queue_cmds.py`, `packages/ziro-cli/src/ziro_cli/main.py:228-240`, `packages/ziro-cli/src/ziro_cli/tui/app.py` (`_steer_command`), `packages/ziro-cli/src/ziro_cli/commands/builtins.py:2457` (usage), the TUI's argument completion, `packages/ziro-core/src/ziro/agent.py:244`
+- Modify: `packages/ziro-cli/src/ziro_cli/commands/queue_cmds.py`, `packages/ziro-cli/src/ziro_cli/main.py:228-240`, `packages/ziro-cli/src/ziro_cli/tui/app.py` (`_steer_command`), `packages/ziro-cli/src/ziro_cli/commands/builtins.py:2535` (usage), the TUI's argument completion, `packages/ziro-core/src/ziro/agent.py:246`
 - Test: `tests/test_queue_commands.py:162,173`, `tests/test_tui_session_queue.py`, `tests/test_repl_session_queue.py`, `tests/test_agent_steer.py`
 
 **Interfaces:**

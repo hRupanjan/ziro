@@ -63,7 +63,7 @@ code the user or a file supplies; the providers' hosted versions (section 4).
 | A finished call returns its saved result after a crash | `CallJournal`, `graph/journal.py` |
 | Tools that may re-run after a crash | `REATTACH_TOOLS`, `graph/journal.py:35` |
 | The screen learns of tool calls from messages only | `io/turn_stream.py:131` |
-| The TUI is fed by `on_event` from two stream modes, `messages` and `values`. `event_channel` is for SDK hosts and is unset in the TUI, REPL and `-p` | `runtime/runner.py:310`, `:1841` |
+| The TUI is fed by `on_event` from two stream modes, `messages` and `values`. `event_channel` is for SDK hosts and is unset in the TUI, REPL and `-p` | `runtime/runner.py:317`, `:1852` |
 | Grants given earlier in the same round count only for hook-changed calls, so parallel direct calls each prompt (tested: five calls, five prompts) | `_f06_verdict`, `graph/nodes.py:1179` |
 | The shell loop guards count `run_shell` calls found in messages | `hooks/guards.py:77` |
 | The base prompt tells the model to call `write_file` and `run_shell` directly | `BASE_SYSTEM`, `graph/nodes.py:104` |
@@ -216,6 +216,9 @@ own limits still apply.
 Secrets are redacted **before** a result reaches the code (F57). Otherwise code could encode a key and the filter on the
 final message would miss it. A tool-output guard, once built, checks the final message.
 
+**Arguments** of nested calls pass the same output guard as the arguments of direct calls (local guardrails, `check_tool_calls`).
+That check sits in the agent node, which only sees the script, so the bridge runs it for each call.
+
 ### 5.8 Restart
 
 After a crash the tool call runs again from the top. A nested call is found by its content: a hash of tool and
@@ -242,7 +245,8 @@ not repeated.
 | Code length | 32 KB | constant |
 | Printed output | 100 KB, then cut | constant |
 
-A script counts as one tool round for the round budgets. When the hard budget removes tools, `run_code` goes too.
+A script counts as one tool round for the round budgets. At the hard budget `run_code` stays in the
+tool list and cannot be called, like every other tool (prompt caching R4): removing it would drop the cached prefix.
 There is no limit on total time: each tool has its own, and `/stop` always works.
 
 ### 5.10 Children, hooks and the screen

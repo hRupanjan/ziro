@@ -18,6 +18,7 @@
 - Never write stdout or stderr from the graph background thread; log through `loguru`.
 - `RunnableConfig` parameters are annotated exactly `RunnableConfig` where LangChain injects them.
 - No em-dashes in user-facing text.
+- Lane: after correctness Task 4 and **before** local guardrails, which wraps the same model calls in the agent node.
 - Never mutate a message passed to an adapter. Persisted messages must not carry `cache_control`.
 - At most two markers per request.
 - Before pushing, match the `gh` account to `git config user.email`.
@@ -205,7 +206,7 @@ def test_usage_logging_never_fails_a_turn():   # usage_metadata = "garbage" -> n
 ### Task 5: `bind_tools_uncallable`
 
 **Files:**
-- Modify: `llm/adapter.py`, `llm/providers/{anthropic,openrouter,openai}/adapter.py`, `llm/providers/openai/catalog.py:99`
+- Modify: `llm/adapter.py`, `llm/providers/{anthropic,openrouter,openai}/adapter.py`, `llm/providers/openai/catalog.py:100`
 - Test: `tests/test_llm_adapter.py`, `tests/test_anthropic_adapter.py`, `tests/test_openai_adapter.py`
 
 **Interfaces:**

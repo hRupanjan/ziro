@@ -40,6 +40,7 @@
 No product code. Settles the unknowns that could change the design.
 
 **Files:**
+- Modify: root `pyproject.toml` (dev group gains `agent-client-protocol>=1.1,<2`), `uv.lock`
 - Create: `tests/fixtures/acp/fake_agent.py` (kept; an ACP agent on the SDK, driven by a JSON scenario file)
 - Create: `docs/superpowers/specs/<date>-harness-srt-findings.md`
 
@@ -100,7 +101,7 @@ def harness_spec(harness: str, policy: SpawnPolicy) -> HarnessSpec | None: ...
 
 **Files:**
 - Create: `packages/ziro-core/src/ziro/subagents/backends/base.py` (types exactly as spec 4.2)
-- Modify: `packages/ziro-core/src/ziro/subagents/orchestrator.py`, `subagents/tool.py` (`_enumerate_children`, `_check_route`, `read_subagent`), `runtime/runner.py` (`:854`, the `SpawnContext`)
+- Modify: `packages/ziro-core/src/ziro/subagents/orchestrator.py`, `subagents/tool.py` (`_enumerate_children`, `_check_route`, `read_subagent`), `runtime/runner.py` (`:863`, the `SpawnContext`), `packages/ziro-cli/src/ziro_cli/commands/session.py` (`:417`, the REPL's own `SpawnContext`)
 - Modify, when already merged: F47's `_steerable` (orchestrator) and F59's `spawn_teammate` (`teams/tools.py`)
 - Test: `tests/test_child_backend.py` (with an in-memory `FakeBackend`)
 
@@ -134,17 +135,18 @@ def note_progress(thread_id: str, run_id: str, line: str) -> None: ...
   - `test_recovered_harness_child_is_not_restarted`: the message of spec 4.7.
   - `test_progress_shown_by_read_subagent`, `test_menu_marks_harness`.
   - `test_parent_shell_config_reaches_backend`: a parent profile with its own `deny_read` is what `child_backend` receives, not the child profile's; a `SpawnContext` without one is refused.
+  - `test_repl_session_can_start_a_harness_child`: a `ChatSession`'s `SpawnContext` carries its profile's shell config.
   - `test_foreground_timeout_detaches`: interactive, over `timeout_s`; the result names a handle, the backend is still open, and `kill_subagent` closes it. `test_foreground_timeout_kills_when_background_never`: the backend is closed.
   - `test_harness_child_not_steerable`: profiles with `harness` and with `harness_error` both give F47's `not_steerable`.
   - `test_spawn_teammate_refuses_harness`: both profiles are refused and no member is created.
   - The last two belong to whichever feature lands second. If F47 or F59 is not merged yet, leave its test out, say so in the PR, and that feature adds the check and the test.
 - [ ] **Step 2: Run, expect FAIL.**
 - [ ] **Step 3: Implement.**
-  - Treat a harness like `compiled` where the model is resolved (`:1004`): one candidate, no model, no `requires`.
+  - Treat a harness like `compiled` where the model is resolved (`:1009`): one candidate, no model, no `requires`.
   - Branch after the `SubagentStart` hook and before the attempt loop.
   - Pull the hook-running part of `_stop_continuations` into a helper both paths call; the graph path's behaviour does not change.
-  - The spawn record needs a minimal `child_config` for `_record_fields`, with `harness_child: True`; check that flag beside `compiled_child` in `_run_recovered` (`:1360`).
-  - `TurnRunner` sets `shell_cfg=self.profile.load_shell_config()` where it builds the `SpawnContext`. The queue worker does not (harnesses are refused there).
+  - The spawn record needs a minimal `child_config` for `_record_fields`, with `harness_child: True`; check that flag beside `compiled_child` in `_run_recovered` (`:1366`).
+  - `TurnRunner` sets `shell_cfg=self.profile.load_shell_config()` where it builds the `SpawnContext`, and so does the REPL's `ChatSession` (`commands/session.py:417`). The queue worker does not (harnesses are refused there).
   - `_steerable` returns `False` and `spawn_teammate` refuses when the profile has `harness` or `harness_error`, beside their `compiled` check. `spawn_teammate`'s text: `'<id>' runs on an external harness and cannot be a teammate.`
   - Persist `ChildReply.transcript` under the same store key as `_persist_transcript`.
 - [ ] **Step 4: Run, expect PASS**, and every existing subagent test unmodified.
@@ -187,7 +189,7 @@ class HarnessProcess:
   - Linux with `srt`: `test_write_outside_roots_fails`.
   - Linux and macOS with `srt`: `test_harness_config_not_writable`, per preset with `HOME` pointing at a temporary directory: a write to each `deny_write` path fails when the path exists and when it does not, including by renaming its parent directory; a write elsewhere in the state directory succeeds.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Build the policy with `build_policy(harness_sandbox(spec, shell_cfg.sandbox), root=workspace, scratch=scratch, data_dir=resolve_workspace_data_dir(), user_root=resolve_user_root(), home=Path.home())`, as `tools/shell.py:1038` does. Take the backend from `resolve_backend(shell_cfg)` and refuse it when `applies_policy` is false, before `ready()`. The parent's `mode: host` does not matter: `require_sandbox` decides. Resolve the program with `shutil.which` on the scrubbed PATH and refuse a result inside the workspace. Use `asyncio.create_subprocess_exec` in a new session or process group. The exit path is shielded from a second cancel and limited to 5 s before `kill_tree`.
+- [ ] **Step 3: Implement.** Build the policy with `build_policy(harness_sandbox(spec, shell_cfg.sandbox), root=workspace, scratch=scratch, data_dir=resolve_workspace_data_dir(), user_root=resolve_user_root(), home=Path.home())`, as `tools/shell.py:1038` does. Take the backend from `resolve_backend(shell_cfg)` and refuse it when `applies_policy` is false, before `ready()`. The parent's `mode: host` does not matter: `require_sandbox` decides. Resolve the program with `shutil.which` on the scrubbed PATH and refuse a result inside the workspace. Use `asyncio.create_subprocess_exec` in a new session or process group. The exit path is shielded from a second cancel and limited to 5 s before `kill_tree`. F53 stage 1 may have landed: its `wrap_spawn` applies the shell's own policy, and a harness needs a different one (its domains and state directories), so do not route through it. Add `subagents/backends/process.py` to the table of `test_every_spawn_site_is_classified` as `wrapped`.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(subagents): sandboxed harness process with tree cleanup (F56)`
 
@@ -195,7 +197,7 @@ class HarnessProcess:
 
 **Files:**
 - Create: `packages/ziro-core/src/ziro/subagents/backends/acp.py`
-- Modify: `packages/ziro-core/pyproject.toml` (extra `harness = ["agent-client-protocol>=1.1,<2"]`, added to `all`), `packages/ziro-cli/pyproject.toml` (forward it), the dev group, `uv.lock`
+- Modify: `packages/ziro-core/pyproject.toml` (extra `harness = ["agent-client-protocol>=1.1,<2"]`, added to `all`), `packages/ziro-cli/pyproject.toml` (forward it, also in `all`), `OPT_IN_EXTRAS` in `packages/ziro-cli/src/ziro_cli/cli/upgrade.py` (`"harness": ("acp",)`, or `ziro upgrade` drops the extra), `uv.lock`
 - Test: `tests/test_acp_backend.py`, using `tests/fixtures/acp/fake_agent.py`
 
 **Interfaces:**
@@ -274,4 +276,4 @@ def chosen_option(options: Sequence[PermissionOption], resp: InterruptResponse) 
 
 ## Out of scope
 
-Steering, structured output, crash recovery, headless CLIs, worktrees, unattended runs, the built-in `ziro` preset, and the F47 remote backend.
+Steering, structured output, crash recovery, headless CLIs, worktrees, unattended runs, another ziro as a child (#299), and the F47 remote backend.

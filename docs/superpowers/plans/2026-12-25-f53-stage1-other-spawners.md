@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-15-sandbox-followups-design.md`, section 7 (cited as "spec 7").
 
-**Depends on:** Task 1 of the stages 2 and 3 plan (`find_srt`). For MCP, land after F57 #293, which rewrites `_child_env`.
+**Depends on:** Task 1 of the stages 2 and 3 plan (`find_srt`). For MCP, build on F57's `_child_env` (#293, merged).
 
 ## Global Constraints
 
@@ -89,7 +89,7 @@ def private_cache(surface: Surface, name: str) -> Path
 
 ### Task 2: MCP stdio servers
 
-**Files:** Modify `tools/mcp_client.py` (`_build_connection` :241, `_run_headers_helper` near :203), `tools/mcp_manager.py` (:236), and the callers that build an `McpManager` (`runtime/runner.py:740`, `queue/worker.py:308`, `packages/ziro-cli/src/ziro_cli/commands/session.py:509`) or call `build_mcp_tools` (`packages/ziro-cli/src/ziro_cli/cli/run_scenarios.py:140`). Test `tests/test_mcp_sandbox.py`, `tests/sandbox/test_surface_escape.py`.
+**Files:** Modify `tools/mcp_client.py` (`_build_connection` :271, `_run_headers_helper` near :233), `tools/mcp_manager.py` (:236), and the callers that build an `McpManager` (`runtime/runner.py:749`, `queue/worker.py:309`, `packages/ziro-cli/src/ziro_cli/commands/session.py:509`) or call `build_mcp_tools` (`packages/ziro-cli/src/ziro_cli/cli/run_scenarios.py:140`). Test `tests/test_mcp_sandbox.py`, `tests/sandbox/test_surface_escape.py`.
 
 **Interfaces:** `_build_connection(cfg, *, sandbox: SandboxConfig | None = None)`; `McpManager(registry, mcp_cfg, *, sandbox: SandboxConfig | None = None)`. `None` means no surface is on.
 
@@ -111,7 +111,7 @@ def private_cache(surface: Surface, name: str) -> Path
 
 ### Task 3: Hook commands
 
-**Files:** Modify `hooks/cc.py` (`_run_command` :929). Test `tests/test_cc_hooks_sandbox.py`, escape suite.
+**Files:** Modify `hooks/cc.py` (`_run_command` :930). Test `tests/test_cc_hooks_sandbox.py`, escape suite.
 
 **Interfaces:** `_hook_scope(spec: HookSpec, ctx: HookContext) -> SpawnScope`. The agent comes from `ctx.config["agent_id"]`. `run_bounded` itself does not change.
 
@@ -168,7 +168,7 @@ def private_cache(surface: Surface, name: str) -> Path
 
 ### Task 6: Honest reporting, a guard, and docs
 
-**Files:** Modify `sandbox/backends/srt.py` (`SRT_GAPS`), `sandbox/select.py` (`describe`), `config_doctor/checks.py` (:656), `tools/system_info.py` (:113), `README.md`, `AGENTS.md`. Test `tests/test_sandbox_reporting.py`, `tests/test_spawn_sites.py`.
+**Files:** Modify `sandbox/backends/srt.py` (`SRT_GAPS`), `sandbox/select.py` (`describe`), `config_doctor/checks.py` (:683), `tools/system_info.py` (:113), `README.md`, `AGENTS.md`. Test `tests/test_sandbox_reporting.py`, `tests/test_spawn_sites.py`.
 
 **Interfaces:** `srt_gaps(cfg: SandboxConfig) -> tuple[str, ...]`; `surfaces_line(cfg: SandboxConfig) -> str`, for example `sandboxed: shell, mcp; on the host: hooks, lsp, installers, git`.
 
@@ -176,6 +176,7 @@ def private_cache(surface: Surface, name: str) -> Path
   - `test_gaps_list_only_host_surfaces`; `test_system_info_shows_the_surfaces_line`.
   - `test_doctor_reports_a_surface_that_cannot_start`; `test_doctor_mentions_hook_cost_when_hooks_is_on`.
   - `test_doctor_flags_a_granted_secret_with_open_domains`: a notice, not an error, for a server with `secrets:` and `network: allowlist`.
+  - `test_doctor_flags_inherit_env_under_the_mcp_sandbox`: a server with `inherit_env: true` still gets every variable, so the sandbox does not protect them.
   - `test_every_spawn_site_is_classified`: scan the sources for `Popen(`, `create_subprocess_exec(`, `create_subprocess_shell(`, `subprocess.run(` and `check_call(`; each file must be in a table in the test as `wrapped`, `host: <reason>` or `probe`. A new spawn site fails the test until someone classifies it.
 - [ ] **Step 2:** run. Expect FAIL.
 - [ ] **Step 3: implement.** Docs state: 0.6 to 0.9 s per hook run, about 90 MB per long-lived server, what a granted secret can still do, and one worked `npx` server example.

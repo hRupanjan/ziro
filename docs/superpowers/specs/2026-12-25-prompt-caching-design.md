@@ -64,7 +64,7 @@ and history once, not on every model call. Two changes are needed:
 | The tool list is core, then meta, then active tools in load order: stable | `graph/nodes.py:77` |
 | Budget notes go into the system prompt; hard budget sets `tools = []` | `graph/nodes.py:595-609`, `:423` |
 | Excluded tools are filtered from the bound list | `graph/nodes.py:585-588` |
-| The tool node refuses an excluded call before the permission gate | `graph/nodes.py:1346`, `:1497` |
+| The tool node refuses an excluded call before the permission gate | `graph/nodes.py:1347`, `:1498` |
 | Repeat and time notes already ride in a request-only tail message | `graph/nodes.py:661-662` |
 | Nothing sends `tool_choice` | grep, 2026-12-25 |
 
@@ -230,7 +230,7 @@ The doctor reports an unknown key under `cache`, a non-boolean `enabled` or
 
 ### 8.6 Findings left alone
 
-- `/side` (`runtime/side.py:50-85`) sends the same system prompt and history with
+- `/side` (`runtime/side.py:50-76`) sends the same system prompt and history with
   **no tools**. Tools come first in the prefix, so it cannot hit the turn's cache
   when the turn has tools, contrary to the docstring at `graph/nodes.py:377`.
   `bind_tools_uncallable` would make the fix short, but it needs the turn's tool list.

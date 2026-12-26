@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- `ziro_acp` never imports `ziro_cli` or `textual`. `ziro` never imports `ziro_acp`, and imports `acp` nowhere in this feature.
+- `ziro_acp` never imports `ziro_cli` or `textual`. The installed `ziro` may supply a secret store through the `ziro.secret_stores` entry point, which loads `ziro_cli.secrets_store` alone (no `textual`, no engine). `ziro` never imports `ziro_acp`, and imports `acp` nowhere in this feature.
 - No module of `ziro_acp` imports an engine module at top level except `ziro._hf_bootstrap`, `translate.py` and `prompts.py`; those two are imported only after binding.
 - Never write stdout or stderr from the graph background thread (AGENTS.md).
 - No em-dashes in user-facing text (titles, refusals, notices, docs).
@@ -44,7 +44,7 @@ Five small seams in `ziro-core`. Each leaves the CLI unchanged.
 - Modify: `packages/ziro-core/src/ziro/runtime/runner.py` (`__init__`, `session()`, `_rebuild`)
 - Modify: `packages/ziro-core/src/ziro/state/threads_index.py` (`record_turn`)
 - Modify: every `record_turn` caller found by `grep -rn "record_turn(" packages`
-- Modify: `packages/ziro-core/src/ziro/graph/nodes.py` (the two permission-answer blocks, `:1513` and `:1640`)
+- Modify: `packages/ziro-core/src/ziro/graph/nodes.py` (the two permission-answer blocks, `:1514` and `:1644`; F60 lands first and moves the gate to `graph/tool_call.py`, so add `allow_once` wherever it left them, and check that a call from code honours it)
 - Modify: `packages/ziro-core/src/ziro/core/flavour_runtime.py`, `packages/ziro-cli/src/ziro_cli/main.py` (`:128`), `cli/chat_once.py` (`:31`)
 - Test: `tests/test_runner_multi_session.py`, `tests/test_threads_index.py`, `tests/test_allow_once.py`, `tests/test_headless_flavour.py`
 
@@ -75,7 +75,7 @@ def resolve_headless_flavour(flag: str | None, user_id: str) -> str | None: ...
   - `test_allow_still_grants_thread`: a plain `allow` asks once for two calls (today's behaviour).
   - `test_headless_flavour_rule`: flag, last used, only one configured, none; both CLI entry points use the core function.
 - [ ] **Step 2: Run, expect FAIL** (`unexpected keyword argument`, and the second runner's shell closed).
-- [ ] **Step 3: Implement.** A module set of open runners, added after `_rebuild` succeeds and removed in the `finally`. If others remain: `close_bash_session(self.thread_id)` and `close_subagent_bg(self.thread_id)`. If none: the two `close_all_*` calls as today. Leave a comment: `shortcut: a closed session's CHILD shells live until the last runner closes; key shells by root thread if that leaks`. The merge happens after `merge_plugin_mcp_servers`. In both answer blocks add `allow_once` to the approved set and a branch that saves nothing, before the `decision.scope == "thread"` branch. Do not add it to any request's `options`, so the CLI prompts stay as they are. Both callers (`runner.py:1677`, `ziro_cli/main.py:765`) pass `workspace=str(resolve_workspace_root())`.
+- [ ] **Step 3: Implement.** A module set of open runners, added after `_rebuild` succeeds and removed in the `finally`. If others remain: `close_bash_session(self.thread_id)` and `close_subagent_bg(self.thread_id)`. If none: the two `close_all_*` calls as today. Leave a comment: `shortcut: a closed session's CHILD shells live until the last runner closes; key shells by root thread if that leaks`. The merge happens after `merge_plugin_mcp_servers`. In both answer blocks add `allow_once` to the approved set and a branch that saves nothing, before the `decision.scope == "thread"` branch. Do not add it to any request's `options`, so the CLI prompts stay as they are. Both callers (`runner.py:1687`, `ziro_cli/main.py:774`) pass `workspace=str(resolve_workspace_root())`.
 - [ ] **Step 4: Run, expect PASS**, with the whole suite.
 - [ ] **Step 5: Commit** `feat(runtime): scoped teardown, extra MCP servers, thread workspace, allow_once (F49)`
 
@@ -100,7 +100,9 @@ async def protocol_streams(io: ProtocolStdio, *, limit: int) -> tuple[asyncio.St
 def main(argv: Sequence[str] | None = None) -> int: ...   # console script ziro-acp
 ```
 
-- `pyproject.toml` mirrors `packages/ziro-cli/pyproject.toml`: hatch-vcs with `root = "../.."`, `requires-python = ">=3.11.9"`, dependencies `ziro-core`, `agent-client-protocol>=1.1,<2`, `loguru~=0.7.3`, script `ziro-acp = "ziro_acp.__main__:main"`.
+- `pyproject.toml` mirrors `packages/ziro-cli/pyproject.toml`: hatch-vcs with `root = "../.."`, `requires-python = ">=3.11.9"`, dependencies `ziro-core`, `agent-client-protocol>=1.1,<2`, `loguru~=0.7.3`, script `ziro-acp = "ziro_acp.__main__:main"`. It also copies `hatch_build.py` from `packages/ziro-cli` (F52 Task 1), so the wheel pins `ziro-core` to its own version (#136).
+- `ziro_acp/secrets.py`: `open_store() -> SecretStore`, called by `bind` before the engine is used. It returns `ChainSecretStore([EnvSecretStore(), *sources])`; the sources are the names in `ZIRO_SECRET_STORES` (default `file`), each found as a `ziro.secret_stores` entry point and called with the home. A missing `file` entry point means `ziro` is not installed beside it: environment only, no warning. `bind` passes the result to `set_default_secret_store` and installs a loguru patcher that runs `ziro.redact.redact` on each message.
+- Modify `packages/ziro-cli/pyproject.toml` (entry point `file = "ziro_cli.secrets_store:open_file_store"` in group `ziro.secret_stores`) and `secrets_store.py`: `open_file_store(home: Path) -> SecretStore` calls `capture_env_key()` and returns that home's `EncryptedFileStore`. Core does not change.
 
 - [ ] **Step 1: Failing tests**
   - `test_stray_writes_never_reach_protocol`: a subprocess calls `take_over_stdio()`, then `print("x")`, `os.write(1, b"y")`, `warnings.warn`, and `subprocess.run([sys.executable, "-c", "print('z')"])`, then writes `{"ok":1}` through `protocol_streams`. Its stdout is exactly that one line; stderr holds x, y and z.
@@ -108,6 +110,10 @@ def main(argv: Sequence[str] | None = None) -> int: ...   # console script ziro-
   - `test_large_message_round_trip`: a 2 MB line passes both ways.
   - `test_import_ziro_acp_pulls_no_cli`: in a subprocess, import every `ziro_acp` module; no `ziro_cli`, no `textual`.
   - `test_core_does_not_import_acp`: import `ziro` and `ziro.runtime.runner`; neither `acp` nor `ziro_acp` in `sys.modules`.
+  - `test_import_ziro_cli_pulls_no_acp`: importing `ziro_cli` and `ziro_cli.main` loads neither `acp` nor `ziro_acp`.
+  - `test_stored_key_is_found_through_the_entry_point`: a key saved by the CLI in a temporary home reaches `get_secret`; an exported key wins over it; without the entry point only the environment is read.
+  - `test_store_never_prompts`: with the passphrase source and no `ZIRO_SECRETS_PASSPHRASE`, the key is reported missing and nothing is read from the protocol pipe.
+  - `test_log_line_is_redacted`; `test_log_file_setting`: with `ZIRO_ACP_LOG_FILE` set, logs go there and not to stderr.
 - [ ] **Step 2: Run, expect FAIL** (`No module named ziro_acp`).
 - [ ] **Step 3: Implement** as spec 4.3. `__init__.py` holds only the `configure_hf_offline()` call, as `ziro_cli/__init__.py` does. On POSIX use `connect_read_pipe`/`connect_write_pipe` on the private descriptors, falling back to a reader thread when stdin is a regular file. On Windows use a reader thread and a small transport that writes to the private descriptor. Private descriptors are not inheritable.
 - [ ] **Step 4: Run, expect PASS.** Run `uv build --all-packages` and check that three wheels appear.
@@ -193,7 +199,7 @@ class AcpSession:
   - `test_concurrent_first_sessions_bind_once`: two `session/new` at once with different `cwd`; one succeeds, one is refused.
   - `test_flavour_fixed_at_bind`: with `--flavour a`, two sessions both build their runner with `flavour="a"` and `active_flavour()` is `a` after each; changing the user's last flavour between them changes nothing.
   - `test_flavour_default_rule` (via `resolve_headless_flavour`) and `test_unknown_flavour_refused`: the error lists the names and the process stays unbound.
-  - `test_session_cap_closes_oldest_idle` and `test_session_cap_refused_when_all_busy`.
+  - `test_session_cap_closes_oldest_idle` and `test_session_cap_refused_when_all_busy`; `ZIRO_ACP_MAX_SESSIONS` changes the cap, and a value that is not a positive number stops the start with a message.
   - `test_missing_key_names_variable_only`: the error names the environment variable and holds no value.
 - [ ] **Step 2: Run, expect FAIL.**
 - [ ] **Step 3: Implement.** `bind` holds an `asyncio.Lock`, sets `ZIRO_WORKSPACE`, `os.chdir`, then imports the engine in `asyncio.to_thread` and resolves the flavour. `AcpSession` always passes that flavour to `TurnRunner`, never `None` by omission. A failed engine import is fatal for the process and reported as `-32603`. `AcpSession` runs one worker task that enters `TurnRunner(..., interactive=True, monitors=False).session()`, signals ready, waits for turns, and leaves the context in the same task. `open()` re-raises a startup failure to the caller.
@@ -256,6 +262,7 @@ def make_renderer(conn: Client, session_id: str, *, elicitation: bool) -> Render
   - `test_args_redacted`: an argument named `api_key` shows no value.
   - `test_question_with_and_without_elicitation`: a form with one property per question returns `payload["answers"]` keyed by header, including multi-select; decline and no capability give `__best_effort__`.
   - `test_resume_turn_default_is_leave`.
+  - `test_handoff_and_validation_with_and_without_elicitation`: one text field when advertised; otherwise the `render_non_interactive` answer.
 - [ ] **Step 2: Run, expect FAIL.**
 - [ ] **Step 3: Implement.** The renderer is async and catches every exception except `CancelledError`, logs its type, and returns the row's "no usable answer". The elicitation call is one function, since the SDK marks it unstable.
 - [ ] **Step 4: Run, expect PASS.**
@@ -314,4 +321,4 @@ def config_options(runner: TurnRunner) -> list[SessionConfigOption]: ...   # mod
 
 ## Out of scope
 
-The multi-workspace router, ACP v2, the trust prompt, diff content blocks, moving the encrypted secret store to core, and F50.
+The multi-workspace router, ACP v2, the trust prompt, diff content blocks, sensitive plugin options (they live in the CLI's keyring store; `docs/acp.md` says so), and F50.

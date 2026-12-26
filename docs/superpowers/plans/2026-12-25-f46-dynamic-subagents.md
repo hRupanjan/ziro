@@ -131,7 +131,7 @@ def task_index(nested_call_id: str) -> int          # first 48 bits of its SHA-2
 
 ### Task 4: Plug into `run_code`
 
-**Files:** Modify `code/tool.py`, `code/config.py`, `code/stubs.py` (reserve the name `task`), `graph/nodes.py` (`bound_tools` :77 and its two callers), `tools/bootstrap.py`. `code:run_code` is already in `REATTACH_TOOLS` (F60 Task 5); check it, add nothing. Test `tests/test_run_code_task.py`.
+**Files:** Modify `code/tool.py`, `code/config.py`, `code/stubs.py` (reserve the name `task`), `graph/nodes.py` (`bound_tools` :77 and its two callers there), `graph/graph.py` (the third caller, compaction's size estimate, :118), `tools/bootstrap.py`. `code:run_code` is already in `REATTACH_TOOLS` (F60 Task 5); check it, add nothing. Test `tests/test_run_code_task.py`.
 
 **Interfaces (produces):**
 
@@ -141,7 +141,7 @@ class CodeAccess: tools: bool; task: bool; hide_direct: bool
 def code_access(cfg: CodeConfig, policy: SpawnPolicy | None, *, depth: int, spawn_offered: bool) -> CodeAccess
 ```
 
-`run_code` is bound when `tools or task`. `bound_tools` takes the `CodeAccess` in place of F60's `code_mode`, so both nodes still agree. `hide_direct` is true only for `mode: only`.
+`run_code` is bound when `tools or task`. `bound_tools` takes the `CodeAccess` in place of F60's `code_mode`, so all three callers still agree. `hide_direct` is true only for `mode: only`.
 
 - [ ] **Step 1: failing tests**
   - `test_the_four_switch_combinations`: the table in spec 5.5: whether `run_code` is bound and which functions the code gets. With `off` and `enable_workflows: true`, `read_file(...)` in code is an unknown name.

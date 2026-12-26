@@ -56,14 +56,16 @@
 
 ```python
 READ_OVERRIDE_KEY = "read_text_override"
-ReadTextOverride = Callable[[Path], str | None]   # None: use the disk; must return within its own timeout
+@dataclass(frozen=True)
+class BufferRead: text: str | None; reason: str = ""   # text None: use the disk; reason, when set, is shown in the result
+ReadTextOverride = Callable[[Path], BufferRead]        # must return within its own timeout
 ```
 
 - [ ] **Step 1: Failing tests**, using a recording fake in `configurable`:
   - `test_refused_path_never_reaches_override`: deny list, gitignored, escaping the root, a symlink to a denied file, a directory, a missing file and a `tmp://` path; the fake has no calls and the refusal text equals today's.
   - `test_override_gets_resolved_path`.
   - `test_override_reply_is_limited`: a reply over `max_read_bytes` is cut at the same byte count as a disk file; one with a NUL byte gives `[binary file: ...]`; `offset` and `limit` number the lines as for a disk file.
-  - `test_timeout_reads_disk_and_says_so`: the fake returns `None`; the result is the disk text.
+  - `test_timeout_reads_disk_and_says_so`: the fake returns `BufferRead(None, "the editor did not answer")`; the result is the disk text plus `[read from the saved file: the editor did not answer]`.
   - `test_buffer_note`: when the reply differs from the disk, the result ends with `[shown from the editor's unsaved buffer; grep, glob and git see the saved file]`.
   - `test_no_override_is_unchanged`: output is byte-identical to today's for the existing read fixtures.
 - [ ] **Step 2: Run, expect FAIL.**
@@ -81,9 +83,10 @@ ReadTextOverride = Callable[[Path], str | None]   # None: use the disk; must ret
   - `test_edit_refused_when_buffer_differs`: result `[refused: the editor has unsaved changes in this file; save it first: <path>]`; the disk is unchanged.
   - `test_overwrite_refused_when_buffer_differs`: the same for `write_file` on an existing file; a new file is written.
   - `test_edit_allowed_when_buffer_matches`, including a CRLF file whose buffer uses LF.
-  - `test_edit_when_override_unavailable`: `None` edits the disk as today.
+  - `test_edit_when_editor_does_not_answer`: the disk is edited and the result says `[the editor did not answer, so unsaved changes were not checked]`.
+  - `test_edit_asks_again_after_a_read_timed_out`.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Ask the override at edit time, not from a remembered read, so a buffer changed since is seen. One helper, used by both tools, after `_resolve` and before the write.
+- [ ] **Step 3: Implement.** Ask the override at edit time, not from a remembered read, so a buffer changed since is seen. An edit asks even when a read timed out earlier in the turn. One helper, used by both tools, after `_resolve` and before the write.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(fs): do not edit under an editor's unsaved changes (F50)`
 
@@ -107,12 +110,12 @@ def make_read_override(conn: Client, session_id: str, loop: asyncio.AbstractEven
 - [ ] **Step 1: Failing tests**
   - `test_wired_only_when_all_true`: the matrix of capability, setting, strict mode and a sandboxed process; the key is present in one cell only.
   - `test_untrusted_layer_cannot_enable`: `editor_buffers: true` from an untrusted project is dropped and the doctor reports it; from a trusted one it applies. Add `"fs": frozenset({"editor_buffers"})` to `DANGEROUS_KEYS` (`core/trust.py:56`).
-  - `test_client_error_and_timeout_return_none`, and after a timeout the client is not asked again in that turn.
+  - `test_client_error_and_timeout_give_a_reason`, and after a timeout no read asks the client again in that turn; an edit still does.
   - `test_cancel_during_read`: the turn ends `cancelled` and no thread is left waiting.
   - `test_child_uses_own_policy`: a child whose deny list is wider than its parent's never asks for the path.
   - `test_unsaved_buffer_end_to_end`: the client holds text that differs from the disk; the model's next request contains the buffer text.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** File tools are sync and run off the loop, so the override submits the request with `asyncio.run_coroutine_threadsafe` and waits with the timeout; called on the loop thread it returns `None` rather than block. The key must be passed to children: `child_config` in `run_subagent` is built key by key.
+- [ ] **Step 3: Implement.** File tools are sync and run off the loop, so the override submits the request with `asyncio.run_coroutine_threadsafe` and waits with the timeout; called on the loop thread it returns `None` rather than block. The key must be passed to children: `child_config` in `run_subagent` is built key by key. Add it to `LIVE_KEYS` (`graph/approvals.py`) and to the pinned set in `tests/test_approval_queue.py`: a callable cannot be written to the spawn record, and without this no child would start.
 - [ ] **Step 4: Run, expect PASS.** Run `ziro schema --write`.
 - [ ] **Step 5: Re-read the signed review** against the diff and tick each answer in the PR body.
 - [ ] **Step 6: Commit** `feat(acp): read unsaved editor buffers, opt-in (F50)`

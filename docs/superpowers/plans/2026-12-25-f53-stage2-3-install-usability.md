@@ -95,7 +95,7 @@
   - `test_other_capabilities_are_unchanged`: existing capability tests pass unedited.
   - `test_unavailable_message_names_the_capability`: the "not installed" reason says `run /capability add sandbox`.
 - [ ] **Step 2:** run. Expect FAIL.
-- [ ] **Step 3: implement.** `detect()` counts npm presence in `deps_present`. `_apply_policy` with `effective` set writes, re-reads, and compares. On a mismatch it restores the file, so a hidden value cannot take effect later, and returns a failed step: `shell.mode is still <mode>: <file> decides it. Change it there.` The "now run on the host" text is added only after a match. Coordinate with open PR #255, which changes the install gate in `capabilities/manager.py`: whichever lands second rebases.
+- [ ] **Step 3: implement.** `detect()` counts npm presence in `deps_present`. `_apply_policy` with `effective` set writes, re-reads, and compares. On a mismatch it restores the file, so a hidden value cannot take effect later, and returns a failed step: `shell.mode is still <mode>: <file> decides it. Change it there.` The "now run on the host" text is added only after a match. #255 (merged) changed only the environment gate in `capabilities/manager.py`; keep it.
 - [ ] **Step 4:** PASS, plus the capability and doctor suites. `uv run mypy .`.
 - [ ] **Step 5:** commit `feat(capabilities): add the sandbox capability (F53)`.
 
@@ -121,6 +121,8 @@
 - [ ] **Step 5:** commit `feat(sandbox): persistent session and plugin bin under srt (F53)`.
 
 ### Task 5: The ask shim
+
+The `paths` filters in `.github/workflows/tests.yml` list no `.json` or `.mjs`. In the first PR that adds the lockfile or the shim, add `packages/**/sandbox/**` to both filters, or a change to them skips the escape suite.
 
 **Files:** Create `sandbox/shim/ask.mjs`, `sandbox/ask.py`. Test `tests/test_sandbox_ask.py`, `tests/sandbox/test_ask_escape.py`.
 
@@ -152,7 +154,7 @@
 - Consumes: `prepare_sandboxed`, `AskChannel`, `arequest_permission` (`graph/interrupts.py:309`).
 - Produces: `make_decider(config: RunnableConfig, agent_id: str, thread_id: str, *, deadline_s: float = 60) -> Decider`; `thread_domains(thread_id: str) -> set[str]`; `clear_thread_domains(thread_id: str) -> None` (called where the bash session of a thread is closed); `persist_allowed_domain(agent_id: str, host: str) -> Path` (the file written). `prepare_sandboxed` gains `channel: AskChannel | None = None`.
 - `InterruptRequest.session_hint: str | None = None`; `arequest_permission(..., session_hint: str | None = None)`. Both renderers show it in place of the fixed "Allow every call of this tool" sentence; `None` keeps that sentence.
-- `core/wait_clock.py`: `WaitClock` moved from `subagents/orchestrator.py:81` (re-exported there), and `async wait_active(done: Awaitable[object], clock: WaitClock, timeout_s: float) -> bool`, the loop that `await_with_wait_clock` (:1689) now holds and then calls. `True` means the time ran out; `done` is not cancelled.
+- `core/wait_clock.py`: `WaitClock` moved from `subagents/orchestrator.py:82` (re-exported there), and `async wait_active(done: Awaitable[object], clock: WaitClock, timeout_s: float) -> bool`, the loop that `await_with_wait_clock` (:1696) now holds and then calls. `True` means the time ran out; `done` is not cancelled.
 
 - [ ] **Step 1: failing tests**
   - `test_asks_only_with_allowlist_and_interactive`: parametrized over `off`, headless, background command, monitor, `PATH` copy: no channel in any of them.

@@ -21,7 +21,7 @@
 - Build inputs are pinned by version and SHA-256 (PyApp source, Python archives).
 - No em-dashes in user-facing text. `uv run mypy .` clean.
 - Every task: `uv run pytest tests -q -n 8 --ignore=tests/e2e --ignore=tests/evals` and `uv run mypy .` clean.
-- Prerequisites: PR #255 merged. F52 Task 2 (`installed_extras`, `_build(version, extras)`) merged before Task 3.
+- Prerequisites: F52 Task 2 (`installed_extras`, `_build(version, extras)`) merged before Task 3.
 
 ## Review Focus
 
@@ -124,6 +124,7 @@ def test_missing_asset_is_a_clear_error(home): ...       # 404 -> "ziro 9.9.9 ha
 def test_first_start_happens_before_the_flip(home): ...  # run([... "--help"]) with PYAPP_INSTALL_DIR_ZIRO set, current unchanged at that moment
 def test_failed_first_start_removes_the_version(home): ...
 def test_extras_are_reinstalled(home): ...               # [binary_python(v), "-m", "pip", "install", "ziro[voice-local]==<v>"]
+def test_guardrails_extra_downloads_spacy_model(home): ...  # as F52 Task 2 does; a failed download prints the command and the upgrade continues
 def test_kind_follows_the_running_version(home): ...     # _running_binary() False -> _build called; True -> install called
 def test_unmanaged_binary_prints_the_url(home, capsys): ...  # exit 2, no pip, message has the releases URL
 def test_inherited_pyapp_in_a_venv_is_not_a_binary(monkeypatch): ...
@@ -145,7 +146,7 @@ def test_latest_version_reads_the_redirect(): ...
 **Interfaces:**
 - Produces: `smoke_binary.py <file>` exits non-zero on the first failed check. It copies the file into a temporary `ZIRO_HOME` whose path contains a space and a non-ASCII letter, with a `PATH` that has no Python.
 
-- [ ] **Step 1: Write the smoke script.** Checks: `--help` exits 0; `config doctor --json` exits 0; `-p "hi"` against the scripted OpenAI-compatible server from `tests/e2e/hermetic` prints its reply; a second start takes under 10 s; on Windows, `CTRL_BREAK_EVENT` ends the process tree within 10 s.
+- [ ] **Step 1: Write the smoke script.** Checks: `--help` exits 0; `config doctor --json` exits 0; `-p "hi"` against the scripted OpenAI-compatible server from `tests/e2e/hermetic` prints its reply; a second start takes under 10 s; on Windows, `CTRL_BREAK_EVENT` ends the process tree within 10 s, and closing the console leaves no child. Where the runner allows it, run with the network blocked except to the scripted server.
 - [ ] **Step 2: Run it** on the Linux file from Task 1. Expected: exit 0.
 - [ ] **Step 3: Add the `binaries` job**: `needs: build`; runs on `release` events and `workflow_dispatch`; matrix `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-14`, `windows-latest`; `fail-fast: false`. Build the Linux files inside a `manylinux_2_28` container so the PyApp launcher does not need a newer glibc than the wheels. Steps: download `dist`, build, smoke, upload as a workflow artifact.
 - [ ] **Step 4: Add `publish-binaries`**: `needs: binaries`, only on `release` events, permissions `contents: write`, `id-token: write`, `attestations: write`. It writes `SHA256SUMS` over all files, attests them, and uploads with `gh release upload`. It checks out no code and runs no repo script, like the `pypi` job. `pypi` does not depend on it.

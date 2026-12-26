@@ -124,7 +124,7 @@ async def test_late_result_after_close_is_ignored(): ...
 
 **Files:**
 - Create: `packages/ziro-cli/src/ziro_cli/tui/plugin_modals.py`
-- Modify: `packages/ziro-cli/src/ziro_cli/tui/plugin_panel.py`, `packages/ziro-cli/src/ziro_cli/tui/app.py` (`action_open_plugins`, `:1831`), `styles.tcss`
+- Modify: `packages/ziro-cli/src/ziro_cli/tui/plugin_panel.py`, `packages/ziro-cli/src/ziro_cli/tui/app.py` (`action_open_plugins`, `:1844`), `styles.tcss`
 - Test: `tests/test_plugin_panel_actions.py`, UI snapshots
 
 **Interfaces, produced:**
@@ -151,7 +151,7 @@ async def test_install_with_real_installer_from_local_marketplace(tmp_path): ...
 ```
 
 - [ ] **Step 2:** Run. Expected: FAIL.
-- [ ] **Step 3: Implement.** The panel implements `FlowUI`: each question is `await self.app.push_screen_wait(modal)` inside a worker. `on_changed` runs the coroutine that `_plugin_hotload_coro` (`builtins.py:1324`) builds, so both paths load the same way. On unmount, cancel the worker; Task 1 does the cleanup.
+- [ ] **Step 3: Implement.** The panel implements `FlowUI`: each question is `await self.app.push_screen_wait(modal)` inside a worker. `on_changed` runs the coroutine that `_plugin_hotload_coro` (`builtins.py:1398`) builds, so both paths load the same way. On unmount, cancel the worker; Task 1 does the cleanup.
 - [ ] **Step 4:** Regenerate snapshots on Linux and look at each one. Full suite, mypy.
 - [ ] **Step 5:** Run ziro, add a local marketplace, then install, update, answer a trust and remove one plugin. Record it in the pull request.
 - [ ] **Step 6:** Commit `feat(tui): install, update, remove and re-trust plugins from the panel`.

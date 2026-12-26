@@ -1,7 +1,8 @@
 # Roadmap delivery: what is left, in what order
 
-Status: draft for approval (2026-12-25). Checked against master at `45dd7e01`,
-the open PRs and every open issue on that day.
+Status: draft for approval (2026-12-25), checked again on 2026-12-26 against master
+at `e936a1db`, the open PRs and every open issue. Specs and plans were compared
+with the code and with each other.
 
 This is the index for the remaining roadmap. Each row links a spec and a plan;
 those hold the detail. `ROADMAP.md` gains only a short F60 entry here. #286
@@ -10,23 +11,22 @@ the entry over; the order below should go there too.
 
 ## 1. Where the open PRs stand
 
+Wave 0 is done: the F57 secret store (#289, #291, #292, #293), the capability fix
+(#255) and the dependency bumps (#252, #288, #290, #295) have merged. One PR is left
+besides this one.
+
 | PR | What | Do |
 |---|---|---|
-| [#289](https://github.com/hRupanjan/ziro/pull/289), [#291](https://github.com/hRupanjan/ziro/pull/291), [#292](https://github.com/hRupanjan/ziro/pull/292), [#293](https://github.com/hRupanjan/ziro/pull/293) | F57 secret store, a stack | Merge in that order. #293 needs a review of its latest state, a full test run and the live checks first |
-| [#255](https://github.com/hRupanjan/ziro/pull/255) | Capability installs in a PyApp build | Merge. F19d needs it, and F53 stage 2 edits the same code |
-| [#286](https://github.com/hRupanjan/ziro/pull/286) | Public release docs, new `ROADMAP.md` | Merge when the owner is ready to go public. Its "Now" list still shows F58, which has shipped |
-| [#288](https://github.com/hRupanjan/ziro/pull/288), [#290](https://github.com/hRupanjan/ziro/pull/290) | Dependency bumps | Merge #288, then let dependabot rebase or close #290 |
-| [#252](https://github.com/hRupanjan/ziro/pull/252), [#295](https://github.com/hRupanjan/ziro/pull/295) | Docker and Actions bumps | Merge when CI is green |
+| [#286](https://github.com/hRupanjan/ziro/pull/286) | Public release docs, new `ROADMAP.md` | Merge after this one, when the owner is ready to go public. First carry the F60 entry over to `docs/planning/roadmap.md`, and take F45, F57 and F58 out of the new roadmap's upcoming lists: they have shipped |
 
-F57 needs no new spec or plan: its four design documents are on those branches.
+F57 needs no spec or plan here: its four design documents are on master.
 
 ## 2. Issues that can close
 
+#193 (F45), #196 (F57) and #197 (F58) are closed.
+
 | Issue | Why |
 |---|---|
-| [#193](https://github.com/hRupanjan/ziro/issues/193) F45 | Shipped in #273, compiled children included |
-| [#197](https://github.com/hRupanjan/ziro/issues/197) F58 | Shipped in #285. Its one open line, `/steer @handle`, is F47 stage 1 (#194) |
-| [#196](https://github.com/hRupanjan/ziro/issues/196) F57 | When #293 merges |
 | [#137](https://github.com/hRupanjan/ziro/issues/137) | The missing wait was added in #144. Close after one paid run passes |
 | [#183](https://github.com/hRupanjan/ziro/issues/183), [#184](https://github.com/hRupanjan/ziro/issues/184) | Owner decisions with a documentation change |
 | [#206](https://github.com/hRupanjan/ziro/issues/206) F50 | If the owner agrees not to build it (section 5) |
@@ -52,8 +52,10 @@ F57 needs no new spec or plan: its four design documents are on those branches.
 | Prompt caching | [#208](https://github.com/hRupanjan/ziro/issues/208), [#209](https://github.com/hRupanjan/ziro/issues/209) | [spec](../specs/2026-12-25-prompt-caching-design.md) | [plan](2026-12-25-prompt-caching.md) |
 | CI and tests | [#137](https://github.com/hRupanjan/ziro/issues/137), [#175](https://github.com/hRupanjan/ziro/issues/175), [#176](https://github.com/hRupanjan/ziro/issues/176), [#181](https://github.com/hRupanjan/ziro/issues/181), [#185](https://github.com/hRupanjan/ziro/issues/185) | [spec](../specs/2026-12-25-open-issues-design.md) | [plan](2026-12-25-ci-and-tests.md) |
 | Correctness follow-ups | [#126](https://github.com/hRupanjan/ziro/issues/126), [#177](https://github.com/hRupanjan/ziro/issues/177), [#183](https://github.com/hRupanjan/ziro/issues/183), [#184](https://github.com/hRupanjan/ziro/issues/184), [#242](https://github.com/hRupanjan/ziro/issues/242), [#244](https://github.com/hRupanjan/ziro/issues/244) | [same spec](../specs/2026-12-25-open-issues-design.md) | [plan](2026-12-25-correctness-followups.md) |
-| SDK tool namespaces | [#243](https://github.com/hRupanjan/ziro/issues/243) | [same spec](../specs/2026-12-25-open-issues-design.md) | [plan](2026-12-25-sdk-tool-namespaces.md) |
+| SDK tool namespaces, replaceable built-ins | [#243](https://github.com/hRupanjan/ziro/issues/243) | [same spec](../specs/2026-12-25-open-issues-design.md) | [plan](2026-12-25-sdk-tool-namespaces.md) |
 | Local guardrails | [#297](https://github.com/hRupanjan/ziro/issues/297) | [spec](../specs/2026-11-15-guardrails-local-design.md) | [plan](2026-11-16-guardrails-local.md) (2026-11-16, line references refreshed) |
+
+[#299](https://github.com/hRupanjan/ziro/issues/299) (another ziro as a child, split from F56) has no plan yet. It needs F49 and F56.
 
 ## 4. Order
 
@@ -62,11 +64,10 @@ one lane.
 
 | Wave | Items | Why here |
 |---|---|---|
-| 0 | The open PRs (section 1) | F51, F52, F53 stage 1 and F55 all edit files the F57 stack changes |
 | 1 | CI and tests; correctness follow-ups; F52 Tasks 1 and 2 | The Windows job catches regressions in all later work. F52 Task 2 fixes `ziro upgrade` dropping add-ons |
-| 2 | Prompt caching; F47 stage 1; F53 stages 2 and 3; local guardrails | Caching saves money on every Claude turn. F47 and the sandbox unblock wave 3 |
-| 3 | F60, then SDK namespaces and F51; F53 stage 1; F55; F37, then F38; F52 Tasks 3 to 9 | F60 pulls the tool checks into one shared path, so F51 adds its check once |
-| 4 | F46; F49; F56; F59; F19d | F46 is one more function inside F60's tool. F59 needs F47 stage 1; F19d needs #255, #286 and F52 Task 2 |
+| 2 | Prompt caching, then local guardrails; F47 stage 1; F53 stages 2 and 3 | Caching saves money on every Claude turn. Guardrails rewrites the same model calls, so it wraps the finished version. F47 and the sandbox unblock wave 3 |
+| 3 | F60, then F55, then F51; SDK namespaces; F53 stage 1; F37, then F38; F52 Tasks 3 to 9 | F60 pulls the tool checks into one shared path, so F55 and F51 add theirs once. F55 Tasks 1 and 2 need not wait |
+| 4 | F46; F49; F56; F59; F19d | F46 is one more function inside F60's tool. F59 needs F47 stage 1; F19d needs #286 and F52 Task 2 |
 | Later | F47 stage 2; F53 stages 4 to 7; native tool search (#209 phase 2) | Each waits on an outside fact or a gate named in its spec |
 
 Two feasibility checks are cheap and can kill or reshape a wave 4 item, so run
@@ -80,14 +81,22 @@ Work in one lane lands one PR at a time, in this order. The rest can overlap.
 
 | File | Order |
 |---|---|
-| `graph/nodes.py` | correctness Task 4, prompt caching, F47, F60, SDK namespaces, F51 |
-| `subagents/orchestrator.py` | F47, F60, F51 PR 3, F46, F56, F59 |
-| `tui/app.py` | F47, F60, F37, F55, F59 |
-| `permissions/` | F60, F55 Task 3, F51 |
-| `queue/worker.py` | correctness Task 7, F53 stage 1, F55 Task 6 |
-| `tools/mcp_client.py` | #293, correctness Task 1, F53 stage 1 |
-| `capabilities/` | #255, F53 stages 2 and 3, F52 Tasks 3 to 8 |
-| `cli/upgrade.py` | F52 Task 2, F49 Task 8, F19d Task 3 |
+| `graph/nodes.py`, later `graph/tool_call.py` | correctness Task 4, prompt caching, guardrails, F47, F60, F55 Task 3, F51, F46, F49 |
+| `subagents/orchestrator.py` | correctness Task 8, guardrails, F47, F53 stage 3, F60, F51, F56, F59 |
+| `runtime/runner.py` | guardrails, F60, F53 stage 1, F49, F56, F59 |
+| `graph/graph.py` | correctness Task 9, guardrails, F60, SDK `replace`, F51, F52, F46, F59 |
+| `graph/interrupts.py` | guardrails, F53 stage 3, F60 |
+| `tui/app.py`, `ziro_cli/main.py` | guardrails, F47, F60, F37, F55, F49, F59 |
+| `core/trust.py` | correctness Task 8, F60, F55, F51, F46, F56, F59 |
+| `permissions/` | F60, F55 Task 3, F59 |
+| `queue/worker.py` | correctness Task 7, guardrails, F53 stage 1, F55 Task 6 |
+| `tools/mcp_client.py` | correctness Task 1, F53 stage 1 |
+| `cli/upgrade.py` | F52 Task 2, F60 Task 3, F49 Task 8, F56 Task 5, F19d Task 3 |
+| `.github/workflows/tests.yml` | CI Tasks 5 to 7, F53 stage 2, F52 Task 4, F49 |
+
+Other shared files (`core/config.py`, `config_doctor/`, the schemas, `tools/namespaces.py`,
+`tools/bootstrap.py`, both `pyproject.toml` files) take small additions. Rebase and
+regenerate; they need no lane.
 
 ### 4.2 Contracts between features
 
@@ -96,19 +105,32 @@ Work in one lane lands one PR at a time, in this order. The rest can overlap.
 - **F47 then F56 then F59.** F47 stage 1 supplies `SteerInbox` to F59. Whichever
   of F47, F56 and F59 lands later refuses harness children in steering and in
   `spawn_teammate`.
-- **F55 and F57.** `ziro schedule run` is dispatched before the CLI installs its
-  secret store. Whichever merges second carries that rule.
+- **F55 and F57.** F55 dispatches `ziro schedule run` before the CLI installs its
+  secret store, and its service entry carries `ZIRO_SECRETS_KEY_SOURCE` and
+  `ZIRO_SECRET_STORES`.
+- **Prompt caching before guardrails.** Guardrails keeps what caching added to the
+  model call.
+- **Guardrails and F60.** Guardrails checks tool arguments in the agent node. F60
+  runs the same check for calls made inside a script. Guardrails adds the `custom`
+  stream mode; F60 reuses it.
+- **Prompt caching and F60.** At the hard budget `run_code` stays in the tool list
+  and cannot be called.
+- **F60, then F55, then F51.** F60 moves the tool gate to `judge` in
+  `graph/tool_call.py`. F55 adds `_Gate.one_shot` there and F51 reuses it. Each adds
+  its row to the test that script approval still asks.
 - **F60 and F46.** F60 owns `run_code`, the runtime and the `ziro[code]` extra. F46
   adds `task()` to it.
-- **F60 and F51.** F60 moves the tool gate out of `graph/nodes.py`. The F51 plan's
-  line references and its hook point must be refreshed to `judge` afterwards.
-- **F60 and F57.** Secrets must be redacted before a result reaches the code, so
-  F60 Task 4 builds on #293.
-- **F52 and F60.** F60 adds its extra to F52's probe table, or `ziro upgrade`
-  drops it.
-- **F49 and F57.** Encrypted keys reach the ACP front-end only after the
-  encrypted store moves from `ziro_cli` to core. Until then, keys come from the
-  editor's environment.
+- **F60 and F57.** Secrets are redacted before a result reaches the code, with the
+  redactor the tool node already holds.
+- **F52 with F60 and F56.** Each adds its extra to F52's probe table, or
+  `ziro upgrade` drops it.
+- **F53 stage 1 and F56.** Stage 1 adds a test that classifies every place that
+  starts a process. F56 adds its own.
+- **F49 and F60.** F60 moves the permission code that F49's `allow_once` changes.
+- **F49 and F59.** Both edit the session teardown. Teams are refused in `ziro-acp`.
+- **F49 and F57.** Core reads keys only through its `SecretStore` protocol. The
+  encrypted store stays in the `ziro` package, which publishes it as an entry point;
+  `ziro-acp` loads it by name. Core does not change.
 
 ## 5. Decisions that change this order
 
@@ -124,6 +146,10 @@ are the ones that change what gets built or when:
 | 5 | Delete finished background jobs after `result_ttl_days` (7)? | Yes, with a release note. The setting exists today and does nothing |
 | 6 | Pull F38 and F46 out of the backlog? | F38 yes, after F37. F46 yes, after F60: it is small once `run_code` exists |
 | 7 | F60: how is it offered? | **Decided 2026-12-25:** optional and off by default. Approval per call or per script is a setting |
+| 8 | Prompt caching or guardrails first? | **Decided 2026-12-26:** caching |
+| 9 | Keys for ACP users? | **Decided 2026-12-26:** through core's `SecretStore` protocol; the store never moves to core |
+| 10 | SDK tool named like a built-in? | **Decided 2026-12-26:** an error when the agent is constructed. `replace=` swaps a file, web or `search_rag` tool on purpose |
+| 11 | Another ziro as a child? | **Decided 2026-12-26:** not in F56; #299 |
 
 ## 6. Before building any item
 

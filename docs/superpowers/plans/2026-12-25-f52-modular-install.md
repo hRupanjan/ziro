@@ -22,7 +22,7 @@
 - No em-dashes in user-facing text. `uv run mypy .` clean.
 - Every task: `uv run pytest tests -q -n 8 --ignore=tests/e2e --ignore=tests/evals` and `uv run mypy .` clean, and `uv lock` committed when a `pyproject.toml` dependency changes.
 - One PR per task. Tasks 1 and 2 are independent of the rest and of each other. Task 3 comes before 4 to 8. Tasks 4 to 8 each edit both `pyproject.toml`s, so merge them one at a time.
-- #292 removes `keyring` from `packages/ziro-core/pyproject.toml`. Start Task 4 after the F57 stack merges, or expect a small conflict there.
+- `keyring` has already left `ziro-core` (#292). It and `cryptography` are `ziro` dependencies.
 
 ## Review Focus
 
@@ -69,7 +69,7 @@ Skip when `uv` is not on PATH.
 
 **Interfaces:**
 - Produces, in `upgrade.py`:
-  - `OPT_IN_EXTRAS: dict[str, tuple[str, ...]]` = `guardrails-local`: `presidio_analyzer`, `llama_cpp`, `spacy`; `voice-local`: `faster_whisper`, `piper`. Its comment says: every opt-in extra of `ziro` needs an entry, with or without a capability, or an upgrade drops it. F60 adds `"code": ("pydantic_monty",)` in the PR that adds that extra; do not list it before then.
+  - `OPT_IN_EXTRAS: dict[str, tuple[str, ...]]` = `guardrails-local`: `presidio_analyzer`, `llama_cpp`, `spacy`; `voice-local`: `faster_whisper`, `piper`. Its comment says: every opt-in extra of `ziro` needs an entry, with or without a capability, or an upgrade drops it. F60 adds `"code": ("pydantic_monty",)` and F56 adds `"harness": ("acp",)`, each in the PR that adds the extra; do not list them before then.
   - `installed_extras() -> tuple[str, ...]`: sorted keys of `OPT_IN_EXTRAS` whose modules all have a `find_spec`. It does not read `BUILTIN_CAPABILITIES`.
   - `_build(version: str, extras: tuple[str, ...] = ()) -> Path`. `_install` passes `installed_extras()`.
 
@@ -132,7 +132,7 @@ def test_store_opened_with_index_keeps_records_without_it(): ...  # save with a 
 
 **Files:**
 - Modify: both `packages/*/pyproject.toml`, `uv.lock`
-- Modify: `packages/ziro-core/src/ziro/rag/retriever.py` (`rag_has_documents`), `rag/indexer.py` (`index_documents` and its CLI entry), `graph/graph.py:553`, `guardrails/backends.py` (`LocalClassifierRunnable._load_pipeline`)
+- Modify: `packages/ziro-core/src/ziro/rag/retriever.py` (`rag_has_documents`), `rag/indexer.py` (`index_documents` and its CLI entry), `graph/graph.py:562`, `guardrails/backends.py` (`LocalClassifierRunnable._load_pipeline`)
 - Modify: `.github/workflows/tests.yml` (job `lean-core`)
 - Test: `tests/test_lean_core.py`, `tests/test_wheel_metadata.py`
 
@@ -144,7 +144,7 @@ def test_store_opened_with_index_keeps_records_without_it(): ...  # save with a 
 
 ```python
 def test_ziro_wheel_requires_standard(built_metadata): ...  # "ziro-core[standard]" in ziro's Requires-Dist
-def test_standard_plus_base_is_the_old_set(): ...           # names from pyproject base + standard == PRE_F52 (a literal set in the test, minus keyring once #292 is merged)
+def test_standard_plus_base_is_the_old_set(): ...           # names from pyproject base + standard == PRE_F52 (a literal set in the test, minus keyring)
 def test_guardrails_extra_carries_onnx(): ...               # onnxruntime, tokenizers, huggingface-hub in guardrails-local
 def test_search_rag_unbound_with_index_but_no_extra(tmp_path): ...  # faiss_docs dir exists, blocked -> search_rag not bound; one notice with the hint
 def test_indexer_without_rag_exits_with_hint(): ...         # returncode 1, hint in stderr, no traceback
@@ -154,7 +154,7 @@ def test_intel_mac_resolves(): ...                          # uv pip compile --p
 ```
 
 - [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.** Move the five dependencies; give `onnxruntime` and `faiss-cpu` the marker `sys_platform != 'darwin' or platform_machine == 'arm64'`. `rag_has_documents` returns `False` without the extra. In `_load_pipeline`, a missing `onnxruntime` raises `MissingExtra`, and `_unavailable` treats `MissingExtra` as `fail_open=False`. If the guardrails-local plan has merged, only the test is needed.
+- [ ] **Step 3: Implement.** Move the five dependencies; give `onnxruntime` and `faiss-cpu` the marker `sys_platform != 'darwin' or platform_machine == 'arm64'`. `rag_has_documents` returns `False` without the extra. Leave `_load_pipeline` alone: its `ImportError` already blocks (`_is_missing_dep`). A `MissingExtra` raised there without that cause would let text through under `fail_open: true`. Add only the test.
 - [ ] **Step 4: Add the CI job** `lean-core` on `ubuntu-latest`: build wheels, create a fresh environment, install the `ziro-core` wheel alone, assert `importlib.util.find_spec("faiss") is None`, run the scripted turn and the memory save from Task 3 with that interpreter, and print the environment size to the job summary. Do not assert absence for groups that have not moved yet; Tasks 5 to 8 each add their module.
 - [ ] **Step 5: Run** the tests, `uv lock`, the full suite and mypy. Expected: PASS.
 - [ ] **Step 6: Commit** `build(core): FAISS and ONNX Runtime become the rag extra; ziro keeps them through standard`.
@@ -205,7 +205,7 @@ def test_langfuse_notice_is_shown_once(): ...               # two handler builds
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL with `ModuleNotFoundError`.
-- [ ] **Step 3: Implement**; move `langfuse`, append to `standard`, extend the CI check. After #293, `langfuse` is also constructed with a `mask`; the guard goes before that call.
+- [ ] **Step 3: Implement**; move `langfuse`, append to `standard`, extend the CI check. `langfuse` is constructed with a `mask` (#293); the guard goes before that call.
 - [ ] **Step 4: Run** tests, suite, mypy. Expected: PASS.
 - [ ] **Step 5: Commit** `build(core): the langfuse extra`.
 
@@ -229,7 +229,7 @@ def test_provider_list_loads_without_anthropic(): ...      # registry and catalo
 
 **Files:** Modify: `packages/ziro-core/README.md`, `apps/docs/installation.mdx`, `docs/RELEASING.md`, `AGENTS.md` (repo layout and gotchas), the stale "about 1.2 GB" comment in `upgrade.py::_find_uv`.
 
-- [ ] **Step 1:** Document the extras table (spec 5.1), the `ziro-core[standard]` note for existing embedders, Intel Mac behaviour, and the `ziro.capabilities` entry point with a minimal example.
+- [ ] **Step 1:** Document the extras table (spec 5.1), the `ziro-core[standard]` note for existing embedders, Intel Mac behaviour, and the `ziro.capabilities` entry point with a minimal example. #201 asks for a test package that registers a capability this way: add `test_entry_point_capability_is_listed` with a fake entry point.
 - [ ] **Step 2:** Add one AGENTS.md gotcha: an optional package is imported inside a function and guarded with `ziro.core.extras`; `tests/test_lean_core.py` fails otherwise.
 - [ ] **Step 3:** Record the before and after sizes from the CI summary in the PR and on #201.
 - [ ] **Step 4: Commit** `docs: optional dependencies of ziro-core`.

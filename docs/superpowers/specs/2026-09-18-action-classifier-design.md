@@ -64,20 +64,20 @@ the data to choose a threshold.
 |---|---|
 | The gate for one call: policy, then mode, then the git overlay | `_f06_verdict`, `graph/nodes.py:1170` |
 | Its result: `_Gate(decision, git_kind, grant_key, ask_reason, ask_options)` | `graph/nodes.py:1160` |
-| Five callers: hook recheck, replay of a planned call, a saved answer, the first gate, hook-changed arguments | `graph/nodes.py:1403, 1480, 1510, 1540, 1581` |
-| Destructive git is already "ask once, no grant, no hook" | checks on `git_kind`, `graph/nodes.py:1521, 1529, 1600, 1656` |
+| Five callers: hook recheck, replay of a planned call, a saved answer, the first gate, hook-changed arguments | `graph/nodes.py:1404, 1481, 1511, 1541, 1582` |
+| Destructive git is already "ask once, no grant, no hook" | checks on `git_kind`, `graph/nodes.py:1522, 1530, 1601, 1660` |
 | Mode `auto` skips the git overlay | the `spec.preset != "auto"` test in `_f06_verdict` |
 | `dontAsk` turns a remaining `ask` into `deny` | `permissions/mode.py`, step (g) |
-| Hosts answer through a queue; the call then waits in place and the round is not re-run | `graph/approvals.py`, `queue_path` at `graph/nodes.py:1345` |
+| Hosts answer through a queue; the call then waits in place and the round is not re-run | `graph/approvals.py`, `queue_path` at `graph/nodes.py:1346` |
 | Without the queue, an interrupt re-runs the whole gate pass and replays answers | `request_permission`, `graph/interrupts.py:281` |
 | The round journal saves `asked`, `planned`, `denied` per call | `graph/journal.py:112-122` |
-| A child evaluates its own policy; its mode comes from the parent as plain keys | `subagents/orchestrator.py:1130`, `child_mode_keys` in `permissions/mode.py` |
-| Route and model are known and logged before a child starts | `subagents/orchestrator.py:1033-1037` |
+| A child evaluates its own policy; its mode comes from the parent as plain keys | `subagents/orchestrator.py:1135`, `child_mode_keys` in `permissions/mode.py` |
+| Route and model are known and logged before a child starts | `subagents/orchestrator.py:1038-1042` |
 | Legal routes are listed by `enumerate_routes(policy)`; empty when routing is off | `subagents/routes.py` |
 | The RAG reranker runs on onnxruntime and returns an **unbounded logit** | `core/embeddings.py:115`, `rag/retriever.py:41` |
 | `redact_args` cuts every string at 120 characters | `permissions/gate.py:39` |
 | Sections an untrusted project may not set | `DANGEROUS_SECTIONS`, `core/trust.py` |
-| Langfuse is attached as a run callback, and children inherit callbacks | `runtime/runner.py:535-544`, `subagents/orchestrator.py:1223` |
+| Langfuse is attached as a run callback, and children inherit callbacks | `runtime/runner.py:542-551`, `subagents/orchestrator.py:1229` |
 
 **What this means for `on`.** With the shipped policy, `fs_write:*` and
 `shell:run_shell` are `ask`. They become `allow` through a thread, session or durable
@@ -101,8 +101,9 @@ local, has no instructions to hijack, and is already installed with RAG.
 
 ### 7.1 Where it sits
 
-`graph/nodes.py` gets one async helper around `_f06_verdict`, used at the two places
-that judge a call for the first time (`:1540`, `:1581`). The replay and saved-answer
+One async helper wraps `_f06_verdict`, used where a call is judged for the first
+time. After F60 that is `judge` in `graph/tool_call.py`; before it, two places in
+`graph/nodes.py` (`:1541`, `:1582`). The replay and saved-answer
 callers stay static: a person already answered, or the call was already cleared.
 
 ```
@@ -131,8 +132,9 @@ the call is recorded instead.
 The model's own words are never shown in the prompt. They could have been written by
 whoever wrote the file the agent just read.
 
-**One-shot.** `_Gate` gains `one_shot: bool`, true for destructive git and for an
-escalation. It replaces the four checks on destructive git. On a replay the static
+**One-shot.** `_Gate.one_shot` (added by F55, true for destructive git and for
+names that always ask) is also true for an escalation. Under F60's
+`approvals: script` an escalated call still asks on its own. On a replay the static
 verdict is `allow` although an answer was saved. Whatever caused that, there is
 nothing left to grant, so such an answer never creates one.
 
@@ -197,7 +199,7 @@ answer, the queue's default is deny, as for every other prompt.
 
 ## 8. Design: route observer
 
-At `subagents/orchestrator.py:1037`, when a child is about to start and
+At `subagents/orchestrator.py:1042`, when a child is about to start and
 `routing.mode` is `log`:
 
 - options: the legal routes on the instance the child will use, one per tier.
@@ -311,10 +313,9 @@ Not covered by tests: whether the scores are any good. That takes real samples.
 
 ## 14. Dependencies
 
-- #289, #291, #292, #293 (F57, open) touch `graph/nodes.py`, `core/trust.py` and
-  `subagents/orchestrator.py`, and add `redact(text)` and `secret_store`
-  parameters on the model builders. Land F51 after them; then pass samples through
-  `redact` and the store to the classifier's adapter.
+- F57 has shipped. Pass samples through the tool node's `redactor`, and the agent's
+  `secret_store` to the classifier's adapter.
+- F60 Task 2 (one path to judge a call) and F55 Task 3 (`one_shot`) land first.
 - F53 does not change the scope: a sandboxed call can still be the wrong call.
 - F45 and F58 are merged and used as they are.
 
@@ -329,7 +330,7 @@ Not covered by tests: whether the scores are any good. That takes real samples.
 | 5 | No answer means ask? | Yes, bounded by the breaker |
 | 6 | Threshold | 0.5 as a placeholder; set it from the report |
 | 7 | Build the route observer? | Yes, last and as its own PR. Drop it if the gating work is enough |
-| 8 | Before or after the F57 stack? | After |
+| 8 | When? | After F60 Task 2 and F55 Task 3 (F57 has shipped) |
 
 ## Sources
 

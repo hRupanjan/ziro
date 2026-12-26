@@ -166,7 +166,7 @@ Every use below goes through it, so the wording exists once.
 | `websearch` | With `provider: duckduckgo`, `web_search` is not registered and one startup notice gives the hint. With `searxng` it works; that path uses `httpx`. |
 | `langfuse` | With keys set, one startup notice; no tracing. Turns run. |
 | `anthropic` | Building the adapter raises `MissingExtra`. The setup wizard and `/model` show that message. |
-| `guardrails-local` | Unchanged for Presidio and Llama Guard. `deberta` without `onnxruntime` follows the backend's `fail_open`, which ships `true` today; the guardrails-local plan (2026-11-16) sets it to `false`. If F52 ships first, a missing library blocks whatever `fail_open` says. |
+| `guardrails-local` | Unchanged for Presidio and Llama Guard. `deberta` without `onnxruntime` already blocks whatever `fail_open` says: `_is_missing_dep` in `guardrails/backends.py` finds the `ImportError`. F52 keeps that error in the cause chain and adds the test. |
 
 Startup notices use the existing notices channel, never stdout or stderr from
 the graph thread.
@@ -194,7 +194,7 @@ environment has, from a table in `upgrade.py`, `OPT_IN_EXTRAS`: each opt-in extr
 of `ziro` and the modules that prove it is installed. The table is not derived
 from the capabilities, because an extra need not have one: F60 plans
 `ziro[code]` without a capability, and adds `"code": ("pydantic_monty",)`
-here when it lands. A test compares the table with the extras in `ziro`'s
+here when it lands; F56 adds `"harness": ("acp",)`. A test compares the table with the extras in `ziro`'s
 `pyproject.toml` (all but `all`), so a new extra without an entry fails the
 build. The extras found are added to the new specs: `ziro[voice-local]==X`. The spaCy language model installs as a package and is
 lost the same way, so it is downloaded into the new environment when

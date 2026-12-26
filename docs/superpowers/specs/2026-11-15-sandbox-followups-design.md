@@ -51,13 +51,13 @@ a simple install, a usable day-to-day experience, cover for the other programs z
 | All backend selection | `sandbox/select.py` |
 | The one shell branch that calls `ready` and `wrap` | `tools/shell.py:1022-1069` |
 | `srt` is looked up with `shutil.which` in four places | `sandbox/select.py`, `sandbox/backends/srt.py` |
-| Persistent session runs in host mode only | `tools/shell.py:1335-1340` |
-| Plugin `bin/` and `NODE_PATH` skipped in sandbox mode | `tools/shell.py:1142`, `:1152`, `:1308`; `plugins/monitors.py:1316` |
+| Persistent session runs in host mode only | `tools/shell.py:1342-1347` |
+| Plugin `bin/` and `NODE_PATH` skipped in sandbox mode | `tools/shell.py:1149`, `:1159`, `:1315`; `plugins/monitors.py:1316` |
 | `sandbox` dropped whole from an untrusted project layer | `core/trust.py:48` |
 | Escape suite, required in CI on Ubuntu and macOS | `tests/sandbox/`, `.github/workflows/tests.yml:115` |
 
-Unsandboxed spawn points: MCP `_build_connection` (`tools/mcp_client.py:241`) and its headers helper (`:203`), hooks `run_bounded`
-(`hooks/cc.py:864`), LSP `_spawn` (`lsp/server.py:194`), installers `_run_bounded` (`plugins/fetchers.py:337`)
+Unsandboxed spawn points: MCP `_build_connection` (`tools/mcp_client.py:271`) and its headers helper (`:233`), hooks `run_bounded`
+(`hooks/cc.py:865`), LSP `_spawn` (`lsp/server.py:194`), installers `_run_bounded` (`plugins/fetchers.py:337`)
 and `_run_manager` (`plugins/node_deps.py:738`).
 
 ### Corrections to the outline and to #202
@@ -160,7 +160,8 @@ Allowed under `srt`, where host paths exist. Still skipped for `template`, whose
 The tool result keeps the program's own error and adds one line: `[sandbox: network access to <host> was denied]`.
 
 ### 6.6 Credential masking
-Deferred. F57's `secrets:` grants (#293) already keep undeclared secrets out of a child's environment. `srt`'s
+Deferred. F57's `secrets:` grants (#293) already keep undeclared secrets out of a child's environment, except an MCP server
+with `inherit_env: true`, which gets the whole environment. `srt`'s
 masking would put real values into its proxy, which is a second secret path to review. Revisit on demand.
 
 ## 7. Stage 1: other spawners
@@ -237,7 +238,8 @@ the doctor lists only the surfaces that are really on the host.
 ## 8. Later stages and their gates
 
 ### 8.1 Windows
-**Gate:** `srt`'s Windows mode leaves alpha, and the escape suite passes on `windows-latest`.
+**Gate:** `srt`'s Windows mode leaves alpha, a trial runs one Git Bash command on `windows-latest`, and the documented bypasses are
+fixed or accepted by name. Before it ships, the escape suite passes there.
 **Recommendation: document WSL2 as the Windows path now.** The alpha needs an elevated, machine-wide install, can
 make most of the user profile readable, breaks Schannel clients, and documents ways around its own network fence.
 `sandbox.windows_alpha: true` stays the planned opt-in.
@@ -249,7 +251,7 @@ Two former open points now have a recommended answer: the workspace travels **by
 back that the user reviews), and the file tools **must** act remotely, or are not offered.
 
 ### 8.3 `auto`
-**Gate:** one recorded security review in `docs/security/` per eligible backend. Until then `auto` is a config
+**Gate:** at least two backends usable on one OS, and one recorded security review in `docs/security/` per eligible backend. Until then `auto` is a config
 error. It never resolves to "no sandbox". Order: native, `srt`, `template`.
 
 ### 8.4 Native backends

@@ -69,7 +69,7 @@
 ### Task 3: Bounded waits get room
 
 **Files:**
-- Modify: `tests/test_lsp_server.py:108,171`, `tests/test_lsp_node_seam.py:148,240,252,298,320`, `tests/test_lsp_manager.py:116,131,303,586`, `tests/test_tui_session_queue.py:404`, `tests/test_hooks_parallel.py:170,213`, `tests/test_plugin_downloads_hardening.py:104,114,131`, `tests/test_hooks_cc_handlers.py:114,125,170,499`, `tests/test_hooks_cc_command.py:108`, `tests/test_plugin_pr7_fixbatch2.py:195`, `tests/test_plugin_pr7_fixbatch3.py:245`, `tests/test_integration_fix_processes.py:170,188`, `tests/test_sandbox_srt.py:981`
+- Modify: `tests/test_lsp_server.py:108,171`, `tests/test_lsp_node_seam.py:148,240,252,298,320`, `tests/test_lsp_manager.py:116,131,303,586`, `tests/test_tui_session_queue.py:404`, `tests/test_hooks_parallel.py:170,213`, `tests/test_plugin_downloads_hardening.py:104,114,131`, `tests/test_hooks_cc_handlers.py:114,125,170,520`, `tests/test_hooks_cc_command.py:108`, `tests/test_plugin_pr7_fixbatch2.py:195`, `tests/test_plugin_pr7_fixbatch3.py:245`, `tests/test_integration_fix_processes.py:170,188`, `tests/test_sandbox_srt.py:981`
 
 **Interfaces:**
 - Rule: injected hang at least 60 s, bound at most 20 s and at least ten times the configured timeout. The hang must be interruptible (an `Event`, or a child that the code kills), so a pass never waits for it.
@@ -156,7 +156,7 @@ This task waits for evidence: ten green runs in a row on different commits.
 - [ ] **Step 2:** Change the expected line, or the tool result. Expected: FAIL. Restore.
 - [ ] **Step 3: Commit** `test: exercise a real language server and a real stdio MCP server`.
 - [ ] **Step 4 (owner, paid):** Run the feature-creation e2e test once with keys. If green, close #137 with the output.
-- [ ] **Step 5 (owner):** On #185, record what is left: long monitor runs, Windows console windows, and the decision to keep paid e2e manual.
+- [ ] **Step 5 (owner):** On #185, record what is left: the four lifecycle failures seen under a 41-minute load run (rerun them once after Tasks 1 to 4; file what still fails), long monitor runs, Windows console windows, and the decision to keep paid e2e manual.
 
 ## Order and dependencies
 

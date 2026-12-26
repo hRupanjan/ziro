@@ -31,7 +31,7 @@ Agent Client Protocol (ACP).
 5. Killing the child, cancelling the turn, a timeout that cancels, and session
    end all kill its whole process tree. An interactive foreground timeout still
    detaches the child and returns its handle, as for any child
-   (`subagents/tool.py:330-358`).
+   (`subagents/tool.py:331-359`).
 6. A permission request from the harness is never approved without a human.
 7. Ziro children and compiled children behave exactly as before.
 
@@ -56,14 +56,14 @@ Agent Client Protocol (ACP).
 ## 2. What exists today
 
 - [`run_subagent`](../../../packages/ziro-core/src/ziro/subagents/orchestrator.py)
-  (`orchestrator.py:904`) does, in order: depth, allowlist and budget; the
+  (`orchestrator.py:909`) does, in order: depth, allowlist and budget; the
   spawn record; model candidates; the approval path; the rights ceiling; the
   `SubagentStart` hook; then one attempt per model candidate.
 - **A second child kind already exists.** Since F45 phase 5 a `CompiledSubAgent`
-  runs in place of a ziro graph (`:981`): one candidate, no model, refused when
-  the ceiling withholds a tool it declares (`:1104`), and not continued after a
-  crash (`:1360`). It is still a LangGraph graph, so it shares the drive loop.
-- `BackgroundSubagent` (`:1612`) owns the task, status and result.
+  runs in place of a ziro graph (`:986`): one candidate, no model, refused when
+  the ceiling withholds a tool it declares (`:1109`), and not continued after a
+  crash (`:1366`). It is still a LangGraph graph, so it shares the drive loop.
+- `BackgroundSubagent` (`:1619`) owns the task, status and result.
   `kill_subagent` cancels that task and the child's pending approvals.
 - `child_ask.push(InterruptRequest)` puts a child's prompt in the user's queue,
   labelled with the child ([approvals.py](../../../packages/ziro-core/src/ziro/graph/approvals.py)).
@@ -73,8 +73,9 @@ Agent Client Protocol (ACP).
 - [`core/proctree.py`](../../../packages/ziro-core/src/ziro/core/proctree.py)
   tracks children (`:153`) and kills their trees (`:98`, `:177`).
 - The [sandbox](../../../packages/ziro-core/src/ziro/sandbox/policy.py) wraps
-  any argv for a `SandboxPolicy`, but only `run_shell` uses it.
-- `allowed_env()` (`hooks/cc.py:721`) is the scrubbed environment hooks get.
+  any argv for a `SandboxPolicy`. Today only `run_shell` uses it; F53 stage 1,
+  which lands first, adds other spawners and a test that classifies every one.
+- `allowed_env()` (`hooks/cc.py:722`) is the scrubbed environment hooks get.
 - [`core/trust.py`](../../../packages/ziro-core/src/ziro/core/trust.py) drops
   (`DANGEROUS_KEYS`, `:56`), clamps (`NARROW_KEYS`, `:83`) or allows only the
   tightening value (`TIGHTEN_ONLY_VALUES`, `:66`) of keys from an untrusted
@@ -325,7 +326,8 @@ ordinary tool result, with the same caps and guards as today.
   built.
 - **Environment.** `allowed_env()` plus the names in `env_passthrough`. No
   provider key passes unless named. Harnesses normally use their own login in a
-  state directory.
+  state directory. A key saved in ziro's encrypted store is not exported to the
+  environment, so naming it passes nothing: only an exported variable is copied.
 
 ### 4.7 Records, cost and tracing
 
@@ -343,13 +345,12 @@ ordinary tool result, with the same caps and guards as today.
 
 ### 4.8 Another ziro as a child
 
-This works once F49 ships `ziro-acp` and the F57 stack adds `--home`: a harness
-entry whose command is `[ziro-acp]` with its own `ZIRO_HOME`. It is not a
-built-in preset yet, for two reasons found in the sandbox policy: the parent's
-ziro home is unreadable inside the sandbox, so a child on the same home cannot
-start, and `<workspace>/.ziro` is not writable, where a project keeps its data.
-Both need a decision with F57, not here. Discovering other homes and depth
-limits across processes belong there too.
+**Not supported in this feature.** [#299](https://github.com/hRupanjan/ziro/issues/299) tracks it (owner decision,
+2026-12-26). F57 ships `--home`, `ziro homes` and one encrypted store per home,
+but three things are missing. Neither `HarnessSpec` nor `ziro-acp` can name a
+home. The sandbox hides the parent's home, and `<workspace>/.ziro`, where a
+project keeps its data, is not writable. And nothing limits depth across
+processes.
 
 ### 4.9 Tests
 
@@ -400,4 +401,4 @@ A fake ACP agent (a small script on the SDK) replaces the real harnesses.
 | 5 | Headless CLI fallback from the issue | Skip; all four have ACP |
 | 6 | A trusted project may define `harnesses` | Yes, as it may already define hooks |
 | 7 | If Task 1 shows a harness cannot run inside `srt` | Ship the others; document that one as `require_sandbox: false` only |
-| 8 | A built-in `ziro` preset | After F49 and the F57 stack merge |
+| 8 | Another ziro as a child | **Decided 2026-12-26:** not here; [#299](https://github.com/hRupanjan/ziro/issues/299) |

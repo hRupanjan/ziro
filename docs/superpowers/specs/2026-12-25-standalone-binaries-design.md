@@ -4,7 +4,7 @@ Status: draft for approval (2026-12-25).
 Issue: [#207](https://github.com/hRupanjan/ziro/issues/207) (F19d).
 Plan: [2026-12-25-f19d-standalone-binaries.md](../plans/2026-12-25-f19d-standalone-binaries.md).
 Depends on: PR [#255](https://github.com/hRupanjan/ziro/pull/255) (capability
-installs inside a PyApp build). Blocked for the public by the repo going
+installs inside a PyApp build, merged) and F52 Task 2. Blocked for the public by the repo going
 public (#286): assets of a private repository need a GitHub login.
 Related: F52 [modular install](2026-12-25-modular-install-design.md).
 
@@ -109,7 +109,7 @@ fallback if PyApp becomes unmaintained: the embedded archive is the same.
 |---|---|---|
 | `PYAPP_DISTRIBUTION_PATH` | the archive | embeds it, no download at run time |
 | `PYAPP_FULL_ISOLATION`, `PYAPP_SKIP_INSTALL` | `1` | run the embedded environment as is |
-| `PYAPP_EXEC_SPEC` | the `ziro` console script's target | read from `packages/ziro-cli/pyproject.toml`, because #293 changes it to `ziro_cli.homes:main` |
+| `PYAPP_EXEC_SPEC` | the `ziro` console script's target | read from `packages/ziro-cli/pyproject.toml`, because #293 changed it to `ziro_cli.homes:main` |
 | `PYAPP_SELF_COMMAND` | `none` | `self update` would bypass the layout, and `ziro self` stays free |
 
 ### 5.2 Layout
@@ -191,7 +191,7 @@ PyPI.
 
 ## 7. Decisions for the owner
 
-1. **PyApp?** Recommended: yes (approach A). It needs #255 merged.
+1. **PyApp?** Recommended: yes (approach A). #255, which it needs, has merged.
 2. **Is a download of about 150 to 180 MB acceptable?** Recommended: yes for the
    first release; it is what pip downloads today in pieces. A small binary
    without RAG would need the lean CLI that F52 recommends against.

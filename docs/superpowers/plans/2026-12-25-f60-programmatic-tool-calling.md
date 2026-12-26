@@ -19,7 +19,7 @@
 - Constants: `MAX_CODE_BYTES = 32_768`, `MAX_RUN_S = 10.0`, `MAX_MEMORY = 64_000_000`, `MAX_RESULT_BYTES = 1_000_000`, `MAX_DENIALS = 3`, `MAX_PARALLEL_READS = 8`, `MAX_PRINTED_BYTES = 100_000`, `MAX_CALLS_CEILING = 200`, `MAX_LISTED_CALLS = 20`.
 - `RunnableConfig` is annotated exactly `RunnableConfig`. `uv run mypy .` stays green with and without the extra. No em-dashes in user-facing text.
 - Every task: `uv run pytest tests -q -n 8 --ignore=tests/e2e --ignore=tests/evals`.
-- Lane: after correctness Task 4, prompt caching and F47, and **before** F51 and the SDK namespaces in `graph/nodes.py`. F51 then adds its check once, in `judge`. Never build Task 2 in parallel with another plan that edits that file.
+- Lane: after correctness Task 4, prompt caching, local guardrails and F47, and **before** F55 Task 3, F51, F46 and F49 in `graph/nodes.py`. F55 and F51 then add their checks once, in `judge`. Never build Task 2 in parallel with another plan that edits that file.
 
 ## Review Focus
 
@@ -55,7 +55,7 @@ This is F46's spike table (F46 plan, Task 1, checks S1 to S11) plus the rows bel
 
 ### Task 2: One path for every call
 
-**Files:** Create `graph/tool_call.py`. Modify `graph/nodes.py:1160-1977`. Test `tests/test_tool_call_path.py`.
+**Files:** Create `graph/tool_call.py`. Modify `graph/nodes.py:1160-1989`. Test `tests/test_tool_call_path.py`.
 
 **Interfaces (produces):**
 
@@ -63,7 +63,7 @@ This is F46's spike table (F46 plan, Task 1, checks S1 to S11) plus the rows bel
 @dataclass(frozen=True)
 class CallRequest: name: str; args: dict[str, object]; call_id: str; origin: Literal["model", "code"] = "model"
 @dataclass
-class RoundContext: ...   # built once per round: state, config, offered tools, policy, modes, grants, journal, hook runner, notices, state_update
+class RoundContext: ...   # built once per round: state, config, offered tools, policy, modes, grants, journal, hook runner, redactor, notices, state_update
 @dataclass(frozen=True)
 class Refused: message: str; kind: Literal["policy", "human", "hook", "excluded", "inactive", "interrupted"]
 @dataclass(frozen=True)
@@ -77,13 +77,13 @@ async def execute(ctx: RoundContext, plan: Planned) -> CallOutcome              
 `text` is the tool's own text; `extra` is what hooks and the language server attached. The node joins and caps them as today.
 
 - [ ] **Step 1: failing tests** `test_judge_refuses_a_denied_call`, `test_judge_applies_hook_changed_args`, `test_execute_reports_a_tool_error_as_not_ok`, `test_state_update_from_a_command_is_merged`, `test_lost_lease_propagates_through_execute`, `test_round_grants_count_for_code_calls_only` (five parallel direct calls still raise five prompts). Run; expect FAIL (module missing).
-- [ ] **Step 2: move the code.** Move, do not rewrite: same order of checks, same messages, same journal keys. `GraphBubbleUp` and `LeaseLost` still propagate; today `LeaseLost` is raised outside the tool's `try` (`graph/nodes.py:1779`), so `execute` must not catch it either. The node keeps the round-level parts: two passes, grant saving, `PostToolBatch`, media follow-up, notices. The path without an approval queue keeps working for direct calls.
+- [ ] **Step 2: move the code.** Move, do not rewrite: same order of checks, same messages, same journal keys. `GraphBubbleUp` and `LeaseLost` still propagate; today `LeaseLost` is raised outside the tool's `try` (`graph/nodes.py:1783`), so `execute` must not catch it either. The node keeps the round-level parts: two passes, grant saving, `PostToolBatch`, media follow-up, notices. The path without an approval queue keeps working for direct calls.
 - [ ] **Step 3:** the full suite passes **with no existing test edited**. `uv run mypy .`.
 - [ ] **Step 4: commit** `refactor(graph): one path to judge and run a tool call`. Ship as its own PR.
 
 ### Task 3: Runtime and signatures
 
-**Files:** Create `code/__init__.py`, `code/runtime.py`, `code/stubs.py`. Modify `packages/ziro-core/pyproject.toml`, `packages/ziro-cli/pyproject.toml` (extra `code = ["pydantic-monty~=1.7"]`), and `OPT_IN_EXTRAS` in `packages/ziro-cli/src/ziro_cli/cli/upgrade.py` if F52 Task 2 has landed (`"code": ("pydantic_monty",)`). Test `tests/test_code_runtime.py` (skipped without the extra, required in one CI job per OS), `tests/test_code_stubs.py`.
+**Files:** Create `code/__init__.py`, `code/runtime.py`, `code/stubs.py`. Modify `packages/ziro-core/pyproject.toml`, `packages/ziro-cli/pyproject.toml` (extra `code = ["pydantic-monty~=1.7"]`), added to `all`, and `OPT_IN_EXTRAS` in `packages/ziro-cli/src/ziro_cli/cli/upgrade.py` if F52 Task 2 has landed (`"code": ("pydantic_monty",)`). Test `tests/test_code_runtime.py` (skipped without the extra, required in one CI job per OS), `tests/test_code_stubs.py`.
 
 **Interfaces (produces):**
 
@@ -146,15 +146,16 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
   - `test_reads_run_together_and_writes_in_order`.
   - `test_call_limit_counts_parallel_calls`: 60 in a `gather` with a limit of 50 run exactly 50.
   - `test_finished_call_is_not_repeated_after_a_restart`; `test_cut_off_call_reports_partial`; `test_restart_with_clock_in_arguments_does_not_repeat_a_write`; `test_saved_results_do_not_depend_on_completion_order`; `test_unsaved_parent_result_does_not_repeat_writes` (saving `run_code`'s result fails, then a restart). All with the real journal.
-  - `test_result_is_redacted_before_code_sees_it` (after F57 #293; until then the hook point is an identity function with a test that it is called).
+  - `test_result_is_redacted_before_code_sees_it`: a granted secret in the text, in hook text (`extra`), in an error, and inside JSON that becomes `data`. `execute` uses the `redactor` the tool node already holds (`make_dynamic_tool_node`), in a thread, before `data` is parsed.
+  - `test_nested_arguments_pass_the_output_guard`: with an active output rule, a blocked string built inside the script and passed to `write_file` is refused and nothing is written; the same under `check_tool_calls: all` for a read tool, and not checked under `writes`.
   - `test_large_result_is_not_cut_to_the_message_cap`; `test_result_over_one_megabyte_is_marked`; `test_media_result_is_text_only`; `test_json_text_is_parsed_into_data`.
 - [ ] **Step 2:** run, expect FAIL.
-- [ ] **Step 3: implement.** Script approval lives in `RoundContext` keyed by the parent call id and is journaled as that call's `asked` row; `judge` consults it only where a permission rule returned `ask`. One lock around `judge`; one lock around `execute` for everything outside `PARALLEL_NAMESPACES`; a semaphore for the rest. Reserve the call count before the first `await`. The nested id is a hash of canonical JSON, so journal and approval keys follow from it. Nested rows are never deleted early; `CallJournal.open` drops them at the next round. A function may bring its own lock and runner, which F46's `task()` needs to run children side by side and to reattach them.
+- [ ] **Step 3: implement.** The guardrails plan (Task 16b) checks tool arguments in the agent node, where nested calls never appear. Move its per-call rule into one helper and call it from the bridge before `judge`; a block is a `Refused` with kind `policy`. Script approval lives in `RoundContext` keyed by the parent call id and is journaled as that call's `asked` row; `judge` consults it only where a permission rule returned `ask`. One lock around `judge`; one lock around `execute` for everything outside `PARALLEL_NAMESPACES`; a semaphore for the rest. Reserve the call count before the first `await`. The nested id is a hash of canonical JSON, so journal and approval keys follow from it. Nested rows are never deleted early; `CallJournal.open` drops them at the next round. A function may bring its own lock and runner, which F46's `task()` needs to run children side by side and to reattach them.
 - [ ] **Step 4:** PASS, and mypy. **Step 5:** commit `feat(code): call ziro's tools from code (F60)`.
 
 ### Task 5: The tool, the setting and `only`
 
-**Files:** Create `code/tool.py`, `code/config.py`. Modify `graph/nodes.py` (`bound_tools` :77, the agent node's binding :609-740, `BASE_SYSTEM` and `render_system_prompt` :369), `graph/graph.py` (compaction's `schema_bytes_fn` :114, and building the tool per graph), `subagents/orchestrator.py` (:250-262, `run_code` stays outside the rights intersection), `permissions/policy.py`, `hooks/guards.py` (:77), `tools/bootstrap.py`, `tools/meta_tools.py` (signatures in the `load_tools` reply), `tools/namespaces.py` (reserve `code`), `graph/journal.py` (`code:run_code` in `REATTACH_TOOLS`), `core/config.py`, `core/trust.py` (`NARROW_KEYS`), `config_doctor/`, `plugins/tool_map.py`, schemas. Test `tests/test_run_code_tool.py`, `tests/test_code_config.py`.
+**Files:** Create `code/tool.py`, `code/config.py`. Modify `graph/nodes.py` (`bound_tools` :77, the agent node's binding :609-740, `BASE_SYSTEM` and `render_system_prompt` :369), `graph/graph.py` (compaction's `schema_bytes_fn` :118, and building the tool per graph), `subagents/orchestrator.py` (:253-265, `run_code` stays outside the rights intersection), `permissions/policy.py`, `hooks/guards.py` (:77), `tools/bootstrap.py`, `tools/meta_tools.py` (signatures in the `load_tools` reply), `tools/namespaces.py` (reserve `code`), `graph/journal.py` (`code:run_code` in `REATTACH_TOOLS`), `core/config.py`, `core/trust.py` (`NARROW_KEYS`), `config_doctor/`, `plugins/tool_map.py`, schemas. Test `tests/test_run_code_tool.py`, `tests/test_code_config.py`.
 
 **Interfaces (produces):** `CodeConfig(mode: Literal["off", "mixed", "only"] = "off", approvals: Literal["call", "script"] = "call", max_calls: int = 50)`; `load_code_config(profile) -> CodeConfig`; tool `run_code(code: str) -> Command` as `code:run_code`; `bound_tools(..., code_mode: str = "off")`, used by all three callers (agent node, tool node, compaction's size estimate) so they agree. F46 later replaces the argument with a small access object. `run_code` is dispatched by the tool node, which hands it the live `RoundContext`; it does not rebuild one from `config`.
 
@@ -166,7 +167,7 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
   - `test_every_failure_is_listed`: 40 good calls and 2 refused; both refusals are in the message, 20 successes are listed, the rest counted.
   - `test_script_error_after_two_calls_reports_the_calls`.
   - `test_hook_text_and_diagnostics_reach_the_message`.
-  - `test_code_counts_as_one_round`; `test_hard_budget_removes_run_code`.
+  - `test_code_counts_as_one_round`; `test_hard_budget_makes_run_code_uncallable`: the bound list is unchanged (`bind_tools_uncallable`, prompt caching Tasks 5 and 6).
   - `test_untrusted_project_can_only_narrow`: order is `off < mixed < only`; `script` becomes `call`, never the reverse; `max_calls` takes the lower value.
   - `test_child_code_reaches_only_the_childs_tools`; `test_child_with_code_under_a_parent_without_it`; `test_no_queue_no_tool`.
   - `test_run_code_is_allowed_under_ask_everything_and_nested_calls_still_ask`; `test_deny_rule_naming_code_blocks_it`.
@@ -179,7 +180,7 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
 
 ### Task 6: On the screen
 
-**Files:** Modify `runtime/runner.py` (:1841, add the `custom` stream mode and pass it to `on_event`), `io/turn_stream.py`, `code/bridge.py` (write through LangGraph's stream writer), `packages/ziro-cli/src/ziro_cli/tui/app.py` and its transcript widget, `packages/ziro-cli/src/ziro_cli/main.py`, `graph/interrupts.py` (origin line in the prompt), thread replay. Test `tests/test_code_stream.py`, one TUI snapshot (Linux only).
+**Files:** Modify `runtime/runner.py` (:1852; the guardrails plan, Task 17, adds the `custom` stream mode and passes it to `on_event`: reuse it, or add it the same way if that plan has not landed), `io/turn_stream.py`, `code/bridge.py` (write through LangGraph's stream writer), `packages/ziro-cli/src/ziro_cli/tui/app.py` and its transcript widget, `packages/ziro-cli/src/ziro_cli/main.py`, `graph/interrupts.py` (origin line in the prompt), thread replay. Test `tests/test_code_stream.py`, one TUI snapshot (Linux only).
 
 **Interfaces (produces):** `StreamEvent` kinds `code_call_start` and `code_call_end`, with `parent_call_id`; `on_event` gains `{"type": "custom", "data": ...}`. `event_channel` is not used: it is unset in the TUI. Consumers of `on_event` that do not know the type ignore it; check each one.
 

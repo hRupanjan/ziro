@@ -226,7 +226,7 @@ tool-round budget. It is skipped by turn-boundary scans, as in F58.
   on_lost=None) -> SteerOutcome` in `orchestrator.py`, next to
   `kill_background_subagent`. Outcomes, each with a one-line message:
   `accepted`, `no_such_handle`, `finished` (with the status, or "is finishing"
-  when the inbox closed first), `not_steerable` (compiled child, and a harness
+  when the inbox closed first), `not_steerable` (compiled child, a child without a checkpointer, and a harness
   child once F56 exists: whichever of F47 and F56 lands second adds that refusal
   and its test).
   A `queued` child (waiting on the `max_parallel` semaphore) accepts: the steer

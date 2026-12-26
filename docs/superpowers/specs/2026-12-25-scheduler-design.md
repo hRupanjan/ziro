@@ -4,11 +4,8 @@ Status: draft for approval (2026-12-25).
 Issue: [#198](https://github.com/hRupanjan/ziro/issues/198) (F55, wave 15).
 Builds on: [2026-11-15-session-queue-steer-design.md](2026-11-15-session-queue-steer-design.md)
 (F58, shipped), F13 `WorkerPool` and F45 root leases (shipped).
-Interacts with: F57 ([#289](https://github.com/hRupanjan/ziro/pull/289),
-[#291](https://github.com/hRupanjan/ziro/pull/291),
-[#292](https://github.com/hRupanjan/ziro/pull/292),
-[#293](https://github.com/hRupanjan/ziro/pull/293), all open) and F53 phase 1
-(shipped in #284).
+Interacts with: F57 (shipped in #289, #291, #292 and #293), F53 phase 1
+(shipped in #284) and F60, whose Task 2 lands before this plan's Task 3.
 Plan: [2026-12-25-f55-scheduler.md](../plans/2026-12-25-f55-scheduler.md).
 
 Paths below are relative to `packages/ziro-core/src/ziro/` (`ziro/`) and
@@ -60,9 +57,9 @@ Checked in the code at `45dd7e01`.
 | Fact | Where | Meaning here |
 |---|---|---|
 | `SessionQueue` has kinds `steer`, `message`, `reinvoke`, `wake`, popped in that order | `ziro/queue/session.py:41-44` | a scheduled fire is a `wake`; requirement 2 is already met by the pop order |
-| The TUI runs every `wake` through `_run_wake_turn`, which drops it unless the plugin `monitor_wake` opt-in is on and monitor output is unread | `ziro_cli/tui/app.py:2457` (`_run_queue_item`), `:1172` (`_wake_may_fire`) | **a scheduled wake put on the queue today would be silently dropped**; it needs its own branch |
-| A thread switch clears all wakes | `_drop_monitor_ui_state` (`app.py:968`), `_clear_switched_queue` (`main.py:259`) | a claimed schedule must be released there, not lost |
-| The REPL turns any queue payload into `str(payload)` | `ziro_cli/main.py:831-832` | the REPL cannot run a prepared `HumanMessage` yet |
+| The TUI runs every `wake` through `_run_wake_turn`, which drops it unless the plugin `monitor_wake` opt-in is on and monitor output is unread | `ziro_cli/tui/app.py:2470` (`_run_queue_item`), `:1185` (`_wake_may_fire`) | **a scheduled wake put on the queue today would be silently dropped**; it needs its own branch |
+| A thread switch clears all wakes | `_drop_monitor_ui_state` (`app.py:981`), `_clear_switched_queue` (`main.py:259`) | a claimed schedule must be released there, not lost |
+| The REPL turns any queue payload into `str(payload)` | `ziro_cli/main.py:840-841` | the REPL cannot run a prepared `HumanMessage` yet |
 | `WorkerPool._run_one` runs a headless graph: `ask` is denied, plugin shell hooks and stdio plugin servers stay off, no spawn tools | `ziro/queue/worker.py:199` | the out-of-session path; its gate is reused as it is |
 | A job uses `JobMarker`, whose methods do nothing | `ziro/runtime/turns.py:115` | **a job does not hold the thread's lease**, so it can run beside a TUI turn on the same thread |
 | `JobRegistry.recover` requeues every `QUEUED` and `RUNNING` job of the user, with no check that the owner is dead | `worker.py:93` | **a second process steals and re-runs a live job**; rare today, routine with a background runner |
@@ -72,8 +69,8 @@ Checked in the code at `45dd7e01`.
 | `resolve_mode` reads the thread's stored mode | `ziro/permissions/mode.py:151` | a job on a thread left in `auto` would run in `auto` |
 | `auto` lifts every `ask` | `mode.py:136-139` | requirement 5 needs a rule of its own |
 | A durable, thread or session grant returns `allow` before any `ask` rule | `ziro/permissions/policy.py`, step 4 | one earlier approval would let later calls through; the rule must come first |
-| A plain `allow` is saved as a thread grant when the decision's scope is `thread`, the policy default | `ziro/graph/nodes.py:1532`, `:1669`; `permissions/models.py:45` | the same hole without anyone choosing "always" |
-| `submit` creates the job id itself; `_run_one` knows its own turn only by the newest human message | `worker.py:125`, `:36-42`, `:308-327` | a recovered job on a thread the user has since used **sends its prompt again**, or continues the user's own turn |
+| A plain `allow` is saved as a thread grant when the decision's scope is `thread`, the policy default | `ziro/graph/nodes.py:1533`, `:1673`; `permissions/models.py:45` | the same hole without anyone choosing "always" |
+| `submit` creates the job id itself; `_run_one` knows its own turn only by the newest human message | `worker.py:125`, `:36-42`, `:309-329` | a recovered job on a thread the user has since used **sends its prompt again**, or continues the user's own turn |
 | `chat_once.submit` refuses when `queue.enabled` is false, the default; `WorkerPool` does not look at the flag | `ziro_cli/cli/chat_once.py:127` | `fire` uses the pool directly |
 | `JobRegistry.list` searches with the store's default limit of 10 | `worker.py:90-91` | recovery can miss jobs; fixed in the correctness follow-ups plan, task 7 |
 
@@ -87,6 +84,10 @@ Checked in the code at `45dd7e01`.
   to the front-end, so the front-end polls.
 - The issue says every run is tagged in Langfuse. Queue jobs attach no Langfuse
   handler at all today (`_job_config`). This design adds it for scheduled jobs.
+- The issue asks for a TUI panel row per schedule. `/schedule` lists them instead;
+  a panel can come later (non-goals).
+- The issue asks for install and uninstall to pass on Windows CI. The entry content
+  is tested everywhere; the live install stays a manual check per OS (section 6).
 
 ## 3. Approaches
 
@@ -248,12 +249,13 @@ begin; before that the default applies.
 The runner itself needs no key. The child resolves the provider key like any
 launch: process environment first, then the configured sources.
 
-| Key source | Before F57 merges | With the F57 stack |
-|---|---|---|
-| `<home>/.env` | works | still read |
-| OS keyring (default) | n/a | works while the user's login session has the keyring unlocked. After a boot with no login it is locked or absent. |
-| Passphrase | n/a | there is no terminal, so `_passphrase_key` raises; works only with `ZIRO_SECRETS_PASSPHRASE` in the runner's environment |
-| `ZIRO_SECRETS_KEY`, KMS entry point | n/a | works; the user supplies the variable or the cloud identity |
+| Key source | Unattended |
+|---|---|
+| `<home>/.env` | works |
+| OS keyring (default) | works while the user's login session has the keyring unlocked. After a boot with no login it is locked or absent. |
+| Passphrase | there is no terminal, so `_passphrase_key` raises; works only with `ZIRO_SECRETS_PASSPHRASE` in the runner's environment |
+| `ZIRO_SECRETS_KEY`, KMS entry point | works; the user supplies the variable or the cloud identity |
+| Other sources in `ZIRO_SECRET_STORES` | works; the unit carries the variable |
 
 - A key that cannot be read makes the run `blocked`, never `error`: nothing ran,
   the record stays due, and it retries every 5 minutes. The next time the user
@@ -268,7 +270,9 @@ launch: process environment first, then the configured sources.
   key source is active and what that means unattended. For a passphrase it names
   the systemd drop-in with an `EnvironmentFile` that the user creates, mode 600.
 - One runner serves one home: the unit carries `ZIRO_HOME`, and its name has a
-  short hash of the path when the home is not the default.
+  short hash of the path when the home is not the default. It also carries
+  `ZIRO_SECRETS_KEY_SOURCE` and `ZIRO_SECRET_STORES` when set: they are names, not
+  secrets, and are read only from the real process environment.
 
 ### 4.7 Rights of an unattended run
 
@@ -392,7 +396,7 @@ Nothing in the scheduler prints from the graph thread. The runner's log goes to
 | 3 | Does creating a schedule ask even in `auto` mode? | Yes |
 | 4 | Where does a cron run go: the same thread, or a new one each time? | The same thread, so the user finds it on next open; `new_thread` is a choice. The cost is a growing thread that compaction trims |
 | 5 | Is the feature on by default? | Yes, since nothing fires without an approval |
-| 6 | Does F55 wait for the F57 stack? | No. It works with `.env` today. Whichever merges second carries the dispatch order rule (4.6) |
+| 6 | Does F55 wait for anything? | F57 has shipped, so F55 carries the dispatch order rule (4.6). Task 3 waits for F60 Task 2 |
 
 ## 8. Dependencies
 
@@ -400,7 +404,9 @@ Nothing in the scheduler prints from the graph thread. The runner's log goes to
 - Needs the paging fix of `JobRegistry.list` from
   [the correctness follow-ups](../plans/2026-12-25-correctness-followups.md), task 7.
   If F55 lands first, its plan's task 6 carries that fix.
-- F57 (#289 to #293, open): both edit `main()` dispatch. See decision 6.
+- F57 (shipped): `schedule run` is dispatched before its `install()`. See 4.6.
+- F60 Task 2 moves the permission gate that plan Task 3 edits.
+- F51 reuses the `one_shot` field this feature adds.
 - F53 follow-ups: when MCP servers, hooks and file tools move into the sandbox,
   point 3 of 4.7 shrinks. Nothing here blocks on it.
 

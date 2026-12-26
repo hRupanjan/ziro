@@ -37,7 +37,7 @@ Paths are relative to `packages/ziro-core/src/ziro/` unless they start with `tes
 
 **Files:**
 - Modify: `core/proctree.py` (beside `track`), `lsp/process.py:33-66` (`_shutdown_live`, `_kill_live_now`, `_chain_signal`)
-- Modify: `plugins/fetchers.py:349-368` and `:683-696`, `hooks/cc.py:871-878`, `plugins/node_deps.py:749-762`, `plugins/monitors.py` (the spawn task and `track` at `:1740`), `tools/mcp_client.py:165-168`, `sandbox/backends/srt.py:85-115`
+- Modify: `plugins/fetchers.py:349-368` and `:683-696`, `hooks/cc.py:872-879`, `plugins/node_deps.py:749-762`, `plugins/monitors.py` (the spawn task and `track` at `:1740`), `tools/mcp_client.py:195-198`, `sandbox/backends/srt.py:85-115`
 - Test: `tests/test_proctree_spawning.py`
 
 **Interfaces:**
@@ -110,9 +110,9 @@ Asyncio sites (`monitors.py`, `mcp_client.py`): the event loop runs other tasks 
 
 **Interfaces:**
 - `bound_tools` keeps its signature and return type. A loaded tool is aliased when its bare name is a built-in's, or when two or more descriptors in the whole registry share it. If the alias is also taken, append `_2`, `_3` and so on, in the order of qualified names, so the result does not depend on load order. Nothing is dropped.
-- The name still changes when a server with a clashing tool connects or leaves. So the tool node's alias loop (`graph/nodes.py:1317-1329`) also maps a bare name that is not already in `tool_map` when exactly one ACTIVE tool has it. Fill `tool_map`, `invoke_name_map` and `qualified_name_map` together, so the permission gate (`:1449`) runs on the qualified name. Do not use `registry.resolve_qualified_name` for this: it searches the whole registry and returns None in the very case that caused the rename. Two active tools with the name: leave it unmapped, an error as now. A built-in's bare name is already in `tool_map` and keeps its tool.
+- The name still changes when a server with a clashing tool connects or leaves. So the tool node's alias loop (`graph/nodes.py:1318-1330`) also maps a bare name that is not already in `tool_map` when exactly one ACTIVE tool has it. Fill `tool_map`, `invoke_name_map` and `qualified_name_map` together, so the permission gate (`:1450`) runs on the qualified name. Do not use `registry.resolve_qualified_name` for this: it searches the whole registry and returns None in the very case that caused the rename. Two active tools with the name: leave it unmapped, an error as now. A built-in's bare name is already in `tool_map` and keeps its tool.
 - Produces: `ToolRegistry.matches(name: str) -> list[str]`, the qualified names for a raw or qualified input. `resolve_qualified_name` uses it and behaves as before.
-- `load_tools` adds `Ambiguous (use a qualified name): lookup -> crm:lookup, erp:lookup`. List only names the policy allows.
+- `load_tools` adds `Ambiguous (use a qualified name): lookup -> crm:lookup, erp:lookup`. List only names the policy allows. `search_tools` and `unload_tools` resolve names the same way and say the same, instead of "not found".
 - Hooks: `matches(tool_name: str | None, qualified_name: str | None = None) -> bool` is true when either name matches the glob. `Subscriber.applies` does the same. Pass `ctx.qualified_name` from `matches_ctx`. Leave the Claude Code branch (`spec.cc`) and `code_hook_matches` alone.
 
 A negated glob such as `[!r]*` can now match through the qualified name where it did not before. Note it in the PR.
@@ -124,7 +124,7 @@ A negated glob such as `[!r]*` can now match through the qualified name where it
   - `test_call_under_old_bare_name_still_resolves`: `crm:lookup` is active, `erp:lookup` is registered but not active; a call to `lookup` runs the `crm` tool.
   - `test_old_bare_name_gated_on_qualified_name`: the same setup with `deny: ["crm:*"]`; the call is blocked.
   - `test_old_bare_name_with_two_active_tools_refused` and `test_old_name_of_inactive_tool_refused`.
-  - `test_load_tools_reports_ambiguous` and `test_ambiguous_omits_denied_tools`.
+  - `test_load_tools_reports_ambiguous`, the same for `search_tools` and `unload_tools`, and `test_ambiguous_omits_denied_tools`.
   - `test_hooks_yaml_namespace_matcher_fires` (`gh:*`), `test_hooks_yaml_bare_matcher_still_fires`, and the same pair for a subscriber.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement. Step 4: Run** the suite. Expected: PASS. A changed snapshot of tool names must be explained in the PR.
@@ -150,7 +150,7 @@ A negated glob such as `[!r]*` can now match through the qualified name where it
 ### Task 6: Scratch folders (#238)
 
 **Files:**
-- Modify: `fs/scratch.py:81-102`, `config_doctor/checks.py`, `config_doctor/__init__.py:47-64`
+- Modify: `fs/scratch.py:81-102`, `config_doctor/checks.py`, `config_doctor/__init__.py:48-66`
 - Test: `tests/test_scratch.py`, `tests/test_scratch_root_private.py`
 
 **Interfaces:**
@@ -168,7 +168,7 @@ A negated glob such as `[!r]*` can now match through the qualified name where it
 `JobRegistry.list` (`queue/worker.py:90-91`) calls `store.search` with no limit, and the default is 10. SQLite returns the newest first, so the old rows are the ones missed. `recover` uses the same call, so after a restart it can also miss queued and orphaned jobs. The scheduler (F55) relies on this fix too.
 
 **Files:**
-- Modify: `queue/worker.py:66-111` (`JobRegistry.mark`, `list`, and the new `reap`) and `WorkerPool.start` (`:388`)
+- Modify: `queue/worker.py:66-111` (`JobRegistry.mark`, `list`, and the new `reap`) and `WorkerPool.start` (`:390`)
 - Test: the existing queue tests, plus `tests/test_queue_reap.py`
 
 **Interfaces:**
@@ -188,16 +188,16 @@ A negated glob such as `[!r]*` can now match through the qualified name where it
 ### Task 8: Small cleanups (#228, #236, #230)
 
 **Files:**
-- Modify: `core/resources.py:135-139`, `tests/test_settings_reader.py:145-160`, `core/trust.py:202-218`, `subagents/orchestrator.py:171-180`, `core/config.py:181`, `tools/namespaces.py:19-26`
-- After #293 merges: `core/resources.py` (`fs_deny_floor`)
+- Modify: `core/resources.py:135-139`, `tests/test_settings_reader.py:145-160`, `core/trust.py:202-218`, `subagents/orchestrator.py:174-183`, `core/config.py:181`, `tools/namespaces.py:19-26`
+- Modify: `core/resources.py` (`fs_deny_floor`)
 - Test: `tests/test_settings_reader.py`, the trust tests, `tests/test_reserved_namespaces.py`
 
 **Interfaces:**
 - Delete `load_resources_config`. Point its test at the reader the product uses, with the same assertions.
 - Produces, in `trust.py`: `trusted_hash(project_dir: Path) -> str`: the config hash when trusted, else `""`, hashed once. `is_trusted` keeps its early exits (`ZIRO_TRUST_ALL`, dev checkout). `_project_trust_key` uses `trusted_hash`.
 - `ModelsConfig`: wrap its dict fields in `MappingProxyType` where the config is built. Skip this if a field is pickled or passed to `json.dumps`; then leave it and say so on the issue.
-- `reserved_namespace_fix(server_name, *, plugin: bool)`: the three callers (`tools/mcp_manager.py:228`, `tools/bootstrap.py:234`, `config_doctor/checks.py:631`) say whether the server came from a plugin. A user's own server with a colon gets `rename the server`.
-- `fs_deny_floor()`: add the resolved user root when it lies inside the workspace and is not named `.ziro`. Without this, `ZIRO_HOME=./state` leaves its files readable by the agent. Confirm which folders of a home the agent must still read, such as skills, before denying the whole of it; if there are any, deny the other children by name.
+- `reserved_namespace_fix(server_name, *, plugin: bool)`: the three callers (`tools/mcp_manager.py:228`, `tools/bootstrap.py:234`, `config_doctor/checks.py:658`) say whether the server came from a plugin. A user's own server with a colon gets `rename the server`.
+- `fs_deny_floor()`: add the resolved user root when it lies inside the workspace and is not named `.ziro` or `.ziro-*`, which are denied already. Without this, `ZIRO_HOME=./state` leaves its files readable by the agent. Confirm which folders of a home the agent must still read, such as skills, before denying the whole of it; if there are any, deny the other children by name.
 
 - [ ] **Step 1: Write the failing tests** `test_trust_key_hashes_once` (count calls), `test_trust_key_empty_after_revoke`, `test_user_server_with_colon_says_rename`, `test_plugin_server_wording_unchanged`, `test_home_inside_workspace_denied`, `test_home_outside_workspace_not_added`.
 - [ ] **Step 2: Run. Step 3: Implement. Step 4: Run.** Expected: PASS.
@@ -206,7 +206,7 @@ A negated glob such as `[!r]*` can now match through the qualified name where it
 ### Task 9: References on Gemini 3 (#126)
 
 **Files:**
-- Modify, by outcome: `apps/docs/interfaces/file-references.mdx:102-108`; or `graph/refs_node.py:105-114` with its call at `graph/graph.py:690`
+- Modify, by outcome: `apps/docs/interfaces/file-references.mdx:102-108`; or `graph/refs_node.py:105-114` with its call at `graph/graph.py:703`
 - Test: the existing refs tests
 
 - [ ] **Step 1 (owner, paid, two short runs):** on OpenRouter with a Gemini 3 model: (a) `@README.md summarise`, and (b) a prompt that needs two tool rounds in one turn. Save both responses.
@@ -223,7 +223,7 @@ Do this after the owner answers section 7 of the spec. The text below assumes th
 
 - [ ] **Step 1: Blocklist (#184).** Document `strictKnownMarketplaces` and `blockedMarketplaces`: an entry without `ref` or `path` blocks every ref and path of that source; adding one narrows the block; this is stricter than Claude Code. Check each sentence against a case in the existing blocklist tests. Close #184.
 - [ ] **Step 2: Trust cost (#183).** Say in the plugins guide that on Windows a trusted plugin is hashed at each check, and that a large tree costs time. Put the two rejected methods in the code comment, one line each. Close #183.
-- [ ] **Step 3: Key order (#242), after #293.** In the environment reference: an exported key wins over the home's stored key; unset it to use the stored one.
+- [ ] **Step 3: Key order (#242).** In the environment reference: an exported key wins over the home's stored key; unset it to use the stored one.
 - [ ] **Step 4: Tier pins (#242).** Change the three places in the routes spec to say an untrusted project's tier pins are always ignored. No code change. Confirm that a test covers a listed model from an untrusted layer; add `test_untrusted_listed_tier_ignored` if none does.
 - [ ] **Step 5: Legacy media (#239).** Extend the `shortcut:` comment in `io/media_store.py:58` with the agreed date.
 - [ ] **Step 6 (owner):** Tick the settled boxes on #242 and #244, each with one line of reason. Leave the two unverified ones open: the live Anthropic route and the `tui.log` callback error.
@@ -234,5 +234,5 @@ Do this after the owner answers section 7 of the spec. The text below assumes th
 1. Tasks 1, 2 and 3 first: each can lose a process or data.
 2. Task 4 before #209, which needs stable tool names.
 3. Tasks 5 to 7 in any order.
-4. Task 8 (deny floor) and Task 10 step 3 after #293.
+4. Task 8 and Task 10 step 3 at any time; F57 has merged.
 5. Tasks 9 and 10 when the owner has answered.

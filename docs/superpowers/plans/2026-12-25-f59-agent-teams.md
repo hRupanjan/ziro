@@ -177,7 +177,7 @@ A refactor with no behavior change. Its proof is the existing suite, untouched.
 
 **Files:**
 - Create: `packages/ziro-core/src/ziro/teams/runtime.py`
-- Modify: `subagents/models.py` (`SpawnPolicy`), `core/trust.py` (`NARROW_KEYS`), `config_doctor/effects.py` if `subagents` keys are listed there, `graph/approvals.py` (`LIVE_KEYS` gains `team_runtime`), `permissions/mode.py`, `subagents/orchestrator.py` (`get_child_graph`), `ziro/schemas/*` (generated), the four callers of `close_subagent_bg` (`runtime/runner.py:1355,1420`, `ziro_cli/commands/session.py:905,955`)
+- Modify: `subagents/models.py` (`SpawnPolicy`), `core/trust.py` (`NARROW_KEYS`), `config_doctor/effects.py` if `subagents` keys are listed there, `graph/approvals.py` (`LIVE_KEYS` gains `team_runtime`), `permissions/mode.py`, `subagents/orchestrator.py` (`get_child_graph`), `ziro/schemas/*` (generated), the four callers of `close_subagent_bg` (`runtime/runner.py:1365,1430`, `ziro_cli/commands/session.py:905,955`), and the teardown in `TurnRunner.session()`, which calls `close_all_subagent_bg()` and passes none of those four. F49 Task 1 makes that teardown per session: close only this runner's team
 - Test: `tests/test_team_runtime.py`, `tests/test_untrusted_subagent_limits.py`
 
 **Interfaces:**
@@ -211,7 +211,7 @@ Closing: `close_team` cancels the member tasks and returns at once, as its calle
 - [ ] **Step 1: Write the failing tests** (fake model, `AsyncSqliteSaver` on a temporary file)
   - `test_spawned_teammate_runs_its_task_and_goes_idle`; `test_second_message_continues_same_thread`: the second request holds the first exchange.
   - `test_gated_lead_yields_no_mutating_teammate`: with `shell:*` and `fs_write:*` on `ask`, neither is bound.
-  - `test_refusals` (parametrized): teams off, headless config, in-memory checkpointer, unknown agent, not an allowed child, compiled agent, harness agent (only if F56 has merged; otherwise F56 adds the refusal and this case), the caller is itself a child, a full team, a taken name.
+  - `test_refusals` (parametrized): teams off, a host with no team front-end (`-p`, worker, SDK, `ziro-acp`), in-memory checkpointer, unknown agent, not an allowed child, compiled agent, a profile with `harness` and one with `harness_error` (only if F56 has merged; otherwise F56 adds the refusal and these cases), the caller is itself a child, a full team, a taken name.
   - `test_lead_entering_plan_mode_binds_the_next_turn`: spawned while the lead is in `auto`, the first turn runs shell unprompted; after `set_thread_mode(root, "plan")` the second turn has no shell or write tool.
   - `test_lead_leaving_auto_makes_the_next_turn_ask_or_lose_shell`
   - `test_lead_entering_auto_does_not_widen`; `test_returning_to_the_spawn_mode_restores_spawn_rights`
@@ -220,6 +220,7 @@ Closing: `close_team` cancels the member tasks and returns at once, as its calle
   - `test_provider_error_leaves_teammate_idle_with_the_error`
   - `test_stop_of_the_lead_turn_keeps_teammates`; `test_two_teammates_run_at_the_same_time`
   - `test_close_team_cancels_and_keeps_rows`; `test_close_team_releases_leases_after_tasks_end`; `test_lost_lease_ends_the_loop_without_writing`
+  - `test_session_end_closes_the_team`: leaving `TurnRunner.session()` stops the members, and another open runner's team keeps running.
   - `test_teammate_subagent_blocked_at_default_depth`; `test_teammate_subagent_is_foreground_at_depth_two`
   - `test_untrusted_project_cannot_enable_teams`; `test_untrusted_project_may_lower_max_teammates`
 - [ ] **Step 2:** `uv run pytest tests/test_team_runtime.py tests/test_untrusted_subagent_limits.py -q`. Expected: FAIL.
@@ -241,9 +242,9 @@ Closing: `close_team` cancels the member tasks and returns at once, as its calle
   - `TeamRuntime.send(sender: str, recipient: str, body: str, kind: MessageKind = "message") -> str | None` (refusal text)
   - `delivered_ids(values: Mapping[str, object]) -> set[str]`: `steers_delivered` plus every `TEAM_INPUT` id in `messages`
   - `SteerInbox.ignore(tokens: set[str]) -> None`: removes these if queued, and a later `put` with one of them returns its `Steer` without queueing it
-  - `TeamRuntime.on_lead_message: Callable[[TeamMessage], None] | None`: set by the front-end
+  - `TeamRuntime.on_lead_message: Callable[[TeamMessage], None] | None`: set by the front-end. Only the TUI and the REPL set it, and `spawn_teammate` refuses while it is unset. That is how core knows a host can run teams: `ziro-acp` is `interactive=True` too, so a headless check would let it through
 
-Order in `send`: `store.post`, then the inbox `put(text, "peer", token=message.id)`, then `wake`. An inbox closed at that moment is no error: the row is stored and the next turn reads it.
+Order in `send`: `store.post`, then the inbox `put(text, source, token=message.id)`, then `wake`. `source` is `"user"` when the sender is `user`, else `"peer"`. An inbox closed at that moment is no error: the row is stored and the next turn reads it.
 
 Turn start, in this order: open the new inbox, read `store.undelivered`, call `inbox.ignore(ids read)`, then `begin_attempt()` and invoke. A row stored before the read is in the input and its `put`, early or late, is ignored; a row stored after the read arrives as a steer. No lock is needed across the database call.
 
@@ -270,7 +271,7 @@ Turn start, in this order: open the new inbox, read `store.undelivered`, call `i
   - `Kind` gains `"team"`; `CLASS_ORDER = ("steer", "message", "reinvoke", "team", "wake")`
   - `SessionQueue.put_team(text: str, token: str) -> QueueItem`; `_take_for` hands waiting `team` items over after the user's steers, as `Steer(source="peer")`; a token already in the queue is not added twice
   - `TeamRuntime.lead_input(items: Sequence[QueueItem]) -> HumanMessage`: the turn an idle lead runs, tagged `TEAM_INPUT`
-  - `is_agent_text(m: object) -> bool` in `graph/state.py`: a non-user steer or a `TEAM_INPUT` message
+  - `is_agent_text(m: object) -> bool` in `graph/state.py`: a non-user steer, or a `TEAM_INPUT` message without `TEAM_FROM_USER`. An idle teammate's waiting user messages are never joined with agents' messages: they start their own turn, tagged with both, so the ids still count as delivered and the text still counts as the user's
 
 A `team` item is never editable, never capped by `max_messages`, and is dropped by a thread switch; its row stays undelivered and comes back with the thread. The front-end sets `on_lead_message` and posts to its own thread.
 
@@ -376,7 +377,7 @@ Check the event's stdin fields and handler types on Claude Code's hooks page bef
 
 **Interfaces:** Produces `team_command_text(root_thread: str, arg: str) -> str` for `/team`, `/team stop <name|all>`, `/team resume`, usable while busy. `steer_child` looks up a `sub_N` handle, then a member name; to a member it calls `TeamRuntime.send("user", name, text)`, so the message is stored, and the recipient sees it with the user note.
 
-- [ ] **Step 1: Write the failing tests**: `test_team_lists_members_and_tasks`; `test_team_stop_one_and_all`; `test_team_resume`; `test_team_without_a_team`; `test_steer_at_name_wakes_idle_teammate_as_user`; `test_completion_lists_teammates`; `test_member_text_is_escaped`; `test_transcript_lines_for_start_idle_fail_stop`; one Linux snapshot of the TUI with two teammates.
+- [ ] **Step 1: Write the failing tests**: `test_team_lists_members_and_tasks`; `test_team_stop_one_and_all`; `test_team_resume`; `test_team_without_a_team`; `test_steer_at_name_wakes_idle_teammate_as_user` (user note, not agent text, and not joined with a waiting peer message); `test_completion_lists_teammates`; `test_member_text_is_escaped`; `test_transcript_lines_for_start_idle_fail_stop`; one Linux snapshot of the TUI with two teammates.
 - [ ] **Step 2:** Run both files. Expected: FAIL. **Step 3:** Implement; member names, answers and tasks are model-controlled text, so they pass `printable_ascii` and `markup_escape`. **Step 4:** Expected: PASS.
 - [ ] **Step 5:** Commit `feat(cli): /team and /steer @teammate (F59)`.
 
@@ -409,4 +410,5 @@ Check the event's stdin fields and handler types on Claude Code's hooks page bef
 - [ ] **Step 1: Write the failing tests**: `test_deleting_root_removes_team_rows_and_threads`; `test_deleting_the_open_thread_stops_the_team_first`; `test_sweep_keeps_teammates_of_a_live_root`.
 - [ ] **Step 2:** `uv run pytest tests/test_checkpoint_retention.py -q`. Expected: FAIL. **Step 3:** Implement, then write the docs: turning it on, what it costs, what a teammate may do, the pause, the limits. **Step 4:** Full suite and `uv run mypy .`. Expected: PASS.
 - [ ] **Step 5: Live check** on one provider with `teams: true`: two teammates, two dependent tasks, one message between them, one permission prompt; kill ziro while one works; reopen, continue, and `/team stop all`. Record it in the PR.
-- [ ] **Step 6:** Commit `docs: agent teams (F59)`; the PR closes #259.
+- [ ] **Step 6: Security review** of the whole feature before this PR merges: rights at spawn and at each turn, plan approval, message sources, deletion. Phases 2 to 4 each get a review of their own diff, and the flag stays undocumented until this one is done.
+- [ ] **Step 7:** Commit `docs: agent teams (F59)`; the PR closes #259.

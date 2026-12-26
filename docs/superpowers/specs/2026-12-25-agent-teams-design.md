@@ -88,7 +88,9 @@ Where ziro differs on purpose:
 mode "gets `exit_plan_mode`, answered by the lead". A child has no mode that
 could be left and `exit_plan_mode` is in `CHILD_NEVER_TOOLS`; section 4.6 uses
 a message instead. Both say messages go "under the same leases": a message row
-needs no lease, only its recipient does. `TaskCreated` and `TaskCompleted` are
+needs no lease, only its recipient does. #259 also says a plan that needs more
+than the lead's rights goes to the human. Here an approval never adds rights
+(4.6), so no such request exists; a tool that asks still asks the human. `TaskCreated` and `TaskCompleted` are
 listed as new; only `TeammateIdle` is.
 
 ## 3. Approaches
@@ -244,7 +246,7 @@ stopped teammate's claimed tasks return to `pending`.
 - The ceiling strips mutating tools the lead only holds behind a
   prompt, so a HITL-gated lead yields no shell or write teammate.
 - An agent that is a compiled graph cannot be a teammate, and neither can a
-  harness child (F56): whichever of F56 and F59 lands second adds that refusal
+  harness child (F56), including one whose declaration is unusable: whichever of F56 and F59 lands second adds that refusal
   and its test.
 - Prompts use a fresh `LabelledAskHuman` per turn, labelled with the teammate's
   name. Only that teammate waits. `/stop` stops the lead's turn, not the team.
@@ -327,7 +329,7 @@ project can turn teams off or lower the cap, never the reverse.
 |---|---|---|
 | 1 | On by default? | No: `subagents.teams: false`. |
 | 2 | How many teammates at once? | 4. |
-| 3 | Where do teams run? | TUI and REPL only; refused in `-p`, workers and the SDK. |
+| 3 | Where do teams run? | TUI and REPL only; refused in `-p`, workers, the SDK and `ziro-acp`. |
 | 4 | May the lead approve a teammate's plan without the human? | Yes. It only restores rights the ceiling already allowed. |
 | 5 | Does a teammate's message wake an idle lead? | Yes, whatever `auto_reinvoke` says, within the 50-turn pause. |
 | 6 | May teammates start subagents? | Only if `max_depth` is raised to 2, and only in the foreground. |

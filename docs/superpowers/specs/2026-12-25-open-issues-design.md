@@ -2,7 +2,7 @@
 
 Status: draft for approval (2026-12-25)
 Issues: #126, #137, #175, #176, #177, #181, #183, #184, #185, #242, #243, #244. (#136, #208 and #209 have their own specs.)
-Checked against: master `45dd7e01` (after #284 and #285) and the F57 stack #289 to #293.
+Checked against: master `45dd7e01` (after #284 and #285), and again on 2026-12-26 after the F57 stack #289 to #293 merged.
 Plans: `2026-12-25-ci-and-tests.md`, `2026-12-25-correctness-followups.md`, `2026-12-25-sdk-tool-namespaces.md`
 
 Paths are relative to `packages/ziro-core/src/ziro/` unless they start with `tests/`, `apps/`, `packages/` or `.github/`.
@@ -13,16 +13,16 @@ Twelve issues hold about forty separate claims, some fixed since they were writt
 
 ## 2. Status
 
-Verdicts: **fixed**, **open PR** (a raised PR settles it), **real**, **decision** (no bug, a choice), **unverified**.
+Verdicts: **fixed**, **real**, **decision** (no bug, a choice), **unverified**.
 
 ### 2.1 Separate issues
 
 | Issue | Verdict | Evidence |
 | --- | --- | --- |
-| #137 feature-creation e2e race | fixed, no live run made | The one-shot screen check the issue describes is gone: `assert_tool_ran` polls with `tui-test expect text --timeout` (`tests/e2e/harness.py:269-274`, since #144). Needs one paid run, then close. |
+| #137 feature-creation e2e race | fixed, no live run made | The one-shot screen check the issue describes is gone: `assert_tool_ran` polls with `tui-test expect text --timeout` (`tests/e2e/harness.py:284-289`, since #144). Needs one paid run, then close. |
 | #175 Windows job | real | `.github/workflows/tests.yml` has `test` (Ubuntu), `sandbox` (Ubuntu, macOS) and `hermetic` (Ubuntu). None runs on Windows. |
 | #176 hermetic job on PRs | decision, evidence is in | 60 scheduled runs from 2026-10-25 to 2026-12-24: 59 green, 1 red (2026-10-31, run 41189928056, a killed headless run). 15 sampled December runs each gave 68 passed, 26 skipped, 1 xpassed, in 137 to 232 s. |
-| #177 hangup between spawn and `track` | real | `plugins/fetchers.py:349` to `:368` and `:683` to `:696`, `hooks/cc.py:871` to `:878`, `plugins/node_deps.py:749` to `:762`, `plugins/monitors.py:1740`, `tools/mcp_client.py:165` to `:168`. `sandbox/backends/srt.py:92` never calls `track`. |
+| #177 hangup between spawn and `track` | real | `plugins/fetchers.py:349` to `:368` and `:683` to `:696`, `hooks/cc.py:872` to `:879`, `plugins/node_deps.py:749` to `:762`, `plugins/monitors.py:1740`, `tools/mcp_client.py:195` to `:198`. `sandbox/backends/srt.py:92` never calls `track`. |
 | #181 wall-clock and sleep tests | real | About 45 upper-bound assertions on elapsed time outside e2e and evals, the tightest at 0.5 s (`tests/test_lsp_server.py:257`, `:691`; `tests/test_lsp_tools.py:470`). Ten or more liveness checks count a zombie as alive. |
 | #183 trust hash not cached on Windows | decision | `core/trust.py:613` returns no change stamp on Windows, so "trusted" is never served from cache there. Section 5.6. |
 | #184 blocklist stricter than Claude Code | decision, undocumented | `plugins/cc_settings.py:382-436`: an entry with no ref or path blocks every ref and path. `apps/docs` never mentions the setting. |
@@ -34,9 +34,9 @@ Verdicts: **fixed**, **open PR** (a raised PR settles it), **real**, **decision*
 
 | Item | Verdict | Evidence |
 | --- | --- | --- |
-| Shell key beats a home's own key (#230) | open PR, plus a decision | F57 stops exporting stored keys to the process, and #293 gives `run_shell` and MCP servers only granted secrets. A key exported in the shell still wins, by design. |
-| What a fork can read (#233) | decision | `subagents/orchestrator.py:513-519` reads ledger run ids only; background runs never write the ledger. |
-| Keyless custom providers (#230) | real, documented | `subagents/routes.py:45-62` needs a key; `apps/docs/guides/providers.mdx:164-166` tells users to set a placeholder. |
+| Shell key beats a home's own key (#230) | fixed, plus a decision | F57 stopped exporting stored keys to the process, and #293 gave `run_shell` and MCP servers only granted secrets. A key exported in the shell still wins, by design. |
+| What a fork can read (#233) | decision | `subagents/orchestrator.py:518-524` reads ledger run ids only; background runs never write the ledger. |
+| Keyless custom providers (#230) | real, documented | `subagents/routes.py:45-65` needs a key; `apps/docs/guides/providers.mdx:164-166` tells users to set a placeholder. |
 | Untrusted tier pins (#236) | code and spec disagree | `load_models_config` in `core/config.py` ignores every untrusted tier. `2026-10-28-subagent-routes-design.md` section 4.5 keeps a listed model. |
 
 ### 2.3 #244, small items
@@ -47,14 +47,14 @@ Verdicts: **fixed**, **open PR** (a raised PR settles it), **real**, **decision*
 | Live route on direct Anthropic; `tui.log` callback `KeyError` | unverified | The first needs a funded account. The second was not reproduced. |
 | Legacy media deletion rule | decision (a date) | `io/media_store.py:54-79`, marked as a shortcut. |
 | #228 `load_resources_config` unused | real | `core/resources.py:139`; its only user is `tests/test_settings_reader.py:151`. |
-| #228 trust hashed twice per child lookup | real | `_project_trust_key` (`subagents/orchestrator.py:171-180`) calls `is_trusted`, which hashes, then `config_hash`. |
+| #228 trust hashed twice per child lookup | real | `_project_trust_key` (`subagents/orchestrator.py:174-183`) calls `is_trusted`, which hashes, then `config_hash`. |
 | #229 offered name changes with what is loaded | real | `graph/nodes.py:77-99`: the clash is computed over loaded tools only. |
 | #229 renamed tool dropped silently | real | `out.setdefault(...)` at `graph/nodes.py:98`. |
 | #229 "not found" for an ambiguous name | real | `tools/registry.py:155-160` returns `None` for both; `tools/meta_tools.py:111`. |
 | #229 `gh:*` never matches in `hooks.yaml` | real | `hooks/registry.py:41` and `hooks/events.py:138` match the raw name; `hooks/models.py:128` promises `namespace:*`. |
-| #230 plugin keyring shared across homes | open PR | #289 adds a home id to the account; #292 moves it to the CLI store. |
-| #230 other `ZIRO_HOME` inside the workspace is readable | partly open PR | F57 denies the secret files by name. Other files of a home with an arbitrary name stay readable. |
-| #231 grandchild pin; queued child after revoke | decision | Documented at `subagents/orchestrator.py:972-973` and `:999`. |
+| #230 plugin keyring shared across homes | fixed | #289 added a home id to the account; #292 moved it to the CLI store. |
+| #230 other `ZIRO_HOME` inside the workspace is readable | partly fixed | F57 denies the secret files by name, and homes named `.ziro-*`. Other files of a home with an arbitrary name stay readable. |
+| #231 grandchild pin; queued child after revoke | decision | Documented at `subagents/orchestrator.py:977-978` and `:1004`. |
 | #232 `~` misses a symlinked home | real | `tools/system_info.py:59`. |
 | #232 unreadable `cache_salt` is silent | real | `llm/adapter.py:130-131`. |
 | #232 `escape_env` passes tab, NUL and ESC | real | `context/render.py:28`. |
@@ -139,7 +139,7 @@ Google documents a 400 error when the first function call of a step in the curre
 
 - both work: remove the warning at `apps/docs/interfaces/file-references.mdx:102-108`;
 - only the reference fails: use the existing inline form (`REF_INLINE`) for those models;
-- both fail: file a new issue for signatures, since the fault is larger than references.
+- both fail: file a new issue for signatures, since the fault is larger than references. The placeholder signature that #126 mentions is weighed there: it would have to cover every tool round, not only references.
 
 ### 5.6 Trust on Windows (#183)
 
@@ -153,7 +153,9 @@ The issue measured 763 ms against 56 ms for a warm check. Two ways to cache were
 | B. A mapping of namespace to tools | Less repetition | A second shape beside the tuple; loses order against string entries |
 | C. An attribute on the tool | No signature change | Hidden state on a shared object |
 
-A bare tool stays in `custom`. A namespace must match `[A-Za-z0-9_-]+`, since a clashing tool is offered as `namespace_tool`. Built-in namespaces, a duplicate `(namespace, name)`, and a namespace that is also an `mcp_servers` key raise `ValueError`. Trust is unchanged: host namespaces are treated as `custom` is now.
+A bare tool stays in `custom`. A namespace must match `[A-Za-z0-9_-]+`, since a clashing tool is offered as `namespace_tool`. Built-in namespaces, a duplicate `(namespace, name)`, and a namespace that is also an `mcp_servers` key raise `ValueError`. So do two core tools with one bare name, and a host tool named like a built-in (a deferred tool in its own namespace may share the name). Today such a core tool silently replaces the built-in and escapes its rules: a host `run_shell` is allowed by default where the built-in is denied. All of this is raised when the agent is constructed. Trust is unchanged: host namespaces are treated as `custom` is now.
+
+**Replacing a built-in (owner decision, 2026-12-26).** `ToolConfig(replace={"fs:read_file": tool})` swaps the implementation of a file, web or `search_rag` tool. The replacement keeps the built-in's qualified name, bare name and argument names, so permissions, modes and hooks still apply. Discovery, subagent, mode, prompt, memory and shell tools cannot be replaced.
 
 ### 5.8 Smaller fixes
 
@@ -165,7 +167,7 @@ Each is described in its task in the correctness plan. Three change visible beha
 - Races: fork against delete in both orders, with no index entry pointing at missing media.
 - Names: the bound name of a tool is the same before and after a clashing tool loads, and a call under an old bare name resolves among active tools only.
 - Jobs: with more than ten rows, all are listed, recovered and, when old, reaped, including REJECTED ones.
-- SDK: every rejected namespace, and the unchanged `custom` default.
+- SDK: every rejected namespace and name, the unchanged `custom` default, and a replacement under the built-in's rules.
 - CI: a deliberate failure on a scratch branch turns the Windows and hermetic jobs red.
 
 ## 7. Decisions for the owner
@@ -188,10 +190,9 @@ Each is described in its task in the correctness plan. Three change visible beha
 
 ## 8. Dependencies
 
-- The `ZIRO_HOME` deny floor and the providers page wait for #293.
 - The name-clash change touches `bound_tools`, which #209 also depends on. Land it first: stable names help caching.
 - Making the Windows job required is cheaper after #286.
-- #289 to #293 should merge before the two F57 items in #242 and #244 are ticked.
+- The F57 stack has merged, so its items in #242 and #244 can be ticked.
 
 ## 9. Not verified
 

@@ -43,12 +43,12 @@ depth.
 
 | Fact | Where |
 |---|---|
-| Spawn tools, plugin gate, route check | `subagents/tool.py:151`, `:172`, `:230` |
-| `run_subagent` does depth, allowlist, cap, rights, schema check | `subagents/orchestrator.py:904` |
-| Every child registers through `start_background_subagent` | `subagents/orchestrator.py:1767` |
-| Per-thread parallel limit | `subagents/orchestrator.py:1735` |
-| Child timeout that excludes approval waits | `await_with_wait_clock`, `subagents/orchestrator.py:1689` |
-| Restart safety: a child is found again by (message, position, index) | `spawn_run_id` `:645`; `subagents/records.py:139` |
+| Spawn tools, plugin gate, route check | `subagents/tool.py:151`, `:172`, `:231` |
+| `run_subagent` does depth, allowlist, cap, rights, schema check | `subagents/orchestrator.py:909` |
+| Every child registers through `start_background_subagent` | `subagents/orchestrator.py:1774` |
+| Per-thread parallel limit | `subagents/orchestrator.py:1742` |
+| Child timeout that excludes approval waits | `await_with_wait_clock`, `subagents/orchestrator.py:1696` |
+| Restart safety: a child is found again by (message, position, index) | `spawn_run_id` `:650`; `subagents/records.py:139` |
 | Tools that may re-run after a restart | `REATTACH_TOOLS`, `graph/journal.py:35` |
 | Limits an untrusted project may only lower | `NARROW_KEYS`, `core/trust.py:83` |
 
@@ -119,8 +119,10 @@ r["status"]   # "completed", "denied", "cap", "timeout", "error", "depth_blocked
 - `route` and `effort` are accepted, with the same check as in `spawn_subagent`.
 - `run_code`'s result message lists each child like any other call (F60 5.7), with its `run_id`. Its transcript
   stays available through `get_subagent_transcript`.
-- The names of the allowed children are in `spawn_subagent`'s description. `task()` exists only when the agent could
-  call `spawn_subagent` directly in that turn (F60 R4), so that description is always there.
+- The names of the allowed children are in `spawn_subagent`'s description. `task()` exists when `spawn_subagent`
+  is bound (F60 R4), so that description is always there. A turn that excludes `spawn_subagent` keeps it bound (prompt
+  caching R5) and refuses the call, so `task()` stays too and is refused in the same way. Hiding it for one turn would
+  change `run_code`'s description and drop the cached prefix.
 
 ### 5.2 What happens on `task()`
 
@@ -211,7 +213,7 @@ and memory tests belong to F60.
 
 | Risk | Answer |
 |---|---|
-| F60 changes or slips | F46 touches it in three named places (plan, Task 3); the policy keys do not depend on it |
+| F60 changes or slips | F46 touches it only in the places named in plan Tasks 3 and 4; the policy keys do not depend on it |
 | The model overuses scripts | off by default; an eval compares cost and quality before any default changes |
 | The spawn cap of 8 makes workflows small | the owner raises both limits knowingly |
 

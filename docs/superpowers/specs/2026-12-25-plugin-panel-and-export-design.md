@@ -55,9 +55,9 @@ Checked at `45dd7e01`.
 | It has four buttons, because five overflowed the row | `plugin_panel.py:91-98` |
 | Its trust column already shows "update pending trust", with no way to answer it there | `plugin_panel.py:144` |
 | `installer` splits fetch from consent: `stage_listing`, `stage_from_arg`, `stage_update`, then `commit(staged, "install" / "safe_only" / "cancel")`; plus `next_dependency_stage`, `retrust(expected_hash=)`, `remove(keep_data=)`. None of them raises | `ziro/plugins/installer.py:784, 824, 1461, 892, 1242, 1579, 1866` |
-| A source that runs a command returns `needs_approval` with the exact text, and only that text may be approved | `ziro_cli/commands/builtins.py:1582-1605` |
-| A new staging wipes the shared staging directory, so the waiting one is cancelled first | `_discard_pending_install`, `builtins.py:1688` |
-| The waiting install is on the runner, shared by all slash commands | `ziro/runtime/runner.py:447` |
+| A source that runs a command returns `needs_approval` with the exact text, and only that text may be approved | `ziro_cli/commands/builtins.py:1656-1679` |
+| A new staging wipes the shared staging directory, so the waiting one is cancelled first | `_discard_pending_install`, `builtins.py:1762` |
+| The waiting install is on the runner, shared by all slash commands | `ziro/runtime/runner.py:454` |
 | `marketplace.list_plugins` may clone, and skips a broken marketplace silently | `ziro/plugins/marketplace.py:1866-1876` |
 | `remove` deletes the plugin's data and stored options unless `keep_data` | `installer.py:1866` |
 | `ziro_to_cc(name)` maps a ziro tool to its Claude Code name. It returns `None` for a built-in with no counterpart and for `ns:*` of a built-in namespace | `ziro/plugins/tool_map.py:177-203` |
