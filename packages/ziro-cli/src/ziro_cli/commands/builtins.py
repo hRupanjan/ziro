@@ -8,6 +8,7 @@ loop to await (rebuilds are async). Utility handlers print or write directly.
 from __future__ import annotations
 
 import asyncio
+import sys
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -843,6 +844,75 @@ def _output_style(session: ChatSession, arg: str, console: Console) -> CommandRe
     return CommandResult()
 
 
+def secrets_lines() -> list[str]:
+    """``/secrets``: every provider key and stored secret name with set/unset, never a value."""
+    from ziro.secrets import default_secret_store, get_secret
+    from ziro.state.env_store import provider_key_names
+
+    store = default_secret_store()
+    try:
+        stored = set(store.names())
+    except Exception:  # noqa: BLE001, a store that cannot list still answers per name
+        stored = set()
+    names = sorted(set(provider_key_names()) | stored)
+    return [f"{n}  {'set' if get_secret(n) else 'unset'}" for n in names] + [
+        "/secrets set NAME (hidden input) · /secrets delete NAME"]
+
+
+def store_secret(name: str, value: str) -> str:
+    """Write one secret to this home's store; the reply never contains the value."""
+    from ziro.secrets import SecretStoreError
+    from ziro_cli.cli.secrets import _drop_plaintext, _record_names
+    from ziro_cli.secrets_store import default_store
+
+    store = default_store()
+    try:
+        if value:
+            store.set(name, value)
+        elif not store.delete(name):
+            return f"{name} is not stored."
+    except SecretStoreError as exc:
+        return f"secrets: {exc}"
+    dropped = _drop_plaintext(name)
+    _record_names(store)
+    return f"{'Stored' if value else 'Deleted'} {name}" + (" (and removed its plaintext copy from .env)." if dropped else ".")
+
+
+SECRETS_USAGE = "usage: /secrets [set NAME | delete NAME]; a value is never typed on the command line"
+
+
+def _secrets(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """F57 item 6: list, set (hidden input) or delete this home's secrets."""
+    parts = arg.split()
+    if parts[:1] == ["delete"] and len(parts) == 2:
+        console.print(store_secret(parts[1], ""), markup=False)
+    elif parts[:1] == ["set"] and len(parts) == 2:
+        # The REPL's input thread is already reading the terminal: a second reader (getpass) would
+        # race it and the typed key could be sent to the model as a chat line. Ask on that reader.
+        repl_input = getattr(session, "repl_input", None)
+        if repl_input is None or not sys.stdin.isatty():
+            console.print(f"Run `ziro secrets set {parts[1]}` in a terminal.", markup=False)
+            return CommandResult()
+        name = parts[1]
+
+        async def _ask_and_store() -> None:
+            try:
+                value = (await asyncio.to_thread(repl_input.ask, f"{name} (input hidden): ", secret=True)).strip()
+            except (EOFError, KeyboardInterrupt):
+                console.print("cancelled", markup=False)
+                return
+            reply = await asyncio.to_thread(store_secret, name, value) if value else "No value given; nothing stored."
+            console.print(reply, markup=False)
+
+        session.pending_coro = _ask_and_store()
+    elif parts:
+        console.print(SECRETS_USAGE, markup=False)
+    else:
+        for line in secrets_lines():
+            console.print(line, markup=False)
+    return CommandResult()
+
+
 def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """REPL /settings: numbered sections over input(); persists via env_store,
     then queues the safe live rebinds (key/model → llm rebuild; langfuse →
@@ -859,6 +929,10 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
         key = _getpass.getpass("OpenRouter API key (hidden, Enter keeps): ").strip()
         if key:
             persist_env({"OPENROUTER_API_KEY": key})
+            from ziro_cli.secrets_store import plaintext_key_notice
+
+            if notice := plaintext_key_notice():  # F57: saved in plaintext, no credential store
+                console.print(notice, style="yellow", markup=False)
             model = session.active_model or session.profile.model or \
                 read_env_file().get("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
             session.pending_coro = session.rebuild_for_model(model)
@@ -2368,6 +2442,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("model", "Switch the model (rebuilds the llm).", _model,
                 usage="/model [id|info]", category="config")
+    )
+    registry.register(
+        Command("secrets", "List, set or delete this home's secrets (values never shown).", _secrets,
+                usage="/secrets [set NAME | delete NAME]", interactive_only=True, category="config")
     )
     registry.register(
         Command("settings", "Edit API key / model / langfuse / database.", _settings,

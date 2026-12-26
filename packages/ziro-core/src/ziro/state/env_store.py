@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
+from loguru import logger
 
 from ziro.state.fileio import atomic_write_text
 
@@ -127,10 +128,33 @@ def persist_env(updates: dict[str, str], *, path: Path | None = None) -> Path:
     """Merge ``updates`` into the user env file (atomic) AND apply them to
     ``os.environ`` so the current process sees them immediately (the engine
     build imports config later and reads correct values). An empty-string
-    value clears the key from both."""
+    value clears the key from both.
+
+    F57: a provider API key (``provider_key_names``) goes to the process
+    default secret store instead when the host installed a writable one (the
+    CLI's encrypted store), and leaves both the file and ``os.environ``. With
+    the plain env default, or when the store refuses (no credential store), it
+    is written to the file, as before F57."""
+    from ziro.secrets import SecretStoreError, WritableSecretStore, default_secret_store
+
     p = path or user_env_path()
     data = read_env_file(p)
+    default = default_secret_store()
+    store = default if path is None and isinstance(default, WritableSecretStore) else None
+    secret_names = provider_key_names() if store is not None else set()
     for key, value in updates.items():
+        if store is not None and key in secret_names:
+            try:
+                if value:
+                    store.set(key, value)
+                else:
+                    store.delete(key)
+            except SecretStoreError as exc:
+                logger.warning("{} kept in {}: {}", key, p, exc)
+            else:
+                data.pop(key, None)
+                os.environ.pop(key, None)
+                continue
         if value:
             data[key] = value
             os.environ[key] = value
@@ -142,6 +166,23 @@ def persist_env(updates: dict[str, str], *, path: Path | None = None) -> Path:
     return p
 
 
+def provider_key_names() -> set[str]:
+    """The env names of the provider API keys ziro resolves itself: each built-in
+    provider's and each custom provider's (``custom_providers.json``). These are
+    what the secret store holds (F57); any other ``*_API_KEY``, such as one an MCP
+    server inherits, stays in ``.env`` and in the environment."""
+    from ziro.llm.custom import load_custom_providers
+
+    return {provider_env(p)["key"] for p in (*PROVIDER_ENV, *load_custom_providers())}
+
+
+# Only the real process env may set these, never a file layer: ZIRO_PLUGIN_DIRS
+# and ZIRO_SECRET_STORES name code to load (a project .env could point them into
+# the repo), and ZIRO_SECRETS_KEY decides what key the user's secrets get.
+_PROCESS_ONLY_ENV = ("ZIRO_PLUGIN_DIRS", "ZIRO_SECRET_STORES", "ZIRO_SECRETS_KEY",
+                     "ZIRO_SECRETS_KEY_SOURCE", "ZIRO_SECRETS_PASSPHRASE")
+
+
 def load_env_layers() -> None:
     """The single layered env load (F19b trust rules + the F28 user layer).
 
@@ -150,16 +191,15 @@ def load_env_layers() -> None:
     with no ``.env`` up its tree loads nothing — test isolation); installed →
     the trusted project's ``.env`` if any; then ALWAYS the user ``~/.ziro/.env``
     as the lowest file layer. Real env vars beat every file (no-override)."""
-    # ZIRO_PLUGIN_DIRS names code to load: only the real process env and --plugin-dir may set it, never a
-    # file layer (a project .env could point it into the repo through ${PWD}).
-    plugin_dirs = os.environ.get("ZIRO_PLUGIN_DIRS")
+    saved = {name: os.environ.get(name) for name in _PROCESS_ONLY_ENV}
     try:
         _load_env_files()
     finally:
-        if plugin_dirs is None:
-            os.environ.pop("ZIRO_PLUGIN_DIRS", None)
-        else:
-            os.environ["ZIRO_PLUGIN_DIRS"] = plugin_dirs
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def _load_env_files() -> None:
@@ -189,9 +229,11 @@ def resolve_api_key(provider: str | None = None) -> str:
     the user file ``read_env_file`` sees. Empty string when unset. Use THIS (not
     ``read_env_file``) to detect an already-configured key, so a dev-mode key living
     in the repo ``.env`` / the process env is honoured instead of re-prompted."""
+    from ziro.secrets import get_secret
+
     load_env_layers()
     prov = provider if provider in _known_providers() else default_provider()
-    return os.environ.get(provider_env(prov)["key"], "")
+    return get_secret(provider_env(prov)["key"])
 
 
 def api_key_present(provider: str | None = None) -> bool:

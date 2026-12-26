@@ -405,7 +405,7 @@ def _fake_llm(monkeypatch, reply, calls):
             calls["prompt"] = msgs[-1].content
             return reply() if callable(reply) else AIMessage(reply)
 
-    monkeypatch.setattr(cc, "_prompt_llm", lambda provider: (calls.setdefault("provider", provider), Fake())[1])
+    monkeypatch.setattr(cc, "_prompt_llm", lambda provider, secret_store=None: (calls.setdefault("provider", provider), Fake())[1])
 
 
 def _stop(plug, **cfg):
@@ -419,6 +419,27 @@ def test_prompt_hook_uses_fast_tier_and_ok_false_blocks(plug, monkeypatch):
     d = _stop(plug, provider="anthropic")
     assert (d.verb, d.reason) == ("deny", "tests not run")
     assert calls["provider"] == "anthropic" and '"hook_event_name": "Stop"' in calls["prompt"]
+
+
+def test_prompt_hook_builds_with_the_agents_get_only_store(plug, monkeypatch):
+    """F57: a host store needs only ``get``; dropping it would read the process default."""
+    class GetOnly:
+        def get(self, name):
+            return None
+
+    seen = []
+
+    class Fake:
+        def invoke(self, msgs, *a, **k):
+            return AIMessage('{"ok": true}')
+
+    monkeypatch.setattr(cc, "_prompt_llm", lambda provider, secret_store=None: (seen.append(secret_store), Fake())[1])
+    store = GetOnly()
+    spec = _spec(plug, HookEvent.post_turn, "Stop", {"type": "prompt", "prompt": "Judge: $ARGUMENTS"})
+    ctx = hook_context(HookEvent.post_turn, {"configurable": {"provider": "anthropic"}})
+    ctx.runtime["secret_store"] = store
+    build_callable(spec)(ctx)
+    assert seen == [store]
 
 
 def test_prompt_hook_ok_true_allows(plug, monkeypatch):

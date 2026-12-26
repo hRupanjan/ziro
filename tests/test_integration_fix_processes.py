@@ -441,8 +441,8 @@ def test_a_plugin_stdio_server_never_inherits_provider_keys(monkeypatch):
     plugin_env_ = _child_env({"plugin_id": "mk/foo", "env": {"OWN": "1"}})
     assert plugin_env_["OWN"] == "1" and "PATH" in plugin_env_
     assert not {"OPENROUTER_API_KEY", "LANGFUSE_SECRET_KEY", "ZIRO_SOMETHING"} & set(plugin_env_)
-    user_env = _child_env({"env": {"OWN": "1"}})                         # a server the user configured is unchanged
-    assert user_env["OPENROUTER_API_KEY"] == "sk-or-PROVIDER"
+    user_env = _child_env({"env": {"OWN": "1"}})  # F57 item 8: a user server gets keys only by grant
+    assert "OPENROUTER_API_KEY" not in user_env and user_env["OWN"] == "1"
 
 
 def test_the_headers_helper_env_is_the_allowlist(monkeypatch):

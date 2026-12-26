@@ -5,11 +5,9 @@ read; wire it up when the adapter is implemented."""
 from __future__ import annotations
 
 from ziro.llm.models import Connection
+from ziro.secrets import SecretStore, get_secret
 
 
 class AnthropicConnection:
-    def resolve(self) -> Connection:
-        import os
-
-        # WIRE HERE: confirm the env var name your deployment uses.
-        return Connection(api_key=os.getenv("ANTHROPIC_API_KEY", ""), base_url=None)
+    def resolve(self, secret_store: SecretStore | None = None) -> Connection:
+        return Connection(api_key=get_secret("ANTHROPIC_API_KEY", secret_store), base_url=None)

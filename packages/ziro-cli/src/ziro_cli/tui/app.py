@@ -492,6 +492,7 @@ class ZiroTUI(App):
         # the paint path, fail-silent.
         self.run_worker(self._check_for_update(), group="update-check")
         self.run_worker(self._plugin_startup_notices(), group="plugin-startup")
+        self.run_worker(self._plaintext_key_notice(), group="secret-notice")
 
     def _reapply_theme(self) -> None:
         """Re-apply the active palette after a plugin reload (D91).
@@ -508,6 +509,18 @@ class ZiroTUI(App):
             return
         if apply_theme(self, palette):
             self.post_message(ThemeChanged(theme=palette.name))
+
+    async def _plaintext_key_notice(self) -> None:
+        """F57: provider keys still in plaintext in the home's .env, with the command that encrypts
+        them. Off the UI loop (the keyring probe can be slow). Fail-silent."""
+        from ziro_cli.secrets_store import plaintext_key_notice
+
+        try:
+            notice = await asyncio.to_thread(plaintext_key_notice)
+        except Exception:  # noqa: BLE001 — a notice never breaks the session
+            return
+        if notice:
+            self.notify(notice, severity="warning", timeout=20, markup=False)
 
     async def _plugin_startup_notices(self) -> None:
         """The marketplace notices of a session start (the extra-marketplace prompt, a plugin
@@ -2875,6 +2888,28 @@ class ZiroTUI(App):
 
             self.push_screen(UserPickerScreen(), _picked_user)
             return True
+        if name == "secrets" and arg.split()[:1] == ["set"] and len(arg.split()) != 2:
+            from ziro_cli.commands.builtins import SECRETS_USAGE
+
+            self.notify(SECRETS_USAGE, severity="warning", markup=False)
+            return True
+        if name == "secrets" and arg.split()[:1] == ["set"] and len(arg.split()) == 2:
+            # F57: the REPL's getpass cannot run here; a masked modal takes the value instead
+            from ziro_cli.commands.builtins import store_secret
+            from ziro_cli.tui.screens.secret_input import SecretInputScreen
+
+            secret_name = arg.split()[1]
+
+            def _secret_done(value: str | None) -> None:
+                if value:
+                    async def _store() -> None:
+                        reply = await asyncio.to_thread(store_secret, secret_name, value)
+                        self.notify(reply, timeout=10, markup=False)
+
+                    self.run_worker(_store(), group="secret-store")
+
+            self.push_screen(SecretInputScreen(secret_name), _secret_done)
+            return True
         if name == "settings":
             from ziro_cli.tui.screens.wizard import SettingsResult, SettingsScreen
 
@@ -2886,6 +2921,7 @@ class ZiroTUI(App):
                 provider = result.provider  # the provider the sub-wizard operated on
                 if section == "key":
                     notice = "rebinding with the new key"
+                    self.run_worker(self._plaintext_key_notice(), group="secret-notice")
 
                     async def _apply_key() -> None:
                         assert self.runner is not None
