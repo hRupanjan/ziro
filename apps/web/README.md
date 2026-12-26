@@ -111,14 +111,18 @@ apps/web/
 ├── app/
 │   ├── layout.tsx          # fonts, metadata, Open Graph
 │   ├── page.tsx            # the page: words, scene order, feature index
-│   ├── globals.css         # brand tokens and page layout
+│   ├── globals.css         # brand tokens, navigation, film, feature index
+│   ├── story.css           # the story's layouts and scroll distances
+│   ├── story.ts            # one timeline from scroll position to picture
 │   ├── scenes/
 │   │   ├── geometry.ts     # the one coordinate system every scene draws in
 │   │   ├── art.tsx         # each scene as server-rendered markup, finished state
-│   │   ├── timelines.ts    # one GSAP timeline per scene
+│   │   ├── timelines.ts    # one GSAP timeline per scene, driven by the page or the film
 │   │   └── scenes.css      # how scenes look, shared with the launch film
-│   ├── Motion.tsx          # scroll triggers, the hero gimbal, the pause button
-│   ├── MotionGate.tsx      # loads Motion.tsx once the page is readable
+│   ├── Motion.tsx          # scrubbing, the live gate, the marker, the pause button
+│   ├── MotionGate.tsx      # loads GSAP and Motion.tsx once the page is readable
+│   ├── Dial.tsx            # the scene marker, plain anchor links
+│   ├── SteerRun.tsx        # /steer as one long line, the only sideways scene
 │   ├── Film.tsx            # poster, then the video on click
 │   └── InstallCommand.tsx  # OS tabs and copy button
 ├── next.config.ts          # /docs redirects + headers for the scripts and schemas
@@ -131,7 +135,9 @@ apps/web/
 One instrument carries the page: the gimbal from the mark. The neon Z is the
 agent. The bone rings are your rules: the segmented ring is permissions, the
 graduated one is the sandbox wall. The hero shows it as an object in 3D. As you
-scroll it levels out, and every scene then happens to those same two rings. Keep
+scroll it levels out, and every scene then happens to those same two rings.
+Between scenes they lift back into the object, turn over, and lock down as the
+rings of the next one. Keep
 the colours honest: neon is the agent and what it may do, bone is a rule, muted
 is anything standing by.
 
@@ -153,13 +159,23 @@ the two in sync.
 
 - `art.tsx` renders every scene finished. `timelines.ts` rewinds it and plays it
   to exactly that state. So no JavaScript, reduced motion and the pause button
-  all show the same complete picture.
+  all show the same complete picture, with nothing pinned.
+- The scroll position is the clock. `story.ts` builds one timeline measured in
+  pixels of scrolling, and `Motion.tsx` scrubs it. Scrolling back rewinds. Only
+  the hero gimbal and the closing one move by themselves.
+- Scrolling stays native. Each scene is a CSS `position: sticky` frame in a tall
+  section, so anchors, reload and the back button need no help. The distances are
+  the `--h`, `--p` and `--k` variables in `story.css` and nowhere else; the script
+  reads them from there. The media query for the long layout is written twice, in
+  `story.css` and as `LONG` in `Motion.tsx`, and the two have to match.
+- The gate is real. Scrolling brings the call to the ring and only a button
+  decides it. Scroll on without deciding and it goes on waiting. A decision
+  survives scrolling on; scrolling back past the call rewinds it.
 - GSAP with ScrollTrigger is the only motion library, and it loads after the
-  page is readable. If it fails, the still page stays.
-- Scenes play in their own time once they are in view, and stop when they leave.
-  Only the levelling of the hero gimbal follows the scroll position.
-- The sticky frame on wide screens is CSS `position: sticky`. Nothing pins or
-  takes over scrolling. Below 900px each scene sits under its own caption.
+  page is readable. If it fails, the still page stays. Until it arrives the
+  frames are opaque cards that slide over one another.
+- Drawings are sized from the width and the height of the window (`svh`), so none
+  is ever cut. Fixed controls have a reserved strip of their own.
 - Animate `transform` and `opacity` only.
 
 The launch film in `apps/launch-video` imports `scenes/`, so a change to a scene
