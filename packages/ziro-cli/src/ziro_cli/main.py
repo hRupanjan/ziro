@@ -1329,7 +1329,7 @@ def _maybe_prompt_trust() -> None:
     stale = trust.is_recorded(proj)
     note = " (its config changed since you trusted it)" if stale else ""
     print(f"\nThis directory ships project config ({', '.join(found)}){note}:\n  {proj}")
-    print("Trusting it lets its permissions/MCP/hooks/.env load. Only trust code you know.")
+    print("Trusting it lets its permissions, MCP, hooks, plugins, .env and safety settings load. Only trust code you know.")
     try:
         ans = input("Trust this directory? [y/N] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -1338,7 +1338,7 @@ def _maybe_prompt_trust() -> None:
         trust.record_trust(proj)
         print("Trusted. Its project config will load.\n")
     else:
-        print("Left untrusted: project permissions/MCP/hooks/.env are ignored.\n")
+        print("Left untrusted: those project settings are ignored and its plugins stay off.\n")
 
 
 def _build_parser() -> argparse.ArgumentParser:

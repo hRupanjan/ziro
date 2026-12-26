@@ -115,7 +115,7 @@ def test_split_file_and_shadowing(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert {(i.severity, i.path) for i in split} == {("error", "enabeld"), ("warning", "")}
     assert any(i.effect == E.SHADOWED for i in split)
     ws = [i for i in issues if i.file.endswith("websearch_policy.yaml")]
-    assert [(i.path, i.effect) for i in ws] == [("enabled", E.FAILS)]
+    assert {(i.path, i.effect) for i in ws} == {("enabled", E.FAILS), ("", E.UNTRUSTED)}
 
 
 def test_layer_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

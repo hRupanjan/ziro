@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Iterator
+from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
@@ -80,7 +82,7 @@ class SecurityConfig(BaseModel):
     fs_deny_paths: _StrList = Field(
         default_factory=list,
         description="Path globs added to the built-in fs deny list for every agent. "
-        "The built-in entries can never be removed; a higher layer's list replaces a lower one's.",
+        "The built-in entries can never be removed, and every layer's list adds to the others.",
     )
 
 
@@ -106,17 +108,15 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
-def _layer_section(name: str, *, skip_untrusted: bool = False) -> dict:
-    """The ``name:`` section merged across every layer's ``<layer>/settings.yaml``,
-    most-specific-last (project overrides user overrides bundled). Only
-    explicitly-set keys appear. ``skip_untrusted`` drops an untrusted project
-    layer, for a section that could widen what the agent may do."""
+def _layer_sections(name: str, *, skip_untrusted: bool = False) -> Iterator[tuple[Path, dict]]:
+    """``(layer, section)`` for each ``<layer>/settings.yaml`` that sets ``name:``,
+    most-specific-last. ``skip_untrusted`` drops an untrusted project layer, for a
+    section that could widen what the agent may do."""
     untrusted = None
     if skip_untrusted:
         from ziro.core.agent_profiles import _untrusted_project_ziro
 
         untrusted = _untrusted_project_ziro()
-    merged: dict = {}
     for layer in reversed(resolve_config_layers()):  # bundled → user → project
         if untrusted is not None and layer.resolve() == untrusted.resolve():
             continue
@@ -126,7 +126,15 @@ def _layer_section(name: str, *, skip_untrusted: bool = False) -> dict:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         section = data.get(name)
         if isinstance(section, dict):
-            merged = _deep_merge(merged, section)
+            yield layer, section
+
+
+def _layer_section(name: str, *, skip_untrusted: bool = False) -> dict:
+    """The ``name:`` section merged across every layer (project overrides user
+    overrides bundled). Only explicitly-set keys appear."""
+    merged: dict = {}
+    for _, section in _layer_sections(name, skip_untrusted=skip_untrusted):
+        merged = _deep_merge(merged, section)
     return merged
 
 
@@ -227,22 +235,16 @@ def bg_shell_persist(cfg) -> bool:
     return bool(_resource(cfg.persist_background, "background_shells", "persist_default"))
 
 
-def _security_dict() -> dict:
-    """The ``security:`` section merged across every layer's ``settings.yaml``.
-    The floor only ever GROWS (denials union, never subtract), so an untrusted
-    project adding entries is safe — no trust gate is needed here."""
-    return _layer_section("security")
-
-
 def fs_deny_floor() -> list[str]:
     """The instance-wide fs deny-path FLOOR: the shipped sensitive-path defaults
     (a code constant, so non-removable) plus any ``security.fs_deny_paths`` from
-    the layers. A layer may EXTEND the floor, never shrink it."""
+    every layer. A layer may EXTEND the floor, never shrink it, so an untrusted
+    project adding entries is safe and needs no trust gate."""
     from ziro.fs.models import SENSITIVE_DENY_DEFAULTS
 
     floor = list(SENSITIVE_DENY_DEFAULTS)
-    sec = validate_lenient(SecurityConfig, _security_dict(), source="settings.yaml[security]")
-    floor += sec.fs_deny_paths
+    for _, section in _layer_sections("security"):
+        floor += validate_lenient(SecurityConfig, section, source="settings.yaml[security]").fs_deny_paths
     return list(dict.fromkeys(floor))
 
 

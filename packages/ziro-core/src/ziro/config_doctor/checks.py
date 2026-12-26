@@ -304,6 +304,7 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "shell", doc.get("shell"), ("shell",))
+    issues += _untrusted_key_issues(f, ctx, parsed, "tools", doc.get("tools"), ("tools",))
     issues += _nested_sandbox_issues(f, parsed, doc.get("shell"), ("shell",))
     issues += _sandbox_template_issues(f, parsed, doc.get("sandbox"), ("sandbox",))
     effective = _effective_sandbox_issue(f, ctx, parsed, doc.get("sandbox"))
@@ -414,6 +415,7 @@ def check_registry(f: ConfigFile, ctx: Context) -> list[Issue]:
 def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
     from ziro.core.flavours import FlavourSpec
     from ziro.core.settings_io import SECTION_MAP
+    from ziro.core.trust import DANGEROUS_SECTIONS
     from ziro.schemas.lenient import validate_lenient
     from ziro.schemas.sections import section_model
 
@@ -437,7 +439,10 @@ def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
                 issues.append(_issue(f, parsed, (group, key), "error", "expected a mapping", E.OVERLAY_IGNORED))
             else:
                 section = SECTION_MAP[fname]
-                if section == "shell":  # the one overlay the loader strips (_trusted_flavour_overrides)
+                if f.untrusted and section in DANGEROUS_SECTIONS:
+                    issues.append(_issue(f, parsed, (group, key), "warning",
+                                         f"{section} in an untrusted project", E.UNTRUSTED))
+                if section == "shell":  # stripped per key (_trusted_flavour_overrides)
                     issues += _untrusted_key_issues(f, ctx, parsed, section, patch, (group, key))
                     issues += _nested_sandbox_issues(f, parsed, patch, (group, key))
                 # An overlay replaces the whole backends key, so a typeless

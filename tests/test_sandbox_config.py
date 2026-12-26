@@ -477,7 +477,7 @@ def test_doctor_reports_untrusted_flavour_shell_keys(
             "    sandbox_launcher: env\n    enabled: true\n")
     root = _project(tmp_path, monkeypatch, {"flavours/f/flavour.yaml": body})
     got = {i.path: i.effect for i in _mine(root) if i.severity == "warning" and group in i.path}
-    assert got == {f"{group}.{key}.{k}": E.UNTRUSTED for k in ("mode", "sandbox_launcher", "workdir")}
+    assert got == {f"{group}.{key}.{k}": E.UNTRUSTED for k in ("enabled", "mode", "sandbox_launcher", "workdir")}
 
 
 def test_flavour_schema_has_no_sandbox_overlay() -> None:

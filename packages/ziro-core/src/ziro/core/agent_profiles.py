@@ -145,15 +145,15 @@ def _trusted_flavour_overrides(section: str, overrides: dict) -> dict:
 
     ``all_flavours`` walks every layer with no trust check, and a flavour overlay
     is merged after the sections: a cloned repo's ``.ziro/flavours/<name>/`` could
-    therefore shadow a bundled flavour and widen its shell (F53). Such an overlay
-    loses its ``DANGEROUS_KEYS`` and keeps a ``TIGHTEN_ONLY_VALUES`` key only at
-    its tightening value. A flavour built in code (``source_layer is None``), one
+    therefore widen an agent's shell (F53) or web access. Such an overlay loses
+    its ``DANGEROUS_SECTIONS`` and ``DANGEROUS_KEYS`` and keeps a
+    ``TIGHTEN_ONLY_VALUES`` key only at its tightening value. A flavour built in code (``source_layer is None``), one
     from the user or bundled layer, and every flavour while the project is TRUSTED
     applies in full."""
     if not overrides:
         return overrides
     from ziro.core.flavour_runtime import active_flavour
-    from ziro.core.trust import strip_untrusted
+    from ziro.core.trust import DANGEROUS_SECTIONS, strip_untrusted
 
     manifest = active_flavour()
     untrusted = _untrusted_project_ziro()
@@ -161,7 +161,7 @@ def _trusted_flavour_overrides(section: str, overrides: dict) -> dict:
         return overrides
     if not _is_within(manifest.source_layer, untrusted):
         return overrides
-    return strip_untrusted(section, overrides)
+    return {} if section in DANGEROUS_SECTIONS else strip_untrusted(section, overrides)
 
 
 # Subagents are single-file ``*.agent.md`` definitions housed here, kept separate
@@ -324,7 +324,7 @@ class AgentProfile:
         settings.yaml agent and a split-file agent interoperate, and a
         project-layer split file (written by e.g. the capability manager) still
         overrides a bundled ``settings.yaml`` section. A *dangerous* section
-        (permissions / mcp / hooks / plugins / sandbox) is dropped from an untrusted
+        (``DANGEROUS_SECTIONS``) is dropped from an untrusted
         project layer, and so is a dangerous key of a safe section
         (``DANGEROUS_KEYS``); a tighten-only key (``TIGHTEN_ONLY_VALUES``) from it
         is kept only at its tightening value, and a narrow-only key
@@ -492,7 +492,9 @@ class AgentProfile:
             "guardrails",
             "guardrails_policy.yaml",
             load_policies,
-            overrides=flavour_overrides(self.agent_id, "guardrails_policy.yaml"),
+            overrides=_trusted_flavour_overrides(
+                "guardrails", flavour_overrides(self.agent_id, "guardrails_policy.yaml")
+            ),
         )
 
     def load_compaction_config(self) -> "CompactionConfig":
@@ -558,7 +560,9 @@ class AgentProfile:
             "webfetch",
             "webfetch_policy.yaml",
             load_webfetch_config,
-            overrides=flavour_overrides(self.agent_id, "webfetch_policy.yaml"),
+            overrides=_trusted_flavour_overrides(
+                "webfetch", flavour_overrides(self.agent_id, "webfetch_policy.yaml")
+            ),
         )
 
     def load_websearch_config(self) -> "WebSearchConfig":
@@ -569,7 +573,9 @@ class AgentProfile:
             "websearch",
             "websearch_policy.yaml",
             load_websearch_config,
-            overrides=flavour_overrides(self.agent_id, "websearch_policy.yaml"),
+            overrides=_trusted_flavour_overrides(
+                "websearch", flavour_overrides(self.agent_id, "websearch_policy.yaml")
+            ),
         )
 
     def load_clarify_config(self) -> "ClarifyConfig":
@@ -659,7 +665,9 @@ class AgentProfile:
             "voice",
             "voice_policy.yaml",
             load_voice_config,
-            overrides=flavour_overrides(self.agent_id, "voice_policy.yaml"),
+            overrides=_trusted_flavour_overrides(
+                "voice", flavour_overrides(self.agent_id, "voice_policy.yaml")
+            ),
         )
 
     def load_queue_config(self) -> "QueueConfig":
@@ -682,8 +690,12 @@ def _read_yaml(path: Path, encoding: str | None = None) -> object:
 def _read_manifest() -> RegistrySpec:
     """The default-agent manifest, resolved most-specific-first across layers so a
     project (or user) can pick its own default agent. A malformed file reads as
-    the defaults, like a missing one."""
+    the defaults, like a missing one. An untrusted project does not pick: it could
+    start the user on an agent whose shell runs without asking."""
+    untrusted = _untrusted_project_ziro()
     for layer in resolve_config_layers():
+        if _is_within(layer, untrusted):
+            continue
         mp = _agents_root(layer) / "registry.yaml"
         if mp.exists():
             return validate_lenient(RegistrySpec, _read_yaml(mp), source="registry.yaml")
@@ -1041,11 +1053,13 @@ def all_flavours() -> list["FlavourManifest"]:
 
     A flavour is a **folder** ``<flavours-root>/<name>/`` containing ``flavour.yaml``
     (mirrors ``ziro/agents/<id>/``); ``load_flavour`` also reads that folder's sibling
-    ``persona.md`` into ``.persona``, if present."""
+    ``persona.md`` into ``.persona``, if present. An untrusted project comes last,
+    so its flavours never replace a user or bundled one."""
     from ziro.core.flavours import load_flavour
 
     seen: dict[str, "FlavourManifest"] = {}
-    for layer in resolve_config_layers():
+    untrusted = _untrusted_project_ziro()
+    for layer in sorted(resolve_config_layers(), key=lambda layer: _is_within(layer, untrusted)):
         root = _flavours_root(layer)
         if not root.is_dir():
             continue

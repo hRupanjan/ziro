@@ -411,6 +411,22 @@ def _default_skills_dirs() -> list[tuple[Path, str]]:
     return out
 
 
+def _untrusted_project_roots() -> frozenset[Path]:
+    """The plugin roots inside the workspace, unless the user trusted that folder. A root that is also the
+    user's own (the workspace is the home folder) is not one of them."""
+    from ziro.core import trust
+    from ziro.core.paths import resolve_user_root, resolve_workspace_root
+    from ziro.plugins.cc_settings import user_settings_dir
+
+    ws = resolve_workspace_root()
+    if trust.is_trusted(ws):
+        return frozenset()
+    own = {(user_settings_dir() / "skills").resolve(),
+           *((resolve_user_root() / name).resolve() for name in ("skills", "plugins"))}
+    roots = {(ws / rel).resolve() for rel in (".claude/skills", ".ziro/skills", ".ziro/plugins")}
+    return frozenset(roots - own)
+
+
 def _discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]:
     """``<name>@skills-dir`` plugins: direct children of a skills dir holding
     ``.claude-plugin/plugin.json`` (D60). Plain skill dirs are not plugins."""
@@ -534,12 +550,27 @@ def discover_plugins(
     for p in ledger_plugins:
         seen.setdefault(p.id, p)
     ledger_paths = _ledger_trees(ledger_plugins)
+    untrusted_roots = _untrusted_project_roots()
+    deferred: list[Plugin] = []  # an untrusted project's plugins come last, so they never shadow another id
     for root in native_roots:
-        for p in _discover_native(Path(root), ledger_paths):
+        found = _discover_native(Path(root), ledger_paths)
+        if Path(root).resolve() in untrusted_roots:
+            deferred += found
+            continue
+        for p in found:
             seen.setdefault(p.id, p)
     for p in _discover_claude_code(Path(claude_code_dir)):
         seen.setdefault(p.id, p)
-    for p in _discover_skills_dirs(skill_roots):
+    for skill_root in skill_roots:
+        found = _discover_skills_dirs([skill_root])
+        if skill_root[0].resolve() in untrusted_roots:
+            deferred += found
+            continue
+        for p in found:
+            seen.setdefault(p.id, p)
+    for p in deferred:
+        p.untrusted_project = True
+        p.default_enabled = False
         seen.setdefault(p.id, p)
     from ziro.plugins.inline import fold_inline
 
@@ -1058,8 +1089,9 @@ def enabled_plugin_mcp_servers(
                 why(comp.name, "needs configuration")
                 continue
             cfg = comp.payload.get("config", {})
-            # An inline plugin (--plugin-dir) had no install consent, so even a remote server waits for trust.
-            dangerous = p.origin == "inline" or any(g.kind == "process_spawn" for g in comp.grants)
+            # An inline plugin (--plugin-dir) or one an untrusted project ships had no install consent, so even
+            # a remote server waits for trust.
+            dangerous = p.origin == "inline" or p.untrusted_project or any(g.kind == "process_spawn" for g in comp.grants)
             if trusted is None and (dangerous or _has_helper(cfg)):
                 trusted = trust.plugin_dangerous_allowed(
                     p.id, base, headless=headless, entry=p.trust_entry)
@@ -1710,6 +1742,8 @@ def effective_active_ids(
         explicit = overrides.get(p.id, global_state.get(p.id, cc.get(cc_key(p.id))))
         if explicit is None:
             explicit = False if unreadable else getattr(p, "default_enabled", True)
+            if getattr(p, "untrusted_project", False):
+                blocked.add(p.id)  # nor may another plugin's dependency turn it on
         elif explicit is False:
             blocked.add(p.id)
         if p.id in policy_blocked:

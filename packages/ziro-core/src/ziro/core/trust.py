@@ -8,11 +8,11 @@ The rule is **prompt + narrow-only**: the first interactive run in a new project
 directory prompts to trust it; the decision is recorded in
 ``<USER_ROOT>/trusted.json`` (path + a hash of the ``.ziro`` config so a later
 edit can be re-confirmed). Until a directory is trusted, the *dangerous* project
-config files — ``permissions.yaml`` (permission widening), ``mcp_servers.yaml``
-(stdio subprocess launch), ``hooks.yaml`` (shell hooks) — and the repo ``.env``
-are ignored (they fall through to the user / bundled layers). Safe overrides
-(personas, tool policy, guardrails that only narrow) still load. Headless runs
-default to **untrusted** (never prompt, never widen).
+config — every section in ``DANGEROUS_SECTIONS`` (permissions, mcp, hooks, modes,
+fs, guardrails, ...) — and the repo ``.env`` are ignored (they fall through to the
+user / bundled layers). Safe overrides (personas, core tools, limits that only
+narrow) still load. Headless runs default to **untrusted** (never prompt, never
+widen).
 
 This module is pure state (read/record/hash); the interactive prompt lives in
 the driver loop (``ziro_cli/main.py``), which calls :func:`ensure_trust_decision`.
@@ -37,25 +37,34 @@ from ziro.core.safepath import is_link
 # ``AgentProfile._resolve``). Conservative: an untrusted project cannot ship any
 # of these at all (so it can neither widen nor even narrow through them).
 DANGEROUS_PROJECT_FILES: frozenset[str] = frozenset(
-    {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml", "plugin_config.yaml", "sandbox_policy.yaml"}
+    {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml", "plugin_config.yaml", "sandbox_policy.yaml",
+     "modes_policy.yaml", "fs_policy.yaml", "webfetch_policy.yaml", "websearch_policy.yaml",
+     "guardrails_policy.yaml", "voice_policy.yaml", "agents_md_policy.yaml", "system_info_policy.yaml"}
 )
 
 # The consolidated ``settings.yaml`` analog of ``DANGEROUS_PROJECT_FILES`` — the
 # section names (file stem minus ``_policy``/``_servers``) whose contents can widen
 # authority or launch a subprocess. Skipped from an untrusted project layer when
-# merging per-agent sections (see ``AgentProfile._section``).
+# merging per-agent sections (see ``AgentProfile._section``). Why the less obvious
+# ones: ``modes`` can start in auto; ``fs`` and ``agents_md`` can read outside the
+# project; ``webfetch`` can reach private hosts; ``websearch``, ``guardrails`` and
+# ``voice`` can send queries or an API key to a URL of the project's choice.
 DANGEROUS_SECTIONS: frozenset[str] = frozenset(
-    {"permissions", "mcp", "hooks", "plugins", "sandbox"}
+    {"permissions", "mcp", "hooks", "plugins", "sandbox", "modes", "fs", "webfetch", "websearch",
+     "guardrails", "voice", "agents_md", "system_info"}
 )
 
 # Keys inside an otherwise safe section that an untrusted project layer may not
 # set: ``subagents.routing`` would reopen routes the user's own policy closed,
 # ``subagents.model_defaults`` would pick the models every child runs on, and the
-# shell's ``sandbox_*``/``workdir``/``env_passthrough``/``secrets`` keys would widen or move a
-# boundary a lower layer set (the F53 sandbox).
+# shell's keys would widen or move a boundary a lower layer set (the F53 sandbox, the
+# command allow/deny lists) or pick the program that runs commands. ``tools.denylist``
+# replaces on merge, so it would drop the user's own entries.
 DANGEROUS_KEYS: dict[str, frozenset[str]] = {
     "subagents": frozenset({"routing", "model_defaults"}),
-    "shell": frozenset({"sandbox_launcher", "sandbox_image", "workdir", "env_passthrough", "secrets"}),
+    "shell": frozenset({"sandbox_launcher", "sandbox_image", "workdir", "env_passthrough", "secrets",
+                        "allow", "deny", "use_shell", "shell_executable", "bash_path"}),
+    "tools": frozenset({"denylist"}),
 }
 
 # Keys an untrusted project layer may set ONLY to the one value that tightens:
@@ -63,7 +72,9 @@ DANGEROUS_KEYS: dict[str, frozenset[str]] = {
 # any other mode is dropped. Applied next to ``DANGEROUS_KEYS`` (see
 # ``AgentProfile._section``), never through ``narrow_untrusted``: that one clamps
 # ``SpawnPolicy`` numbers and knows nothing about enumerated values.
-TIGHTEN_ONLY_VALUES: dict[str, dict[str, object]] = {"shell": {"mode": "sandbox"}}
+TIGHTEN_ONLY_VALUES: dict[str, dict[str, object]] = {
+    "shell": {"mode": "sandbox", "enabled": False, "confine": True},
+}
 
 
 def strip_untrusted(section: str, data: dict) -> dict:

@@ -164,7 +164,7 @@ persona + running compaction summary into the system prompt each call.
   keys from lower layers), not wholesale replace. Host-resource
   knobs lift to a **layer-root** `settings.yaml`: `resources:` (subagent fan-out,
   job pool, scratch/bg-shell GC - instance wins, per-agent fallback, see
-  `core/resources.py`), a `security:` floor (`fs_deny_paths`, extend-only) and
+  `core/resources.py`), a `security:` floor (`fs_deny_paths`, extend-only: every layer's list adds up) and
   `skills.ref_extensions` (file types `load_skill_ref` may list/read; ignored from an
   untrusted project). MCP
   server defs live in a shared layer-root `mcp.servers` catalog; per-agent `mcp` is
@@ -320,7 +320,11 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
 - **Per-parent policy** `subagent_policy.yaml`: `enabled`, `allowed_children`/`denylist`, `max_depth`
   (default 1), `max_spawns_per_thread`, `enable_parallel`/`max_parallel`, `background`/`timeout_s`/
   `max_background`, `notify_on_completion`/`auto_reinvoke`, `model_defaults[agent][provider]`.
-  From an untrusted project `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`) and
+  From an untrusted project whole sections are ignored (`trust.DANGEROUS_SECTIONS`: anything that can widen
+  permissions, read outside the project, or send data or a key to a URL; `tests/test_untrusted_project_gate.py`
+  makes you classify a new section), its flavours never shadow a user or bundled one, it does not pick the
+  default agent, and the plugins it ships are off (`Plugin.untrusted_project`: even a remote MCP server needs consent).
+  `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`, which also covers shell and `tools.denylist` keys) and
   the limits (`enabled`, depth/spawn/parallel/background caps, `timeout_s`, `auto_reinvoke`,
   `child_recursion_count_default`, `allowed_children` intersect, `denylist` union) only tighten (`trust.NARROW_KEYS`).
   Same for every `resources.*` key (`resources._resource` takes the min with a floor of 1, since `Queue(maxsize=0)` is unbounded, a bool towards off; a non-finite number
