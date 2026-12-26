@@ -1,35 +1,73 @@
 ---
 title: "Terminal UI"
-description: "The Textual front end: streaming transcript, side pane, status footer, themes, and modals."
+description: "The full-screen terminal interface: transcript, input, side pane, footer, approval dialogs, and themes."
 icon: "terminal"
 keywords: ["tui", "textual", "themes", "streaming", "modals"]
 ---
 
-Typing `@` in the prompt opens a fuzzy picker over the project's files and
-folders; see [File references](/interfaces/file-references).
+Running `ziro` in a terminal opens the full-screen interface. Pass `--no-tui` for
+the plain REPL instead; Ziro also uses the REPL when output is not a terminal, or
+when you start it with `--voice`.
 
-This page will cover the Textual terminal UI you get from a bare `ziro` on a TTY.
-It documents the streaming transcript (reasoning deltas collapse to a
-`thought for Ns` line, tool calls render inline, and the final answer commits as
-Markdown) alongside the side pane (todos, active tools, active plugins), the
-status footer with its context meter that reveals at 50% of the usable input
-budget and shades toward the compaction trigger, the theme system (`ziro` by
-default, plus `carbon`, `nord`, and `gruvbox`), and the two human-in-the-loop modals: the
-approval modal for gated tool calls and the question modal for
-`ask_user_question`. It also covers the instant-shell behaviour, where the UI
-paints before the engine is built and queues anything you type in the meantime.
+The window appears before the engine has finished loading. You can type at once:
+anything you send early waits in the queue and runs in order. When you quit, Ziro
+prints the command that resumes the thread, `ziro --resume <id>`.
 
-<Note>
-This page is in progress. For the command surface it drives, see
-[slash commands](/interfaces/commands); for launch flags, see the
-[CLI reference](/reference/cli).
-</Note>
+## Screen layout
+
+- **Header.** The Ziro version (and a newer one, if there is an update), the
+  workspace, the flavour and agent, and how much of the context budget is in use.
+  Hover over the context figure to see when
+  [compaction](/concepts/compaction) will run.
+- **Transcript.** The answer streams in as Markdown. Reasoning collapses to a
+  `thought for Ns` line and tool calls show inline.
+- **Queue panel.** Lines you type while a turn runs wait here, above the input.
+  See [Steering a running turn](/interfaces/commands#steering-a-running-turn).
+- **Side pane.** Todos, active tools, active plugins, and language servers. It
+  is hidden at launch; press Ctrl+G or type `/sidebar` to show it.
+- **Footer.** The execution mode, agent, model and provider, reasoning effort,
+  and the number of requests waiting for you. The thread id is optional; turn it
+  on in `/settings`.
+
+## Typing a message
+
+Enter sends, and Shift+Enter or Ctrl+J starts a new line. Type `/` for
+[commands](/interfaces/commands), `#` for plugin commands, and `@` to pick a file
+or folder from the project. Ctrl+V pastes text, or attaches an image or file from
+the clipboard. See [File references](/interfaces/file-references).
+
+Ctrl+S stops the running turn. The other keys are listed under
+[keyboard equivalents](/interfaces/commands#keyboard-equivalents-in-the-tui).
+
+## Dialogs
+
+Ziro stops and asks you in four cases:
+
+| Dialog | When | Esc means |
+| --- | --- | --- |
+| Approval | A tool call needs permission. Choose with the arrow keys, confirm with Enter. | Deny |
+| Question | The agent asks you to choose between options. **Other** takes free text. | Use the recommended options |
+| Plan | The agent finished a plan and wants to start on it. | Reject the plan |
+| Unfinished turn | You resumed a thread whose last turn was cut off, for example by a crash. | Leave it |
+
+If you are typing when a request arrives, the dialog does not take over. The footer
+shows how many are waiting, as in `2 requests (ctrl+r)`. Press Ctrl+R when you are
+ready.
+
+[Permissions](/guides/permissions) explains what raises an approval and what each
+answer allows.
+
+## Themes
+
+Four themes are built in: `ziro` (the default), `carbon`, `nord`, and `gruvbox`.
+Plugins can add more. `/theme` lists them, and `/theme <name>` applies one and
+remembers it. `ziro --theme <name>` uses a theme for one launch only.
 
 <Columns cols={2}>
   <Card title="Slash commands" icon="terminal" href="/interfaces/commands">
-    Keyboard equivalents and the mid-turn popup rules.
+    Every command and key, and what works mid-turn.
   </Card>
   <Card title="Permissions" icon="shield" href="/guides/permissions">
-    What raises the approval modal.
+    What raises the approval dialog.
   </Card>
 </Columns>

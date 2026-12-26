@@ -1,33 +1,71 @@
 ---
 title: "chat_once"
-description: "Single-shot JSON invocation, plus the background job queue via --submit and --status."
+description: "One turn in, one JSON line out, plus the background job queue via --submit and --status."
 icon: "book-open"
 keywords: ["chat_once", "json", "jobs", "queue", "automation"]
 ---
 
-This page will document `python -m ziro_cli.cli.chat_once`, the single-shot entry point
-built for programmatic callers. It covers `--user`, `--thread`, `--message`,
-`--agent`, `--flavour`, and the repeatable `--attach`, along with the JSON object
-printed on stdout. It also covers the two background-queue flags: `--submit`
-enqueues the message as a job and prints the job JSON, and `--status <job-id>`
-polls one job while `--status all` lists every job for the user. Jobs are mirrored
-into the store, so they survive a restart and can be recovered.
+`ziro-once` runs a single turn and prints the result as JSON. It is meant for scripts and
+other programs. In a source checkout, `python -m ziro_cli.cli.chat_once` is the
+same thing.
 
-`chat_once` shares the slash-command registry with the interactive front ends, so
-it recognizes commands and the `/agent`, `/model`, and `/thread` prefixes. It is
-text-only (voice is not available) and it auto-denies any permission interrupt,
-because there is no human in the loop.
+```bash
+ziro-once --user alice --message "Summarize README.md"
+ziro-once --user alice --thread <thread-id> --message "Now in one sentence"
+```
 
-<Note>
-This page is in progress. See [headless runs](/interfaces/headless) for the shared
-JSON contract and [background jobs](/guides/background-jobs) for the worker queue.
-</Note>
+## Flags
+
+| Flag | Effect |
+| --- | --- |
+| `--message <text>` | The message to send. |
+| `--user <id>` | The user. Defaults to the last one used. |
+| `--agent <id>` | The agent that answers. |
+| `--flavour <name>` | The flavour. Defaults to the last one used, or the only one there is. |
+| `--thread <id>` | Continue this thread. Without it, a new one is created. |
+| `--fork-session` | With `--thread`: work on a copy and leave the original as it is. |
+| `--mode <name>` | Execution mode, if the agent has it. |
+| `--attach <path>` | Add a file. Repeatable. |
+| `--submit` | Run the message as a [background job](/guides/background-jobs) and print the job. |
+| `--status <job-id>` | Print one job. `--status all` lists the user's recent jobs. |
+
+`--mode` and `--attach` have no effect together with `--submit`.
+
+## Output
+
+A turn prints one JSON object on stdout, the same as `ziro -p --json`. The
+[fields](/interfaces/headless#json-output) are listed on the headless page.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The turn finished, or the request was refused with `{"error": "..."}` on stdout, for example for a command that needs a session. |
+| 1 | The run failed, or there is no user or API key. The reason is on stderr. |
+| 3 | The turn stopped at its step limit. Send `continue` on the same thread. |
+
+Check for an `error` key as well as the exit code.
+
+## Commands in the message
+
+A message can start with `/agent <id>`, `/model <id>`, `/thread <id>`, or
+`/think <level>`. The setting applies to that message only:
+
+```bash
+ziro-once --user alice --message "/think high Find the race condition in worker.py"
+```
+
+[Slash commands](/interfaces/commands) that need an interactive session, and
+unknown ones, return an error.
+
+## Limits
+
+`ziro-once` is text-only, so voice is not available. Nobody can answer an
+approval, so a tool call that would ask is denied and listed under `interrupts`.
 
 <Columns cols={2}>
   <Card title="Headless runs" icon="cpu" href="/interfaces/headless">
-    The same contract from `python -m ziro_cli.main -p --json`.
+    The same turn with `ziro -p`, with plain text or JSON output.
   </Card>
   <Card title="Background jobs" icon="list-checks" href="/guides/background-jobs">
-    The `queue` section and the `resources.jobs` worker pool.
+    The `queue` section and the worker settings.
   </Card>
 </Columns>
