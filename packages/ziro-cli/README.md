@@ -215,6 +215,41 @@ Secrets Manager, Vault or 1Password source plugs in without ziro depending on
 its SDK, for example `ZIRO_SECRET_STORES=aws,file`. `ziro config doctor`
 reports a source that does not load.
 
+**Several homes.** `ziro --home work` runs on `~/.ziro-work` (or `--home PATH`),
+with its own settings, plugins and secrets. `ziro homes` lists the homes and
+their secret names, never values. Inside a session, `/secrets` lists, sets
+(hidden input) and deletes this home's secrets.
+
+**Keys reach child processes only by grant.** A user MCP server gets the OS
+basics, proxy settings and npm/virtualenv variables, plus the secrets its config
+names: `secrets: [GITHUB_TOKEN]`. `run_shell` gets the names in the agent's
+`shell.secrets` list, and the approval prompt shows them. Known secret values
+and common key shapes are replaced with `[secret:NAME]` in tool results, logs
+and Langfuse traces.
+
+**Upgrading: MCP servers that read a token from your environment.** Before
+this release a user MCP server inherited your whole environment, so a server
+that needed `GITHUB_PERSONAL_ACCESS_TOKEN` simply found it. Now it starts
+without it. To move a server:
+
+1. Run `ziro config doctor`. It lists every user stdio server that names no
+   `secrets` and no `env`.
+2. Store the value once: `ziro secrets set GITHUB_PERSONAL_ACCESS_TOKEN`.
+3. Grant it to the server in `settings.yaml`:
+
+   ```yaml
+   mcp:
+     servers:
+       github:
+         command: npx
+         args: [-y, "@modelcontextprotocol/server-github"]
+         secrets: [GITHUB_PERSONAL_ACCESS_TOKEN]
+   ```
+
+To keep the old behaviour while you migrate, add `inherit_env: true` to the
+server. It passes every environment variable, keys included; ziro logs a
+warning each session and the doctor keeps flagging it.
+
 **Embedding ziro (SDK).** The library never reads the encrypted file or the
 keyring. Pass a store and every key that agent reads comes from it, and only
 from it:
@@ -253,6 +288,8 @@ is what keeps agent commands away from the credential store.
 | `DATABASE_URL` | No | Enables the production PostgreSQL + pgvector backends |
 | `ZIRO_SECRETS_KEY` | No | The secret store key (urlsafe base64 of 32 bytes, from `ziro secrets keygen`) for a machine with no OS credential store. Process environment only |
 | `ZIRO_SECRET_STORES` | No | Secret sources to read after the environment, in order (default `file`); other names are `ziro.secret_stores` entry points. Process environment only |
+| `ZIRO_SECRETS_KEY_SOURCE` | No | Where the secret store key comes from: `keyring` (default), `passphrase` (scrypt, asked once per session), `env` (`ZIRO_SECRETS_KEY`), or a `ziro.key_sources` entry point (KMS, Vault). Process environment only |
+| `ZIRO_SECRETS_PASSPHRASE` | No | The passphrase for `ZIRO_SECRETS_KEY_SOURCE=passphrase` in scripts; removed from the environment at startup. Process environment only |
 | `ZIRO_STRICT_SECURITY` | No | Force-inert all dangerous plugin components, fail-closed |
 | `ZIRO_PLUGIN_DIRS` | No | Absolute plugin folders or `.zip` files to load for the session (what `--plugin-dir` sets); relative entries are ignored |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | No | Langfuse observability |

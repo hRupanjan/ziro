@@ -127,6 +127,9 @@ class ShellConfig(BaseModel):
         "SYSTEMROOT",  # Windows: many tools (cmd, python) need this to run
         "ZIRO_SCRATCH",  # thread's scratch dir (set by make_shell_tool, not the host env)
     ]
+    # F57 item 8: secret names whose values (from the secret store) every run_shell child gets.
+    # Empty by default: a command never sees a key unless the agent's own config grants it.
+    secrets: list[str] = []
 
     # Sandbox executor. A launcher template prepended to argv when mode=="sandbox".
     # {workdir}, {cwd}, {image}, {scratch} are interpolated ({scratch} is the

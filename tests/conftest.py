@@ -296,6 +296,7 @@ def _isolate_user_root(monkeypatch, tmp_path_factory):
     its pytest tmp dir in the real ``trusted.json`` (450+ stale entries). A test
     that needs a specific home sets its own ``ZIRO_HOME``, which overrides."""
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path_factory.mktemp("ziro-home")))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))  # F57 homes index
     # F57: the captured ZIRO_SECRETS_KEY, the per-home store caches and the process default
     # store are process state. Tests run as the CLI host does (CliSecretStore); a core test
     # that needs the SDK default sets EnvSecretStore itself.
@@ -303,6 +304,9 @@ def _isolate_user_root(monkeypatch, tmp_path_factory):
     import ziro_cli.secrets_store as cli_store
 
     monkeypatch.setattr(cli_store, "_env_key", "")
+    monkeypatch.setattr(cli_store, "_passphrase", "")
+    monkeypatch.delenv("ZIRO_SECRETS_KEY_SOURCE", raising=False)
+    monkeypatch.delenv("ZIRO_SECRETS_PASSPHRASE", raising=False)
     monkeypatch.setattr(cli_store, "_STORES", {})
     monkeypatch.setattr(cli_store, "_SOURCES", {})
     monkeypatch.setattr(cli_store, "_WARNED", set())

@@ -48,8 +48,8 @@ Repository = "https://github.com/hRupanjan/ziro"
 Issues = "https://github.com/hRupanjan/ziro/issues"
 
 [project.scripts]
-ziro      = "ziro_cli.main:main"
-ziro-once = "ziro_cli.cli.chat_once:main"
+ziro      = "ziro_cli.homes:main"  # applies --home before ziro_cli.main imports the config
+ziro-once = "ziro_cli.homes:once_main"
 manage-agents  = "ziro_cli.cli.manage_agents:main"
 
 [tool.uv.sources]

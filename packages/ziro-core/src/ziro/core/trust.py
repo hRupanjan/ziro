@@ -51,11 +51,11 @@ DANGEROUS_SECTIONS: frozenset[str] = frozenset(
 # Keys inside an otherwise safe section that an untrusted project layer may not
 # set: ``subagents.routing`` would reopen routes the user's own policy closed,
 # ``subagents.model_defaults`` would pick the models every child runs on, and the
-# shell's ``sandbox_*``/``workdir``/``env_passthrough`` keys would widen or move a
+# shell's ``sandbox_*``/``workdir``/``env_passthrough``/``secrets`` keys would widen or move a
 # boundary a lower layer set (the F53 sandbox).
 DANGEROUS_KEYS: dict[str, frozenset[str]] = {
     "subagents": frozenset({"routing", "model_defaults"}),
-    "shell": frozenset({"sandbox_launcher", "sandbox_image", "workdir", "env_passthrough"}),
+    "shell": frozenset({"sandbox_launcher", "sandbox_image", "workdir", "env_passthrough", "secrets"}),
 }
 
 # Keys an untrusted project layer may set ONLY to the one value that tightens:
