@@ -1274,7 +1274,7 @@ list plus the files whose location surprises people.
 | `ziro_cli/tui/` | Textual front-end (`app`/`store`/`messages`/`widgets`/`theme`/`demo`, `screens/`) |
 | `ziro_cli/onboarding/` | F28 flow, torch-free + config-free |
 | `ziro/lsp/` | Plugin LSP client: `LspManager` (`ensure_for` / `diagnostics_after_edit` / `shutdown`), `LspServer`, `make_lsp_tools`, `sync_session_lsp` |
-| `ziro/skills/` | Bundled SKILL.md files, read by path; `loader.py` builds the skills index |
+| `ziro/skills/` | Bundled SKILL.md files, read by path; `loader.py` builds the skills index. `docx`, `pdf`, `pptx`, `xlsx`, `brand-guidelines` are verbatim copies of `anthropics/skills` at `719bc4d7` (Apache 2.0, `LICENSE.txt` in each): re-sync whole folders, don't edit in place. `doc-coauthoring` is a verbatim copy too, but upstream gives it no licence; kept by owner decision |
 | `ziro/sources/` | Skill/subagent sources (`DirectorySource`/`MappingSource`/`StoreSource`/`ZiroDefaults`) and per-instance `SkillLibrary`/`SubagentLibrary`; skill tools read `configurable["skill_library"]` (fallback: the `ZiroDefaults` pair); children resolve via `SpawnContext.subagents` |
 
 ## Planning docs

@@ -369,3 +369,9 @@ package: drop files under `~/.ziro/agents/<id>/`.
 ## License
 
 MIT. See [LICENSE](https://github.com/hRupanjan/ziro/blob/master/LICENSE).
+
+The bundled `docx`, `pdf`, `pptx`, `xlsx` and `brand-guidelines` skills come unmodified from
+[anthropics/skills](https://github.com/anthropics/skills) and are licensed under Apache 2.0.
+Each folder carries its own `LICENSE.txt`.
+`doc-coauthoring` is also an unmodified copy from there; it has no licence file upstream, so the MIT
+licence here does not cover it.

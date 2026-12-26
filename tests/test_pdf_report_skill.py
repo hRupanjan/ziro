@@ -27,14 +27,14 @@ def test_pdf_report_skill_is_first_party():
     text = (_SKILL / "SKILL.md").read_text(encoding="utf-8")
     assert "name: pdf-report" in text
     assert "First-party" in text
-    assert "Proprietary" not in text  # must NOT inherit the vendored pdf license
+    assert "Proprietary" not in text
 
 
-def test_vendored_pdf_skill_untouched():
-    """The steering plan forbids editing the proprietary pdf skill; it stays."""
-    pdf_skill = _SKILLS / "pdf" / "SKILL.md"
-    text = pdf_skill.read_text(encoding="utf-8")
-    assert "license: Proprietary" in text
+@pytest.mark.parametrize("name", ["docx", "pdf", "pptx", "xlsx", "brand-guidelines"])
+def test_vendored_skill_ships_its_licence(name: str) -> None:
+    """Copied from anthropics/skills under Apache 2.0, which requires shipping the licence."""
+    assert "license: Complete terms in LICENSE.txt" in (_SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+    assert "Apache License" in (_SKILLS / name / "LICENSE.txt").read_text(encoding="utf-8")
 
 
 def test_skill_body_steers_to_write_file():
