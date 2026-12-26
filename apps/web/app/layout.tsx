@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Space_Grotesk, JetBrains_Mono } from "next/font/google";
 import { GoogleAnalytics } from "@next/third-parties/google";
 import "./globals.css";
@@ -23,24 +23,34 @@ const mono = JetBrains_Mono({
   display: "swap",
 });
 
+const TITLE = "Ziro: an agent team that answers to you";
 const DESCRIPTION =
-  "Ziro is a terminal agent runtime that runs on your machine. Memory, tools, guardrails, and MCP servers, configured in YAML files you can read.";
+  "An open-source agent team for your terminal. It runs on your machine, works with any model, and follows permissions, sandboxing and settings you can read and change.";
+const OG_ALT = "The Ziro mark, a neon Z held level inside two tilted gyroscope rings.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://ziro-agent.com"),
-  title: "Ziro: an agent that runs on your machine",
+  title: TITLE,
   description: DESCRIPTION,
+  alternates: { canonical: "/" },
   icons: { icon: "/favicon-512.png", apple: "/apple-touch-icon-180.png" },
   openGraph: {
-    title: "Ziro",
+    title: TITLE,
     description: DESCRIPTION,
     url: "https://ziro-agent.com",
     siteName: "Ziro",
-    images: ["/ziro-logo-full-dark.png"],
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: OG_ALT }],
     type: "website",
   },
-  twitter: { card: "summary_large_image", title: "Ziro", description: DESCRIPTION },
+  twitter: {
+    card: "summary_large_image",
+    title: TITLE,
+    description: DESCRIPTION,
+    images: [{ url: "/og.png", alt: OG_ALT }],
+  },
 };
+
+export const viewport: Viewport = { themeColor: "#0e100f", colorScheme: "dark" };
 
 export default function RootLayout({
   children,

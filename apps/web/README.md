@@ -110,29 +110,60 @@ deploying if `/docs` might later become a page on this site.
 apps/web/
 ├── app/
 │   ├── layout.tsx          # fonts, metadata, Open Graph
-│   ├── page.tsx            # the page, and the "what you get" copy
-│   ├── globals.css         # brand tokens and page styles
-│   ├── Terminal.tsx        # the hero: a scripted replay of a real turn
-│   ├── terminal.css
+│   ├── page.tsx            # the page: words, scene order, feature index
+│   ├── globals.css         # brand tokens and page layout
+│   ├── scenes/
+│   │   ├── geometry.ts     # the one coordinate system every scene draws in
+│   │   ├── art.tsx         # each scene as server-rendered markup, finished state
+│   │   ├── timelines.ts    # one GSAP timeline per scene
+│   │   └── scenes.css      # how scenes look, shared with the launch film
+│   ├── Motion.tsx          # scroll triggers, the hero gimbal, the pause button
+│   ├── MotionGate.tsx      # loads Motion.tsx once the page is readable
+│   ├── Film.tsx            # poster, then the video on click
 │   └── InstallCommand.tsx  # OS tabs and copy button
 ├── next.config.ts          # /docs redirects + headers for the scripts and schemas
 ├── .env.example            # NEXT_PUBLIC_GA_ID template
-└── public/                 # install scripts, config schemas, brand assets, served at /
+└── public/                 # install scripts, config schemas, film, brand assets, served at /
 ```
 
 ## Design notes
 
-The hero is a recreation of the Ziro TUI, not a screenshot: the same header
-(agent, flavour, model), transcript, todo and active-tools side pane, and the
-status footer with its context meter. It replays one real debugging turn. The
-page demonstrates the product instead of describing it.
+One instrument carries the page: the gimbal from the mark. The neon Z is the
+agent. The bone rings are your rules: the segmented ring is permissions, the
+graduated one is the sandbox wall. The hero shows it as an object in 3D. As you
+scroll it levels out, and every scene then happens to those same two rings. Keep
+the colours honest: neon is the agent and what it may do, bone is a rule, muted
+is anything standing by.
 
-Type is Space Grotesk for display and JetBrains Mono for anything that is
-terminal or data. Colours are the brand tokens, mirrored from
-`apps/docs/style.css`; keep the two in sync.
+The words only finish a thought the scene has shown. A caption is a sentence; a
+note is there only when a limit has to be said, such as the sandbox being opt-in.
+The page stays under 180 words outside the mock-ups.
 
-Motion respects `prefers-reduced-motion`: the replay renders its final state
-immediately instead of animating.
+What the scenes show is real: the settings file works as written, the buttons
+are the ones the approval dialog has, and the subagent and tool names exist.
+Check a claim against the code before changing one. The agents differ: `default`
+asks before it runs commands or writes files, `coder` does so only when
+configured, so never write that Ziro always asks.
+
+Type is Space Grotesk for words and JetBrains Mono for anything a terminal would
+print. Colours are the brand tokens, mirrored from `apps/docs/style.css`; keep
+the two in sync.
+
+### Motion
+
+- `art.tsx` renders every scene finished. `timelines.ts` rewinds it and plays it
+  to exactly that state. So no JavaScript, reduced motion and the pause button
+  all show the same complete picture.
+- GSAP with ScrollTrigger is the only motion library, and it loads after the
+  page is readable. If it fails, the still page stays.
+- Scenes play in their own time once they are in view, and stop when they leave.
+  Only the levelling of the hero gimbal follows the scroll position.
+- The sticky frame on wide screens is CSS `position: sticky`. Nothing pins or
+  takes over scrolling. Below 900px each scene sits under its own caption.
+- Animate `transform` and `opacity` only.
+
+The launch film in `apps/launch-video` imports `scenes/`, so a change to a scene
+changes the next render too.
 
 ## Deploying to Vercel
 

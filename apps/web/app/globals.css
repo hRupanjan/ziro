@@ -8,7 +8,7 @@
   --bone: #e8eae3;
   --muted: #8a8f86;
 
-  --shell-max: 1180px;
+  --shell-max: 1320px;
   --radius: 6px;
 }
 
@@ -32,21 +32,6 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* A faint gimbal ring echoing the mark, anchored behind the hero. Ambient, not
-   decoration for its own sake: it is the logo's geometry at page scale. */
-body::before {
-  content: "";
-  position: fixed;
-  top: -22vw;
-  right: -18vw;
-  width: 62vw;
-  height: 62vw;
-  border: 1px solid var(--neon);
-  border-radius: 50%;
-  opacity: 0.06;
-  pointer-events: none;
-}
-
 a {
   color: inherit;
 }
@@ -61,17 +46,42 @@ a {
   width: 100%;
   max-width: var(--shell-max);
   margin: 0 auto;
-  padding: 0 24px;
+  padding-inline: clamp(20px, 4vw, 48px);
+}
+
+h1,
+h2 {
+  margin: 0;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  line-height: 1.03;
+  text-wrap: balance;
+}
+
+h2 {
+  font-size: clamp(34px, 3.9vw, 58px);
+}
+
+h2 a {
+  text-decoration: none;
+  background: linear-gradient(var(--neon), var(--neon)) 0 96% / 0 2px no-repeat;
+  transition: background-size 0.35s ease;
+}
+
+h2 a:hover,
+h2 a:focus-visible {
+  background-size: 100% 2px;
 }
 
 /* ---------- nav ---------- */
 
 .nav {
+  position: relative;
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  padding: 22px 0 0;
+  height: 76px;
 }
 
 .nav-brand {
@@ -80,77 +90,33 @@ a {
   gap: 10px;
   text-decoration: none;
   font-weight: 600;
-  letter-spacing: -0.02em;
-  font-size: 18px;
+  letter-spacing: -0.03em;
+  font-size: 21px;
 }
 
-.nav-links {
+.nav-links,
+.foot nav {
   display: flex;
-  align-items: center;
-  gap: 22px;
-  font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 13px;
-  color: var(--muted);
+  gap: 8px;
 }
 
-.nav-links a {
+.nav-links a,
+.foot nav a {
+  padding: 8px 10px;
   text-decoration: none;
   transition: color 0.15s ease;
 }
 
-.nav-links a:hover {
+.nav-links a:hover,
+.foot nav a:hover {
   color: var(--neon);
-}
-
-/* ---------- hero ---------- */
-
-.hero {
-  display: grid;
-  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
-  gap: 52px;
-  align-items: center;
-  padding: 76px 0 40px;
-}
-
-.eyebrow {
-  font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 12px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--neon-dim);
-  margin: 0 0 20px;
-}
-
-.hero h1 {
-  margin: 0;
-  font-size: clamp(38px, 5.4vw, 62px);
-  line-height: 1.02;
-  letter-spacing: -0.035em;
-  font-weight: 600;
-  text-wrap: balance;
-}
-
-.hero h1 em {
-  font-style: normal;
-  color: var(--neon);
-}
-
-.hero p {
-  margin: 22px 0 0;
-  max-width: 46ch;
-  color: var(--muted);
-  font-size: 17px;
-}
-
-.hero p strong {
-  color: var(--bone);
-  font-weight: 500;
 }
 
 /* ---------- install ---------- */
 
 .install {
-  margin-top: 34px;
+  margin-top: 36px;
+  max-width: 560px;
 }
 
 .os-tabs {
@@ -163,11 +129,11 @@ a {
   appearance: none;
   background: none;
   border: 0;
-  padding: 5px 11px;
+  padding: 6px 12px;
   border-radius: 999px;
   cursor: pointer;
   font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
   transition: color 0.15s ease, background-color 0.15s ease;
 }
@@ -196,7 +162,7 @@ a {
   min-width: 0;
   padding: 13px 15px;
   font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--bone);
   overflow-x: auto;
   white-space: nowrap;
@@ -223,7 +189,7 @@ a {
   padding: 0 16px;
   cursor: pointer;
   font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 12px;
+  font-size: 13px;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
 
@@ -235,13 +201,13 @@ a {
 .install-note {
   margin: 12px 0 0;
   font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
 }
 
 .install-note a {
   color: var(--muted);
-  text-decoration-color: var(--ink-line);
+  text-decoration-color: #5a605b;
   text-underline-offset: 3px;
 }
 
@@ -249,105 +215,421 @@ a {
   color: var(--neon);
 }
 
-/* ---------- spec list ---------- */
+/* ---------- the run: hero and scenes ----------
+   Source order is all the words, then all the stages. By default they
+   interleave: words, stage, words, stage. That is what small screens, reduced
+   motion and no JavaScript get. Wide screens with motion put every stage in one
+   sticky frame instead, so a single instrument stays put while the words go by.
+   The sticking is plain CSS; nothing takes over the scrolling. */
 
-.spec {
-  padding: 64px 0 88px;
-  border-top: 1px solid var(--ink-line);
-  margin-top: 64px;
-}
-
-.spec h2 {
-  margin: 0 0 28px;
-  font-size: 13px;
-  font-family: var(--font-mono), ui-monospace, monospace;
-  font-weight: 400;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.spec dl {
-  margin: 0;
+.run {
   display: grid;
-  grid-template-columns: 210px minmax(0, 1fr);
-  gap: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.spec dt {
-  font-family: var(--font-mono), ui-monospace, monospace;
+.stages {
+  display: contents;
+}
+
+.words {
+  order: calc(var(--i) * 2);
+}
+
+.stage {
+  order: calc(var(--i) * 2 + 1);
+  width: 100%;
+  max-width: 640px;
+  margin-inline: auto;
   font-size: 13px;
-  color: var(--neon-dim);
-  padding: 14px 0;
-  border-top: 1px solid var(--ink-line);
 }
 
-.spec dd {
-  margin: 0;
-  padding: 14px 0;
-  border-top: 1px solid var(--ink-line);
-  color: var(--muted);
-  font-size: 15px;
+.stage-art {
+  position: relative;
+  aspect-ratio: 640 / 600;
+  container-type: inline-size;
 }
 
-.spec dd b {
-  color: var(--bone);
+.gimbal {
+  font-size: 1cqw;
+}
+
+.hero h1 {
+  font-size: clamp(46px, 6vw, 88px);
+  letter-spacing: -0.045em;
+  line-height: 0.96;
+}
+
+.hero > p,
+.chapter > p {
+  margin: 24px 0 0;
+  max-width: 34ch;
+  font-size: clamp(18px, 1.4vw, 20px);
+  line-height: 1.45;
+  color: #a9aea5;
+}
+
+.hero {
+  padding-top: clamp(16px, 3vh, 72px);
+}
+
+.chapter {
+  padding-top: 112px;
+  padding-bottom: 28px;
+}
+
+@media (max-width: 899.98px) {
+  .stage .panel {
+    margin-top: 18px;
+  }
+  .stage-hero {
+    margin-top: 12px;
+    overflow: hidden;
+  }
+  .choice {
+    min-height: 44px;
+  }
+}
+
+@media (min-width: 900px) {
+  .run {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    column-gap: clamp(24px, 4vw, 72px);
+    align-items: center;
+  }
+  .chapter {
+    padding-block: 0;
+  }
+  .stage {
+    padding-block: 48px;
+  }
+  .stage .panel {
+    width: min(100%, 580px);
+    margin: 24px auto 0;
+    font-size: 15px;
+  }
+  .stages > .stage {
+    grid-column: 2;
+  }
+}
+
+@media (min-width: 900px) and (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+  .run {
+    align-items: stretch;
+    margin-top: -76px;
+  }
+  .words {
+    grid-column: 1;
+    grid-row: var(--i);
+    position: relative;
+    z-index: 2;
+    min-height: 105vh;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 0;
+  }
+  .hero {
+    min-height: 100vh;
+  }
+  .stages {
+    display: grid;
+    grid-template: 100% / 100%;
+    grid-column: 2;
+    grid-row: 1 / span 6;
+  }
+  .stages > .stage {
+    /* Every stage shares one cell and sticks to the same spot in it. */
+    grid-area: 1 / 1;
+    align-self: start;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    max-width: none;
+    padding: 0;
+    display: grid;
+    grid-template-rows: auto 168px;
+    row-gap: 22px;
+    align-content: center;
+    justify-items: center;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.35s ease, visibility 0s 0.35s;
+  }
+  .stage[data-on] {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.35s ease, visibility 0s;
+  }
+  /* The art and the slot under it are the same size in every stage, so the
+     agent and its rings never shift between scenes. */
+  .stage > .art,
+  .stage > .stage-art {
+    width: min(100%, calc((100vh - 268px) * 640 / 600));
+  }
+  .stage > .panel {
+    margin-top: 0;
+    align-self: start;
+  }
+  .stage-hero .g-tilt {
+    transform: translateY(10em) scale(1.12);
+  }
+}
+
+/* ---------- steer ---------- */
+
+.steer {
+  padding-block: clamp(96px, 16vh, 180px) clamp(72px, 12vh, 140px);
+}
+
+.steer h2 {
+  margin-bottom: clamp(32px, 5vh, 56px);
+}
+
+.steer .tui {
+  font-size: clamp(12.5px, 1.35vw, 18px);
+}
+
+@media (max-width: 699.98px) {
+  /* No room for two columns of text: the abandoned plan keeps its line and dots
+     and loses its words. */
+  .steer .lanes {
+    --lane: 2.6em;
+  }
+  .lanes .ghost {
+    width: 0;
+    overflow: visible;
+    color: transparent;
+  }
+  .tui-model {
+    display: none;
+  }
+}
+
+/* ---------- film ---------- */
+
+.film {
+  padding-block: 0 clamp(96px, 16vh, 180px);
+}
+
+.film h2 {
+  margin-bottom: clamp(28px, 4vh, 44px);
+}
+
+.film-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000;
+}
+
+.film-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.film-play {
+  position: absolute;
+  left: clamp(12px, 2vw, 28px);
+  bottom: clamp(12px, 2vw, 28px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px 12px 14px;
+  border-radius: 999px;
+  background: var(--neon);
+  color: var(--ink);
   font-weight: 500;
+  transition: transform 0.2s ease;
+}
+
+.film-play svg {
+  width: 22px;
+  fill: currentColor;
+}
+
+@media (max-width: 599.98px) {
+  .film-play {
+    gap: 6px;
+    padding: 6px 14px 6px 8px;
+    font-size: 13px;
+  }
+  .film-play svg {
+    width: 18px;
+  }
+}
+
+.film-poster:hover .film-play {
+  transform: scale(1.04);
+}
+
+/* ---------- index: the one light surface, set as running type ---------- */
+
+.index {
+  background: var(--bone);
+  color: var(--ink);
+  padding-block: clamp(80px, 13vh, 150px);
+}
+
+.index h2 {
+  margin-bottom: clamp(28px, 5vh, 52px);
+}
+
+.index ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.36em 1.25em;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: clamp(23px, 2.75vw, 40px);
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+
+.index li a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding-block: 0.12em;
+  text-decoration: none;
+  background: linear-gradient(var(--ink), var(--ink)) 0 96% / 0 2px no-repeat;
+  transition: background-size 0.3s ease;
+}
+
+.index li a:hover {
+  background-size: 100% 2px;
+}
+
+.index li svg {
+  width: 0.86em;
+  height: 0.86em;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  transition: transform 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.index li svg .f {
+  fill: currentColor;
+  stroke: none;
+}
+
+.index li a:hover svg {
+  transform: rotate(90deg);
+}
+
+.index :focus-visible {
+  outline-color: var(--ink);
+}
+
+/* ---------- close ---------- */
+
+.close {
+  position: relative;
+  overflow: hidden;
+  padding-block: clamp(96px, 18vh, 200px);
+  border-bottom: 1px solid var(--ink-line);
+}
+
+.close > .shell {
+  position: relative;
+  z-index: 1;
+}
+
+.close h2 {
+  font-size: clamp(46px, 6vw, 88px);
+  letter-spacing: -0.045em;
+}
+
+.close-gimbal {
+  position: absolute;
+  top: 50%;
+  right: max(-8vw, calc(50vw - 760px));
+  width: min(62vw, 860px);
+  aspect-ratio: 640 / 600;
+  transform: translateY(-50%);
+  container-type: inline-size;
+}
+
+@media (max-width: 899.98px) {
+  .close {
+    padding-bottom: 92vw;
+  }
+  .close-gimbal {
+    top: auto;
+    bottom: -14vw;
+    right: -10vw;
+    width: 120vw;
+    transform: none;
+  }
 }
 
 /* ---------- footer ---------- */
 
 .foot {
-  border-top: 1px solid var(--ink-line);
-  padding: 26px 0 40px;
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
-  justify-content: space-between;
   align-items: center;
-  font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 12px;
-  color: var(--muted);
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding-block: 28px 36px;
+  color: #a9aea5;
 }
 
-.foot nav {
-  display: flex;
-  gap: 20px;
+/* ---------- motion switch ---------- */
+
+.motion-toggle {
+  position: fixed;
+  z-index: 5;
+  right: 16px;
+  bottom: 16px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid #4a504c;
+  border-radius: 50%;
+  background: var(--ink-raised);
+  color: var(--bone);
+  cursor: pointer;
 }
 
-.foot a {
-  text-decoration: none;
+.motion-toggle svg {
+  width: 18px;
+  fill: currentColor;
 }
 
-.foot a:hover {
-  color: var(--neon);
-}
-
-/* ---------- responsive ---------- */
-
-@media (max-width: 900px) {
-  .hero {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 40px;
-    padding-top: 52px;
-  }
-
-  .spec dl {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .spec dd {
-    border-top: 0;
-    padding-top: 0;
-  }
+.motion-toggle span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .motion-toggle {
+    display: none;
+  }
   *,
   *::before,
   *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+  }
+}
+
+/* Without scripts the choices are a picture, so do not invite a click. */
+@media (scripting: none) {
+  [data-chapter="gate"] p {
+    display: none;
   }
 }
