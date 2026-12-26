@@ -324,9 +324,12 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   permissions, read outside the project, or send data or a key to a URL; `tests/test_untrusted_project_gate.py`
   makes you classify a new section), its flavours never shadow a user or bundled one, it does not pick the
   default agent, and the plugins it ships are off (`Plugin.untrusted_project`: even a remote MCP server needs consent;
-  an "on" is stored per folder, `discovery._state_key`). Its agents, skills and plugin names come last, so they never replace
+  an "on" is stored per folder, `discovery._folder_key`). Its agents, skills and plugin names come last, so they never replace
   another one, and for an agent the user already has its `meta` is ignored. A config loader given no path returns the
   defaults: never fall back to a file in the current folder (a cloned repo's root `hooks.yaml` ran that way).
+  `.ziro/data` can come with a clone too, so nothing read from it may run code: the document index goes through
+  `retriever._IndexUnpickler`, checkpoints through `checkpointer._SERDE` (list a new state class there), and a
+  `threads.json` ziro did not write (`threads_index._seal`) loses its mode, plugin and model choices.
   `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`, which also covers shell, `tools` and `meta` keys) and
   the limits (`enabled`, depth/spawn/parallel/background caps, `timeout_s`, `auto_reinvoke`,
   `child_recursion_count_default`, `allowed_children` intersect, `denylist` union) only tighten (`trust.NARROW_KEYS`).

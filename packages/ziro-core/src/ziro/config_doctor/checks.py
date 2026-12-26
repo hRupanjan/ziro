@@ -310,6 +310,11 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
     if effective is not None:
         issues.append(effective)
     if f.untrusted:
+        meta = doc.get("meta")
+        if isinstance(meta, dict) and any(o.agent == f.agent and not o.untrusted for o in ctx.files):
+            for key in sorted({"name", "description", "enabled"} & set(meta)):
+                issues.append(_issue(f, parsed, ("meta", key), "warning",
+                                     f"meta.{key} in an untrusted project", E.UNTRUSTED))
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
                                  f"{section} in an untrusted project", E.UNTRUSTED))
@@ -405,6 +410,8 @@ def check_registry(f: ConfigFile, ctx: Context) -> list[Issue]:
     parsed, issues = load_file(f, E.REGISTRY_DEFAULT, E.REGISTRY_DEFAULT)
     if parsed is None or parsed.data is None:
         return issues
+    if f.untrusted:
+        issues.append(_issue(f, parsed, ("default",), "warning", "default agent in an untrusted project", E.UNTRUSTED))
     for p in strict_problems(RegistrySpec, parsed.data):
         effect = E.IGNORED if p.unknown_key else E.REGISTRY_DEFAULT
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))

@@ -4,6 +4,7 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from loguru import logger
 
@@ -57,6 +58,13 @@ async def _running_children(saver: object, thread_id: str) -> set[str]:
     return await records.running_child_threads()
 
 
+# The DB lives in the project folder, so a cloned repo can ship one. The default serializer calls any
+# function a row names; this one builds LangGraph's own safe types and the sentinels tools return.
+_SERDE = JsonPlusSerializer(allowed_msgpack_modules=[
+    ("ziro.tasks.reducer", "ReplaceTodos"), ("ziro.graph.state", "ReplaceActiveTools"),
+    ("ziro.graph.state", "_ReplaceRuns")])
+
+
 class RetainingSqliteSaver(AsyncSqliteSaver):
     """The SQLite saver, minus the checkpoints nothing reads (#241).
 
@@ -65,6 +73,8 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
     ``loop`` child, and the turn's ``input`` row) go once the next turn starts. A thread's
     subagent children (``<id>::sub::...``) go with it. The format is unchanged, so an older ziro
     still reads the DB."""
+
+    serde = _SERDE
 
     async def aput(self, config, checkpoint, metadata, new_versions):
         saved = await super().aput(config, checkpoint, metadata, new_versions)

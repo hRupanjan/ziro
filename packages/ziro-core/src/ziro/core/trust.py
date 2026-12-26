@@ -66,7 +66,8 @@ DANGEROUS_SECTIONS: frozenset[str] = frozenset(
 # conversation is sent; for an agent the user already has it is ignored whole (see
 # ``agent_profiles._build_layered_profile``).
 DANGEROUS_KEYS: dict[str, frozenset[str]] = {
-    "subagents": frozenset({"routing", "model_defaults"}),
+    "subagents": frozenset({"routing", "model_defaults", "background", "notify_on_completion",
+                            "transcript_max_chars"}),
     "shell": frozenset({"sandbox_launcher", "sandbox_image", "workdir", "env_passthrough", "secrets",
                         "allow", "deny", "use_shell", "shell_executable", "bash_path", "interpreter",
                         "session", "background", "persist_background", "bg_shell_ttl_hours", "max_background",

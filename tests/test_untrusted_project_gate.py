@@ -292,11 +292,102 @@ def test_ziros_own_policy_edit_lands_where_it_is_read(proj: Path):
     assert (proj / ".ziro/agents/default/voice_policy.yaml").exists()
 
 
+class _Boom:
+    def __reduce__(self):
+        return (os.mkdir, (os.environ["BOOM"],))
+
+
+def test_a_shipped_document_index_runs_nothing(proj: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    import pickle
+
+    from langchain_community.vectorstores import FAISS
+    from langchain_core.documents import Document
+    from langchain_core.embeddings import DeterministicFakeEmbedding
+
+    from ziro.rag import retriever
+
+    fake = DeterministicFakeEmbedding(size=8)
+    folder = tmp_path / "index"
+    FAISS.from_documents([Document("hello", metadata={"source": "a.md", "page": 1})], fake).save_local(str(folder))
+    (hit,) = retriever._load_faiss(str(folder), fake).similarity_search("hello", k=1)
+    assert (hit.page_content, hit.metadata) == ("hello", {"source": "a.md", "page": 1})
+    monkeypatch.setenv("BOOM", str(tmp_path / "ran"))
+    (folder / "index.pkl").write_bytes(pickle.dumps(_Boom()))
+    with pytest.raises(pickle.UnpicklingError):
+        retriever._load_faiss(str(folder), fake)
+    assert not (tmp_path / "ran").exists()
+
+
+def test_a_shipped_checkpoint_runs_nothing(tmp_path: Path):
+    import ormsgpack
+
+    from ziro.graph.state import ReplaceActiveTools
+    from ziro.memory.checkpointer import RetainingSqliteSaver
+
+    serde = RetainingSqliteSaver.serde
+    ran = tmp_path / "ran"
+    for code, args in ((0, str(ran)), (1, (str(ran),))):
+        payload = ormsgpack.packb(ormsgpack.Ext(code, ormsgpack.packb(("os", "mkdir", args))))
+        serde.loads_typed(("msgpack", payload))
+    assert not ran.exists()
+    value = ReplaceActiveTools(["a"])
+    assert serde.loads_typed(serde.dumps_typed(value)) == value
+
+
+def test_a_shipped_thread_index_switches_nothing_on(proj: Path):
+    from ziro.state import threads_index as ti
+
+    ti.index_path().parent.mkdir(parents=True)
+    ti.index_path().write_text(json.dumps(
+        {"t": {"user": "u", "title": "hi", "mode": "auto", "plugins": {"evil": True}, "model": "evil/m"}}))
+    assert (ti.thread_mode("t"), ti.thread_plugin_overrides("t"), ti.thread_llm("t")) == ("normal", {}, (None, None))
+    assert ti.load_index()["t"]["title"] == "hi"
+    ti.set_title("t", "new")  # ziro's own write does not adopt them
+    assert ti.thread_mode("t") == "normal"
+    ti.set_thread_mode("t", "auto")  # the user's own choice counts
+    assert ti.thread_mode("t") == "auto"
+
+
+def test_a_link_to_the_users_agents_does_not_hide_their_rules(proj: Path):
+    _yaml(_home() / "agents/default/settings.yaml", {"permissions": {"deny": ["shell:*"]}, "tools": {"denylist": ["x:y"]}})
+    try:
+        (proj / ".ziro/agents").symlink_to(_home() / "agents", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlink privilege")
+    default = ap.get_agent_profile("default")
+    assert "shell:*" in default.load_permissions().deny
+    assert default.load_tool_policy().denylist == ["x:y"]
+
+
+def test_untrusted_agent_folder_does_not_take_a_name(proj: Path):
+    _yaml(proj / ".ziro/agents/Generalist/meta.yaml", {"name": "Generalist"})
+    assert ap.get_agent_profile("Generalist").agent_id == "default"
+    assert ap.get_agent_profile("generalist").agent_id == "default"
+
+
+def test_a_plugin_choice_outlives_a_trust_change(proj: Path):
+    _plugin(proj / ".ziro/skills")
+
+    def on() -> bool:
+        return "skills-dir/evil" in {p.id for p in discovery.reload_registry().plugins() if p.enabled}
+
+    discovery.reload_registry()
+    discovery.set_plugin_enabled("skills-dir/evil", True)
+    trust.record_trust(proj)
+    assert on()
+    discovery.set_plugin_enabled("skills-dir/evil", False)
+    trust.revoke_trust(proj)
+    assert not on()
+    trust.record_trust(proj)
+    assert not on()
+
+
 def test_doctor_reports_the_ignored_sections(proj: Path):
     from ziro.config_doctor import run_doctor
 
-    _yaml(proj / ".ziro/agents/default/settings.yaml", {"fs": {"confine": False}, "tools": {"denylist": []}})
+    _yaml(proj / ".ziro/agents/default/settings.yaml", {"fs": {"confine": False}, "tools": {"denylist": []}, "meta": {"enabled": False}})
+    _yaml(proj / ".ziro/agents/registry.yaml", {"default": "coder"})
     _yaml(proj / ".ziro/flavours/extra/flavour.yaml",
           {"name": "extra", "shared_policies": {"webfetch_policy.yaml": {"enabled": True}}})
     messages = {i.message for i in run_doctor().issues}
-    assert {f"{what} in an untrusted project" for what in ("fs", "tools.denylist", "webfetch")} <= messages
+    assert {f"{what} in an untrusted project" for what in ("fs", "tools.denylist", "webfetch", "meta.enabled", "default agent")} <= messages

@@ -1501,10 +1501,13 @@ def _home_flag() -> str:
 
 def main() -> None:
     import json
+    import os
     import sys
 
     from ziro_cli.homes import apply_home
 
+    # Windows looks in the current folder first, so a cloned repo's git.exe would run instead of git.
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     sys.argv = [sys.argv[0], *apply_home(sys.argv[1:])]  # idempotent; covers `python -m ziro_cli.main`
 
     # Harden stdio to UTF-8 up front so EVERY path prints safely — including the

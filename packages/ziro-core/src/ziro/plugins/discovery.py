@@ -139,21 +139,23 @@ def _is_untrusted(p: Plugin) -> bool:
     return bool(getattr(p, "untrusted_project", False))
 
 
-def _state_key(p: Plugin) -> str:
-    """The key of ``p`` in the enabled-state map: its id, or for an untrusted project's plugin its id and
-    folder, because another project can ship a different plugin under the same id."""
-    return f"{p.id}#{Path(p.source.locator).resolve()}" if _is_untrusted(p) and p.source is not None else p.id
+def _folder_key(p: Plugin) -> str:
+    """The enabled-state key of ``p`` in this folder. A choice about an untrusted project's plugin is kept
+    under it, because another project can ship a different plugin under the same id."""
+    source = getattr(p, "source", None)
+    return f"{p.id}#{Path(source.locator).resolve()}" if source is not None else p.id
 
 
 def _recorded_choice(p: Plugin, state: Mapping[str, bool], cc: Mapping[str, bool]) -> bool | None:
-    """The user's persisted on/off choice for ``p``, or ``None``. An "on" recorded for the bare id does not
-    reach an untrusted project's plugin; an "off" does."""
+    """The user's persisted on/off choice for ``p``, or ``None``. One made for this very folder wins, so it
+    outlives a trust change. An "on" recorded for the bare id does not reach an untrusted project's plugin;
+    an "off" does."""
     from ziro.plugins.cc_settings import cc_key
 
+    if (here := state.get(_folder_key(p))) is not None:
+        return here
     by_id = state.get(p.id, cc.get(cc_key(p.id)))
-    if not _is_untrusted(p):
-        return by_id
-    return state.get(_state_key(p), False if by_id is False else None)
+    return None if by_id and _is_untrusted(p) else by_id
 
 
 # --- discovery --------------------------------------------------------------
@@ -1458,7 +1460,11 @@ def set_plugin_enabled(plugin_id: str, enabled: bool) -> bool:
     match = next((p for p in reg.plugins() if p.id == plugin_id), None)
     if match is None:
         return False
-    set_enabled(_state_key(match), enabled)
+    here = _folder_key(match)
+    if _is_untrusted(match) or here in load_enabled_state():
+        set_enabled(here, enabled)
+    if not _is_untrusted(match):
+        set_enabled(plugin_id, enabled)
     match.enabled = enabled
     return True
 
@@ -1760,7 +1766,7 @@ def effective_active_ids(
 ) -> set[str]:
     """The set of plugin ids ACTIVE for ``thread_id``. Precedence per installed
     plugin: thread override, then Ziro global state (``plugins_state.json``), then
-    CC ``enabledPlugins`` (an untrusted project may only switch plugins off), then
+    CC ``enabledPlugins`` (an untrusted project's are ignored), then
     the plugin's ``defaultEnabled`` (True when absent).
     ``thread_id`` None/legacy means no thread override. Builds the registry if
     needed so a fresh process resolves correctly.

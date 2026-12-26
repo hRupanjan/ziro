@@ -143,6 +143,7 @@ def test_skill_roots_layers_project_user_bundled(monkeypatch, tmp_path: Path):
     (home / "skills").mkdir(parents=True)
     monkeypatch.setenv("ZIRO_WORKSPACE", str(proj))
     monkeypatch.setenv("ZIRO_HOME", str(home))
+    monkeypatch.setenv("ZIRO_TRUST_ALL", "1")
 
     roots = paths.skill_roots()
     assert roots[0] == (proj / ".ziro" / "skills").resolve()

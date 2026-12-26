@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -14,6 +16,8 @@ import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+
+from loguru import logger
 
 from ziro.state.fileio import atomic_write_json, file_lock, load_json, monotonic_now
 
@@ -45,7 +49,51 @@ def index_path() -> Path:
 
 
 def load_index() -> dict[str, dict]:
-    return load_json(index_path())
+    return _vetted(load_json(index_path()))[0]
+
+
+# What an index entry may switch on: a mode that runs without asking, a plugin, the model.
+_POWERS = ("mode", "plugins", "provider", "model")
+
+
+def _seal_path() -> Path:
+    from ziro.core.paths import resolve_project_dir
+
+    return resolve_project_dir() / "threads.sha256"
+
+
+def _digest(idx: dict[str, dict]) -> str:
+    return hashlib.sha256(json.dumps(idx, sort_keys=True).encode()).hexdigest()
+
+
+def _vetted(idx: dict[str, dict]) -> tuple[dict[str, dict], bool]:
+    """``(idx, known)``: whether ziro wrote this index. One that came with an untrusted project loses
+    its ``_POWERS``, so opening a thread the repo shipped cannot start in auto mode."""
+    if not any(isinstance(e, dict) and any(k in e for k in _POWERS) for e in idx.values()):
+        return idx, True
+    from ziro.core.agent_profiles import _untrusted_project_ziro
+
+    try:
+        if _digest(idx) in _seal_path().read_text(encoding="utf-8").split():
+            return idx, True
+    except (OSError, ValueError):
+        pass
+    if _untrusted_project_ziro() is None:
+        return idx, True
+    return {t: {k: v for k, v in e.items() if k not in _POWERS} if isinstance(e, dict) else e
+            for t, e in idx.items()}, False
+
+
+def _seal(*indexes: dict[str, dict]) -> None:
+    """Remember, in the user's own folder, the indexes ziro wrote."""
+    from ziro.state.fileio import atomic_write_text
+
+    path = _seal_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, " ".join(_digest(i) for i in indexes))
+    except OSError:  # the choices then hold in a trusted project only
+        logger.debug("the thread index seal could not be written")
 
 
 @contextlib.contextmanager
@@ -54,8 +102,11 @@ def _edit() -> Iterator[dict[str, dict]]:
     two processes must not drop each other's entry (#223)."""
     path = index_path()
     with file_lock(path):
-        idx = load_json(path)
+        raw = load_json(path)
+        idx, known = _vetted(raw)
+        before = [copy.deepcopy(idx)] if known else []
         yield idx
+        _seal(*before, idx)  # first, with the old one: a reader sees a known index before and after the write
         atomic_write_json(path, idx)
 
 

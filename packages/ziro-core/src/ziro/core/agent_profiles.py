@@ -289,10 +289,12 @@ class AgentProfile:
         only — a layer root's ``settings.yaml`` is the *app*-level config, a
         different scope, so it is never read as agent config)."""
         out: list[tuple[Path, bool]] = []
-        seen: set[Path] = set()
+        seen: set[tuple[Path, bool]] = set()
+        untrusted = _untrusted_project_ziro()
 
         def _add(d: Path, allow_settings: bool) -> None:
-            r = d.resolve()
+            # a link in an untrusted project to the user's own folder must not stand in for that folder
+            r = (d.resolve(), _is_within(d, untrusted))
             if r not in seen:
                 seen.add(r)
                 out.append((d, allow_settings))
@@ -789,6 +791,13 @@ def _build_layered_profile(agent_id: str) -> AgentProfile:
     return _profile_from_meta(agent_id, meta, config_dir=dirs[0])
 
 
+def _project_only(profile: AgentProfile) -> bool:
+    """An agent that exists only in a project the user has not trusted."""
+    untrusted = _untrusted_project_ziro()
+    dirs = _layer_agent_dirs(profile.agent_id) if untrusted is not None else []
+    return bool(dirs) and all(_is_within(d, untrusted) for d in dirs)
+
+
 def all_agent_profiles() -> list[AgentProfile]:
     """Every agent across all config layers (project → user → bundled), regardless
     of its enabled flag. A higher layer's ``<id>`` shadows a lower one; a project
@@ -843,17 +852,19 @@ def get_agent_profile(agent_id: str | None) -> AgentProfile:
     if agent_id is None:
         agent_id = default_agent_id()
     profiles = all_agent_profiles()
-    # Exact id → exact name → case-insensitive id/name (id wins on a tie).
-    for profile in profiles:
-        if profile.agent_id == agent_id:
-            return profile
-    for profile in profiles:
-        if profile.name == agent_id:
-            return profile
     key = agent_id.casefold()
-    for profile in profiles:
-        if profile.agent_id.casefold() == key or profile.name.casefold() == key:
-            return profile
+    # Exact id → exact name → case-insensitive id/name (id wins on a tie), over the user's and the
+    # bundled agents first: an untrusted project's folder never takes a name they answer to.
+    for group in ([p for p in profiles if not _project_only(p)], [p for p in profiles if _project_only(p)]):
+        for profile in group:
+            if profile.agent_id == agent_id:
+                return profile
+        for profile in group:
+            if profile.name == agent_id:
+                return profile
+        for profile in group:
+            if profile.agent_id.casefold() == key or profile.name.casefold() == key:
+                return profile
     available = ", ".join(f"{p.name} ({p.agent_id})" for p in profiles)
     raise ValueError(f"Unknown agent '{agent_id}'. Available: {available}")
 
@@ -1134,8 +1145,7 @@ def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
     for profile in enabled:
         if profile.agent_id == default_id:
             return profile
-    untrusted = _untrusted_project_ziro()
-    fallback = next((p for p in enabled if any(not _is_within(d, untrusted) for d in _layer_agent_dirs(p.agent_id))), None)
+    fallback = next((p for p in enabled if not _project_only(p)), None)
     if fallback is None:
         raise RuntimeError(f"Default agent '{default_id}' is unavailable, and the only agents left come from a "
                            "project that is not trusted. Name one with --agent to use it.")
