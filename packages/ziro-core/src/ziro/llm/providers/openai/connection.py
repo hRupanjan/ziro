@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from ziro.llm.models import Connection
+from ziro.secrets import SecretStore, get_secret
 
 
 class OpenAIConnection:
@@ -14,9 +15,9 @@ class OpenAIConnection:
     custom-provider Task later in this chain reuses this for OpenAI-compatible
     endpoints)."""
 
-    def resolve(self) -> Connection:
+    def resolve(self, secret_store: SecretStore | None = None) -> Connection:
         return Connection(
-            api_key=os.getenv("OPENAI_API_KEY", ""),
+            api_key=get_secret("OPENAI_API_KEY", secret_store),
             base_url=os.getenv("OPENAI_BASE_URL") or None,
             headers={},
         )

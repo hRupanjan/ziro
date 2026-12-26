@@ -27,6 +27,8 @@ dependencies = [
     "python-dotenv~=1.2.2",
     "loguru~=0.7.3",
     "httpx~=0.28.1",
+    "cryptography>=46,<52",  # AES-GCM for the F57 secret store (secrets.enc)
+    "keyring>=25.6,<27",  # the secret store data key and sensitive plugin options
 ]
 
 # F19c: real PyPI extras so a `pipx install ziro[...]` opt-in works. The base
@@ -46,8 +48,8 @@ Repository = "https://github.com/hRupanjan/ziro"
 Issues = "https://github.com/hRupanjan/ziro/issues"
 
 [project.scripts]
-ziro      = "ziro_cli.main:main"
-ziro-once = "ziro_cli.cli.chat_once:main"
+ziro      = "ziro_cli.homes:main"  # applies --home before ziro_cli.main imports the config
+ziro-once = "ziro_cli.homes:once_main"
 manage-agents  = "ziro_cli.cli.manage_agents:main"
 
 [tool.uv.sources]

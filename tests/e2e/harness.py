@@ -122,6 +122,18 @@ def tuitest(*args: str, check: bool = True,
     return cp
 
 
+def _real_home_secret(name: str) -> str:
+    """A key from the developer's real home secret store (F57). The child runs on a throwaway
+    ZIRO_HOME, so the store cannot follow it; the value is handed over in its env instead."""
+    from ziro.secrets import SecretStoreError
+    from ziro_cli.secrets_store import EncryptedFileStore
+
+    try:  # the real home, as coding.env_for assumes: pytest points ZIRO_HOME at a tmp dir
+        return EncryptedFileStore(Path.home() / ".ziro").get(name) or ""
+    except SecretStoreError:
+        return ""
+
+
 def isolated_env(home: Path, workspace: Path, *, langfuse: bool = True) -> dict[str, str]:
     """The INVERSE of CHILD_ENV. CHILD_ENV strips .env-owned keys so a repo-cwd child falls
     through to the repo .env. A tmp-cwd child has no .env up its tree, so those keys must be
@@ -133,6 +145,8 @@ def isolated_env(home: Path, workspace: Path, *, langfuse: bool = True) -> dict[
               "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         if dot.get(k):
             env[k] = dot[k]
+        elif k.endswith("_API_KEY") and (stored := _real_home_secret(k)):
+            env[k] = stored  # F57: the setup wizard keeps keys in the real home's secret store
     # Model pin: the whole model surface -- the provider default plus every tier
     # (env_store.MODEL_TIERS) -- runs one model, so tier tokens (coder
     # ${EXECUTION_MODEL}, writer ${PLANNING_MODEL}) never resolve to something else.
@@ -147,6 +161,7 @@ def isolated_env(home: Path, workspace: Path, *, langfuse: bool = True) -> dict[
             if dot.get(k):
                 env[k] = dot[k]
     env["ZIRO_HOME"] = str(home)
+    env["XDG_STATE_HOME"] = str(home / ".state")  # F57: the homes index stays inside the test home
     env["ZIRO_WORKSPACE"] = str(workspace)
     # ziro writes <ws>/.ziro/data on launch, which makes the throwaway workspace look like a
     # project and trips the folder-trust gate ("Trust this directory? [y/N]") BEFORE the

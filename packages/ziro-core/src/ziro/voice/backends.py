@@ -16,13 +16,13 @@ use behind ``_MODEL_CACHE`` (the ``_PIPELINE_CACHE`` discipline from
 from __future__ import annotations
 
 import io
-import os
 import wave
 from typing import Any, Protocol, runtime_checkable
 
 from loguru import logger
 from pydantic import SecretStr
 
+from ziro.secrets import get_secret
 from ziro.voice.models import VoiceConfig
 
 # Module-level lazy cache for heavy local models — the _PIPELINE_CACHE discipline
@@ -118,7 +118,7 @@ class CloudSTT:
     def transcribe(self, audio: bytes) -> str:
         import httpx
 
-        key = SecretStr(os.getenv(self._cfg.stt_api_key_env, ""))  # SecretStr like guardrails
+        key = SecretStr(get_secret(self._cfg.stt_api_key_env))  # SecretStr like guardrails
         url = self._cfg.stt_base_url or "https://api.openai.com/v1/audio/transcriptions"
         resp = httpx.post(
             url,
@@ -140,7 +140,7 @@ class CloudTTS:
     def synthesize(self, text: str) -> bytes:
         import httpx
 
-        key = SecretStr(os.getenv(self._cfg.tts_api_key_env, ""))
+        key = SecretStr(get_secret(self._cfg.tts_api_key_env))
         url = self._cfg.tts_base_url or "https://api.openai.com/v1/audio/speech"
         resp = httpx.post(
             url,

@@ -9,6 +9,7 @@ import time
 from typing import Literal
 
 from ziro.core.paths import resolve_user_data_dir
+from ziro.secrets import get_secret
 
 # Documented FALLBACK — context/max are NOT in Anthropic's /v1/models response.
 # model id → (context_length, max_output_tokens). Update from published docs.
@@ -28,7 +29,7 @@ def _fetch_models() -> list[str]:
     try:
         import httpx
 
-        key = os.getenv("ANTHROPIC_API_KEY", "")
+        key = get_secret("ANTHROPIC_API_KEY")
         if not key:
             return []
         resp = httpx.get(

@@ -48,6 +48,8 @@ from ziro.hooks.registry import (
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
 
+    from ziro.secrets import SecretStore
+
 T = TypeVar("T")
 _CC_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ziro-hook")
 # `fire_async` jobs get their own pool: `run` submits handler jobs to `_CC_POOL` and waits, so a job
@@ -235,6 +237,7 @@ class HookRunner:
         self.tool_lookup: Callable[[str], BaseTool | None] | None = None
         self.tool_allowed: Callable[[str], bool] | None = None
         self.tool_source: Callable[[str], str] | None = None  # registry.source_of: "mcp" | "local"
+        self.secret_store: SecretStore | None = None  # the agent's store, for a prompt hook's LLM (F57)
         self._last_loop: asyncio.AbstractEventLoop | None = None
         # Per-thread SessionStart state of `HooksContextProvider`. It lives here, not on the provider, because the
         # runner is the session's and the provider is rebuilt with the graph (`/model`, effort, plugin toggles).
@@ -464,6 +467,8 @@ class HookRunner:
             runtime["tool_allowed"] = self.tool_allowed
         if self.tool_source is not None:
             runtime["tool_source"] = self.tool_source
+        if self.secret_store is not None:
+            runtime["secret_store"] = self.secret_store
         jobs: list[tuple[BuiltHook, Future[HookDecision], list[float], threading.Event]] = []
         for h in cc:
             mine = threading.Event()  # set when this hook outlives its grace

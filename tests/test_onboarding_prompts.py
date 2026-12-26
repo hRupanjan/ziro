@@ -1,6 +1,8 @@
 """F28 — console-prompt fallback drives the same flow as the TUI screens."""
 from __future__ import annotations
 
+from ziro_cli.secrets_store import default_store
+
 import pytest
 
 
@@ -42,7 +44,7 @@ def test_wizard_console_persists_provider_key_model(iso, monkeypatch):
 
         env = env_store.read_env_file()
         assert env["ZIRO_LLM_PROVIDER"] == "anthropic"
-        assert env["ANTHROPIC_API_KEY"] == "sk-ant"
+        assert default_store().get("ANTHROPIC_API_KEY") == "sk-ant"
         assert env["ANTHROPIC_MODEL"] == "claude-sonnet-5"
     finally:
         os.environ.pop("ZIRO_LLM_PROVIDER", None)
@@ -83,7 +85,7 @@ def test_wizard_console_custom_provider_branch(iso, monkeypatch):
 
         env = read_env_file()
         assert env["ZIRO_LLM_PROVIDER"] == "acme"
-        assert env["ACME_API_KEY"] == "sk-acme"
+        assert default_store().get("ACME_API_KEY") == "sk-acme"
         assert env["ACME_MODEL"] == "acme-lg"
         assert "acme" in registry.available_providers()
         assert state.key_present is True
@@ -153,7 +155,7 @@ def test_console_flow_first_run(iso, monkeypatch):
 
     from ziro.state.env_store import read_env_file
 
-    assert read_env_file()["OPENROUTER_API_KEY"] == "sk-or-console"
+    assert default_store().get("OPENROUTER_API_KEY") == "sk-or-console"
 
 
 def test_console_flow_thread_pick(iso, monkeypatch):
@@ -269,7 +271,7 @@ def test_console_wizard_blank_enter_keeps_existing_key(iso, monkeypatch):
     )
     user, flavour, agent, thread = prompts.run_flow_console(state)
     assert user == "ribhu" and agent == "default" and thread is None and flavour == "chat"
-    assert read_env_file()["OPENROUTER_API_KEY"] == "sk-or-old1234"
+    assert default_store().get("OPENROUTER_API_KEY") == "sk-or-old1234"
 
 
 def test_console_flavour_prompt_picks_by_number(iso, monkeypatch):

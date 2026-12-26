@@ -19,6 +19,9 @@ from ziro.core.config import get_llm
 
 
 def main() -> None:
+    from ziro_cli.secrets_store import install
+
+    install()  # the CLI's store, so a key held in secrets.enc is found
     parser = argparse.ArgumentParser(description="Show agent graph topology")
     parser.add_argument(
         "--format", "-f",

@@ -12,12 +12,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from ziro.llm.capabilities import ModelCapabilities, model_capabilities
 from ziro.llm.model_tiers import resolve_tier_model
 from ziro.state.env_store import MODEL_TIERS, PROVIDER_ENV
 from ziro.subagents.models import SpawnPolicy
+
+if TYPE_CHECKING:
+    from ziro.secrets import SecretStore
 
 MENU_CAP = 24
 
@@ -42,7 +45,7 @@ class Refusal:
     detail: str
 
 
-def credentialed_instances() -> list[str]:
+def credentialed_instances(store: SecretStore | None = None) -> list[str]:
     """Built-ins whose key is set now (``PROVIDER_ENV`` order), then custom
     labels whose key is set now, sorted. Only the current home's env and
     providers file are read. A label containing ``:`` cannot be routed and is
@@ -52,12 +55,12 @@ def credentialed_instances() -> list[str]:
     from ziro.llm.registry import available_providers
 
     names = available_providers()
-    builtins = [p for p in PROVIDER_ENV if p in names and provider_api_key(p)]
+    builtins = [p for p in PROVIDER_ENV if p in names and provider_api_key(p, store)]
     # The registry is filled at import; a label not in this home's file belongs to another home.
     on_file = load_custom_providers()
     custom = sorted(
         p for p in names
-        if p not in PROVIDER_ENV and p in on_file and ":" not in p and provider_api_key(p)
+        if p not in PROVIDER_ENV and p in on_file and ":" not in p and provider_api_key(p, store)
     )
     return builtins + custom
 
@@ -76,14 +79,14 @@ def _route(instance: str, tier: str) -> Route:
     return Route(instance, tier, model, model_capabilities(model, instance))
 
 
-def enumerate_routes(policy: SpawnPolicy) -> list[Route]:
+def enumerate_routes(policy: SpawnPolicy, store: SecretStore | None = None) -> list[Route]:
     """Every route policy allows: credentialed instances x ``MODEL_TIERS``,
     minus models known not to support tools."""
     if not policy.routing.enabled:
         return []
     routes = [
         _route(i, t)
-        for i in credentialed_instances()
+        for i in credentialed_instances(store)
         for t in MODEL_TIERS
         if _allowed(policy, i, t)
     ]
@@ -125,6 +128,7 @@ def validate_route(
     policy: SpawnPolicy,
     parent_provider: str,
     default_model: str | None = None,
+    store: SecretStore | None = None,
 ) -> Route | Refusal:
     """Check a parent's ``route``/``effort`` in order: parse, credential,
     policy, requires, tools, effort. ``raw=None`` checks the child's default
@@ -141,7 +145,7 @@ def validate_route(
             return parsed
         instance, tier = parsed
         # Checked before resolve_tier_model builds an env var name from it.
-        if instance not in credentialed_instances():
+        if instance not in credentialed_instances(store):
             return Refusal("credential", f"instance {instance!r} has no credential in this home")
         if not _allowed(policy, instance, tier):
             return Refusal("policy", f"route {instance}:{tier} is not allowed by subagent policy")
