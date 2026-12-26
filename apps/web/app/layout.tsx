@@ -23,9 +23,9 @@ const mono = JetBrains_Mono({
   display: "swap",
 });
 
-const TITLE = "Ziro: an agent team that answers to you";
+const TITLE = "Ziro: open-source AI agents for your terminal";
 const DESCRIPTION =
-  "An open-source agent team for your terminal. It runs on your machine, works with any model, and follows permissions, sandboxing and settings you can read and change.";
+  "Open-source AI agents for coding and research in your terminal. Ziro runs on your machine, works with any model, and follows rules you can read and change.";
 const OG_ALT = "The Ziro mark, a neon Z held level inside two tilted gyroscope rings.";
 
 export const metadata: Metadata = {
@@ -33,6 +33,7 @@ export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
   alternates: { canonical: "/" },
+  robots: { index: true, follow: true, "max-image-preview": "large" },
   icons: { icon: "/favicon-512.png", apple: "/apple-touch-icon-180.png" },
   openGraph: {
     title: TITLE,
@@ -50,6 +51,51 @@ export const metadata: Metadata = {
   },
 };
 
+// Structured data for search engines. Only facts the site or the package shows:
+// no ratings, because there are none.
+const SITE = "https://ziro-agent.com";
+const REPO = "https://github.com/hRupanjan/ziro";
+const JSON_LD = JSON.stringify({
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${SITE}/#org`,
+      name: "Ziro",
+      url: SITE,
+      logo: `${SITE}/favicon-512.png`,
+      sameAs: [REPO, "https://pypi.org/project/ziro/"],
+    },
+    { "@type": "WebSite", "@id": `${SITE}/#site`, name: "Ziro", url: SITE, publisher: { "@id": `${SITE}/#org` } },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${SITE}/#app`,
+      name: "Ziro",
+      description: DESCRIPTION,
+      url: SITE,
+      image: `${SITE}/og.png`,
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "macOS, Linux, Windows",
+      softwareRequirements: "Python 3.11.9 or newer",
+      downloadUrl: "https://pypi.org/project/ziro/",
+      softwareHelp: "https://docs.ziro-agent.com",
+      license: `${REPO}/blob/master/LICENSE`,
+      offers: { "@type": "Offer", price: 0, priceCurrency: "USD" },
+      publisher: { "@id": `${SITE}/#org` },
+    },
+    {
+      "@type": "VideoObject",
+      name: "Ziro launch film",
+      description: "A 44 second look at Ziro: rules, approvals, the sandbox, helpers, tools and steering a run.",
+      thumbnailUrl: `${SITE}/ziro-launch-poster.jpg`,
+      contentUrl: `${SITE}/ziro-launch.mp4`,
+      uploadDate: "2026-12-26T00:00:00Z",
+      duration: "PT44S",
+      publisher: { "@id": `${SITE}/#org` },
+    },
+  ],
+});
+
 export const viewport: Viewport = { themeColor: "#0e100f", colorScheme: "dark" };
 
 export default function RootLayout({
@@ -57,7 +103,10 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en" className={`${grotesk.variable} ${mono.variable}`}>
-      <body>{children}</body>
+      <body>
+        {children}
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON_LD }} />
+      </body>
       {GA_ID ? <GoogleAnalytics gaId={GA_ID} /> : null}
     </html>
   );

@@ -64,7 +64,7 @@ export default function Home() {
             <div className="plate shell">
               <header className="words">
                 <h1>An agent team that answers to you.</h1>
-                <p>Ziro runs in your terminal, on your machine, by rules you can read and change.</p>
+                <p>Open-source AI agents for your terminal, run by rules you can read and change.</p>
                 <InstallCommand />
               </header>
             </div>
