@@ -52,14 +52,15 @@ def test_build_connection_stdio_minimal():
 
 
 def test_build_connection_stdio_with_env(monkeypatch):
-    # The stdio subprocess inherits the full process environment (Windows needs
-    # PATH/APPDATA/etc.), with the server's configured env merged on top.
-    monkeypatch.setenv("PATH_SENTINEL", "from-os-environ")
-    monkeypatch.setenv("TOKEN", "from-os-environ")
+    # F57 item 8: the stdio subprocess inherits the allowlist (PATH, APPDATA, ...), not the
+    # whole environment, with the server's configured env merged on top.
+    monkeypatch.setenv("PATH", "from-os-environ")
+    monkeypatch.setenv("OTHER_SENTINEL", "from-os-environ")
     cfg = {"transport": "stdio", "command": "npx", "args": [], "env": {"TOKEN": "abc"}}
     conn = asyncio.run(_build_connection(cfg))
-    assert conn["env"]["TOKEN"] == "abc"             # cfg overrides os.environ
-    assert conn["env"]["PATH_SENTINEL"] == "from-os-environ"  # os.environ passed through
+    assert conn["env"]["TOKEN"] == "abc"
+    assert conn["env"]["PATH"] == "from-os-environ"  # the allowlist passes through
+    assert "OTHER_SENTINEL" not in conn["env"]       # nothing else does
 
 
 def test_build_connection_sse():

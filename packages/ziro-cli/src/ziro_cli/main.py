@@ -67,7 +67,7 @@ def render_banner(
         head.append(f"  ·  think: {effort}", style="meta")
     session = Text(f"user {user_id}  ·  thread {thread_id}", style="meta")
     resume = Text(
-        f"resume:  python -m ziro_cli.main --user {user_id} "
+        f"resume:  ziro{_home_flag()} --user {user_id} "
         f"--agent {agent_id} --thread {thread_id}",
         style="meta",
     )
@@ -548,6 +548,15 @@ async def chat(
             for line in await asyncio.to_thread(
                     marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True):
                 console.print(line, style="dim", markup=False)
+            from ziro_cli.secrets_store import plaintext_key_notice
+
+            secret_notice = await asyncio.to_thread(plaintext_key_notice)
+            if secret_notice:  # F57: keys still in plaintext, and the command that encrypts them
+                console.print(secret_notice, style="yellow", markup=False)
+                from ziro_cli.cli.secrets import aoffer_migration
+
+                for line in await aoffer_migration():
+                    console.print(line, style="dim", markup=False)
             # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
             # show its prior chat history so resuming isn't indistinguishable from
             # starting over. A no-op on an empty/unknown thread.
@@ -1479,15 +1488,35 @@ def _apply_plugin_dirs(
     return None
 
 
+def _home_flag() -> str:
+    """`` --home PATH`` when this run is not on the default home, so a pasted resume line finds the thread."""
+    import shlex
+    from pathlib import Path
+
+    from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
+
+    home = resolve_user_root()
+    return "" if home == Path.home() / CONFIG_DIRNAME else f" --home {shlex.quote(str(home))}"
+
+
 def main() -> None:
     import json
     import sys
+
+    from ziro_cli.homes import apply_home
+
+    sys.argv = [sys.argv[0], *apply_home(sys.argv[1:])]  # idempotent; covers `python -m ziro_cli.main`
 
     # Harden stdio to UTF-8 up front so EVERY path prints safely — including the
     # headless -p branch below, which never reaches the TUI/REPL setup that used
     # to be the only caller. On Windows the default cp1252 stdout raised
     # UnicodeEncodeError on any non-latin glyph (e.g. a reply containing "✓").
     _make_console_encoding_safe()
+    # F57: the CLI is a host like any SDK embedder. It decides where secret values come from (env,
+    # ZIRO_SECRET_STORES sources, the encrypted home store) before anything reads a key.
+    from ziro_cli.secrets_store import install as install_secret_store
+
+    install_secret_store()
 
     # Subcommand router (F19b): `ziro init` / `ziro agents ...`. Anything else is
     # the chat session (the common case), parsed by the argparse below.
@@ -1530,6 +1559,16 @@ def main() -> None:
         from ziro_cli.cli.config import main as config_main
 
         raise SystemExit(config_main(argv[1:]))
+    if argv and argv[0] == "homes":
+        # F57: the homes this user has, with their secret names (never values).
+        from ziro_cli.homes import homes_main
+
+        raise SystemExit(homes_main())
+    if argv and argv[0] == "secrets":
+        # F57: `ziro secrets {list|set|delete|migrate|keygen}` for the current home's encrypted store.
+        from ziro_cli.cli.secrets import main as secrets_main
+
+        raise SystemExit(secrets_main(argv[1:]))
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).

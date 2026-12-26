@@ -67,14 +67,14 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 - **Multi-agent**: run as one of several named agents, each with its own persona,
   model, provider, tools, MCP servers, guardrails, permissions, and compaction
   policy. Per-agent on/off flags.
-- **Flavours**: a workspace container chosen once at launch (`chat`, `engineering`,
-  `research`, `safe`) that scopes which agents and threads you see, shares one
+- **Flavours**: a workspace container chosen once at launch (`chat`, `development`,
+  `engineering`, `research`, `safe`) that scopes which agents and threads you see, shares one
   memory across the team, and layers a policy overlay plus a dominant persona on
   top of its members.
 - **Subagents**: delegate a self-contained subtask to a child agent in isolated
   context. Each is a single-file `*.agent.md` definition (persona plus scoped
   tools and skills) whose permissions are intersected with the parent's, never
-  widened. Eight ship built in, including `scout`, `solver`, `reviewer`, `tester`,
+  widened. Nine ship built in, including `scout`, `solver`, `reviewer`, `tester`,
   and `fact_checker`. Children can run in the background and report back
   unprompted when they finish.
 - **Execution modes**: switch an agent live between `normal`, `plan` (read-only,
@@ -102,7 +102,7 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   and activates only what it needs via `search_tools` / `load_tools`, so a large
   registry costs no context until it is used.
 - **Filesystem**: `read_file`, `grep`, and `glob_files` as always-on core tools,
-  plus ask-gated `write_file` / `edit_file`. Pure stdlib, identical on Windows and
+  plus `write_file` / `edit_file`, which the permission policy can gate. Pure stdlib, identical on Windows and
   POSIX, confined to the project root.
 - **Shell**: an optional `run_shell` that runs real commands on the host or in a
   Docker sandbox, with a cross-platform bash mode so pipes, quoting, and heredocs
@@ -127,11 +127,13 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 
 - **Tool permissions**: per-agent allow / deny / ask policy over tool and
   namespace globs. An `ask` triggers human-in-the-loop approval with
-  allow-once, allow-thread, or allow-always memory. `shell:*` ships
-  dangerous-default-deny.
+  allow-once, allow-thread, or allow-always memory. The `default` agent asks
+  before shell commands and writes. The specialists (`coder`, `researcher`,
+  `analyst`, `writer`) run the shell or file tools they have without asking; add
+  `ask` rules or `shell.mode: sandbox` to change that.
 - **Guardrails**: configurable input and output guards (regex injection, ML
   classifier, PII via Presidio, Llama Guard content safety), all YAML-driven.
-- **Hooks**: declarative lifecycle interception across ten events, with Python or
+- **Hooks**: declarative lifecycle interception across 25 events, with Python or
   shell callables and glob matchers. Powers permission gating, shell audit, and
   loop detection.
 - **Containment for autonomous agents**: agents that hold shell and write access
@@ -162,6 +164,9 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   and question modals, and four themes. Paints in about 1.6 seconds and is usable
   while the engine builds on a background thread; anything you type early is
   queued and runs in order.
+- **Steering and branching**: correct a running turn with `/steer`, edit what
+  waits in the `/queue`, branch a conversation with `/fork`, or ask a `/side`
+  question that is not saved.
 - **Slash commands** dispatched before the LLM, so they cost no model call and do
   not pollute the transcript.
 - **Human handoff and clarifying questions**: the agent can pause a turn for a
@@ -169,11 +174,113 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   answers back in.
 - **Local voice**: optional push-to-talk speech I/O with faster-whisper STT and
   Piper TTS, fully on-device, no cloud key required.
+- **Python SDK**: `create_agent()` runs the same engine in your own app, with
+  your tools, storage, and secret store.
 - **Headless and queued**: single-turn `-p` output (text or JSON), plus a
   background worker pool that survives restart.
 - **Observability**: Langfuse and LangSmith tracing, both optional.
 
 ## Environment variables
+
+### API keys are stored encrypted
+
+The setup wizard and `/settings` store provider API keys (`OPENROUTER_API_KEY`,
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `<LABEL>_API_KEY` for a custom
+provider) in `secrets.enc` in your ziro home (`~/.ziro`, or `$ZIRO_HOME`), not
+in `.env`. The file is AES-GCM encrypted; its key lives in your OS credential
+store (macOS Keychain, Windows Credential Manager, Secret Service on Linux).
+Keys are read when a client is built and never put in the process environment,
+so MCP servers and shell commands do not inherit them. Other values in `.env`,
+including API keys ziro does not use itself (such as one an MCP server reads),
+stay where they are.
+
+```bash
+ziro secrets set OPENROUTER_API_KEY   # hidden prompt, or piped on stdin
+ziro secrets list                     # names only, never values
+ziro secrets delete OPENROUTER_API_KEY
+ziro secrets migrate                  # move provider keys out of an existing ~/.ziro/.env
+```
+
+On a machine with no credential store (CI, containers, headless Linux), a key
+you save is written to `.env` in plaintext as before, and ziro warns at start
+with the fix: set `ZIRO_SECRETS_KEY` to the output of `ziro secrets keygen` in
+the environment ziro runs in, then run `ziro secrets migrate`. Keys exported as
+plain environment variables always take precedence. ziro never passes
+`ZIRO_SECRETS_KEY` on to child processes, and neither it nor
+`ZIRO_SECRET_STORES` can be set from a `.env` file.
+
+Each home keeps its own secrets, plugin secrets included, so two homes
+(`ZIRO_HOME=~/.ziro-work` and the default) can hold different keys for the same
+provider or plugin.
+
+**Other secret managers.** `ZIRO_SECRET_STORES` lists where ziro looks after the
+process environment, in order (default `file`, the encrypted store). Any other
+name is a Python package that registers a `ziro.secret_stores` entry point: a
+factory that takes the home directory and returns an object with
+`get(name) -> str | None` and `names() -> list[str]`. That is how an AWS
+Secrets Manager, Vault or 1Password source plugs in without ziro depending on
+its SDK, for example `ZIRO_SECRET_STORES=aws,file`. `ziro config doctor`
+reports a source that does not load.
+
+**Several homes.** `ziro --home work` runs on `~/.ziro-work` (or `--home PATH`),
+with its own settings, plugins and secrets. `ziro homes` lists the homes and
+their secret names, never values. Inside a session, `/secrets` lists, sets
+(hidden input) and deletes this home's secrets.
+
+**Keys reach child processes only by grant.** A user MCP server gets the OS
+basics, proxy settings and npm/virtualenv variables, plus the secrets its config
+names: `secrets: [GITHUB_TOKEN]`. `run_shell` gets the names in the agent's
+`shell.secrets` list, and the approval prompt shows them. Known secret values
+and common key shapes are replaced with `[secret:NAME]` in tool results, logs
+and Langfuse traces.
+
+**Upgrading: MCP servers that read a token from your environment.** Before
+this release a user MCP server inherited your whole environment, so a server
+that needed `GITHUB_PERSONAL_ACCESS_TOKEN` simply found it. Now it starts
+without it. To move a server:
+
+1. Run `ziro config doctor`. It lists every user stdio server that names no
+   `secrets` and no `env`.
+2. Store the value once: `ziro secrets set GITHUB_PERSONAL_ACCESS_TOKEN`.
+3. Grant it to the server in `settings.yaml`:
+
+   ```yaml
+   mcp:
+     servers:
+       github:
+         command: npx
+         args: [-y, "@modelcontextprotocol/server-github"]
+         secrets: [GITHUB_PERSONAL_ACCESS_TOKEN]
+   ```
+
+To keep the old behaviour while you migrate, add `inherit_env: true` to the
+server. It passes every environment variable, keys included; ziro logs a
+warning each session and the doctor keeps flagging it.
+
+**Embedding ziro (SDK).** The library never reads the encrypted file or the
+keyring. Pass a store and every key that agent reads comes from it, and only
+from it:
+
+```python
+class MyStore:
+    def get(self, name: str) -> str | None: ...   # e.g. fetch from your vault
+    def names(self) -> list[str]: ...
+
+agent = create_agent(secret_store=MyStore())
+```
+
+That covers the main model, summarizer, reflection, thread titles,
+guardrails, hook prompts and subagents. Without `secret_store=` an agent
+reads the process environment, or whatever store the host installed with
+`ziro.secrets.set_default_secret_store`.
+Sensitive plugin options are held only if the host installs a plugin secret
+store with `ziro.secrets.set_plugin_secret_store`; the ziro CLI installs the
+OS keyring. To read keys and plugin options the way the CLI does, call
+`ziro_cli.secrets_store.install()` once at startup.
+
+Any process running as your user can ask the credential store for the key, so
+the encryption protects a copied file, not a live session; the OS sandbox (F53)
+is what keeps agent commands away from the credential store.
 
 | Variable | Required | Purpose |
 |---|---|---|
@@ -186,6 +293,10 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 | `ZIRO_TIME_BUDGET` | No | Seconds this run may take. When set, every model call ends with a "time left" note, and a "finish now" one in the last 20%. A subagent counts down its own window instead: how long its parent waits for it (`subagents.timeout_s`), capped by the run's time left. For harnesses that kill the run at a deadline; unset in normal use |
 | `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables) |
 | `DATABASE_URL` | No | Enables the production PostgreSQL + pgvector backends |
+| `ZIRO_SECRETS_KEY` | No | The secret store key (urlsafe base64 of 32 bytes, from `ziro secrets keygen`) for a machine with no OS credential store. Process environment only |
+| `ZIRO_SECRET_STORES` | No | Secret sources to read after the environment, in order (default `file`); other names are `ziro.secret_stores` entry points. Process environment only |
+| `ZIRO_SECRETS_KEY_SOURCE` | No | Where the secret store key comes from: `keyring` (default), `passphrase` (scrypt, asked once per session), `env` (`ZIRO_SECRETS_KEY`), or a `ziro.key_sources` entry point (KMS, Vault). Process environment only |
+| `ZIRO_SECRETS_PASSPHRASE` | No | The passphrase for `ZIRO_SECRETS_KEY_SOURCE=passphrase` in scripts; removed from the environment at startup. Process environment only |
 | `ZIRO_STRICT_SECURITY` | No | Force-inert all dangerous plugin components, fail-closed |
 | `ZIRO_PLUGIN_DIRS` | No | Absolute plugin folders or `.zip` files to load for the session (what `--plugin-dir` sets); relative entries are ignored |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | No | Langfuse observability |
@@ -252,6 +363,8 @@ package: drop files under `~/.ziro/agents/<id>/`.
 - Architecture, subsystem internals, and development setup:
   [CONTRIBUTING.md](https://github.com/hRupanjan/ziro/blob/master/CONTRIBUTING.md)
 - Source and issues: [github.com/hRupanjan/ziro](https://github.com/hRupanjan/ziro)
+- What comes next: [ROADMAP.md](https://github.com/hRupanjan/ziro/blob/master/ROADMAP.md)
+- Reporting a vulnerability: [SECURITY.md](https://github.com/hRupanjan/ziro/blob/master/SECURITY.md)
 
 ## License
 

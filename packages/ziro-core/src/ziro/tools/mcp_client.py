@@ -127,19 +127,49 @@ _PLUGIN_DIRS_ENV = "ZIRO_PLUGIN_DIRS"  # = ziro.plugins.inline.ENV_VAR; not impo
 _HELPER_MAX_OUTPUT = 1_000_000  # chars of stdout; more fails closed
 
 
+_USER_SERVER_PREFIXES = ("NPM_CONFIG_", "NVM_", "PNPM_", "BUN_", "UV_")
+_USER_SERVER_ALLOW = frozenset({"VIRTUAL_ENV", "NODE_PATH", "PYTHONPATH", "CONDA_PREFIX", "JAVA_HOME", "GOPATH"})
+
+
+_WARNED_INHERIT: set[str] = set()
+
+
+def _warn_inherit_env(server: str) -> None:
+    if server not in _WARNED_INHERIT:
+        _WARNED_INHERIT.add(server)
+        logger.warning("MCP server {} runs with inherit_env: true and gets every environment variable, "
+                       "keys included; list the ones it needs under secrets: instead", server)
+
+
 def _child_env(cfg: Mapping[str, object]) -> dict[str, str]:
     """The environment of a stdio MCP server; the server's own ``env`` wins.
 
-    A user-configured server gets the full environment (``npx`` needs PATH, npm config, APPDATA on
-    Windows), less the session's ``--plugin-dir`` list. A PLUGIN's server gets the allowlist a hook, an
-    LSP server and a monitor get: provider keys and every ``ZIRO_*`` setting stay out, only its own
-    declared ``env`` (user options expanded) comes in."""
-    if cfg.get("plugin_id") is not None:
-        from ziro.hooks.cc import allowed_env
+    Every server gets the allowlist a hook, an LSP server and a monitor get (OS basics, locale,
+    proxy and CA settings): provider keys, tokens and every ``ZIRO_*`` setting stay out (F57 item 8).
+    A user-configured server also gets the npm and virtualenv settings ``npx``/``uvx`` need, and the
+    secrets its config grants by name (``secrets: [NAME]``). A PLUGIN's server gets only its own
+    declared ``env`` (user options expanded) on top."""
+    from ziro.hooks.cc import allowed_env
 
-        env = allowed_env()
-    else:
+    env = allowed_env()
+    if cfg.get("plugin_id") is None and cfg.get("inherit_env") is True:
+        # The pre-F57 behaviour, kept as an explicit opt-out for servers not yet moved to grants.
+        _warn_inherit_env(str(cfg.get("name") or cfg.get("command") or "?"))
         env = {k: v for k, v in os.environ.items() if k != _PLUGIN_DIRS_ENV}
+    elif cfg.get("plugin_id") is None:
+        env.update({k: v for k, v in os.environ.items()
+                    if k.upper().startswith(_USER_SERVER_PREFIXES) or k.upper() in _USER_SERVER_ALLOW})
+        granted = cfg.get("secrets")
+        if isinstance(granted, list):
+            from ziro.redact import add_names
+            from ziro.secrets import get_secret
+
+            add_names(granted)
+            for name in granted:
+                if isinstance(name, str) and (value := get_secret(name)):
+                    env[name] = value
+                else:
+                    logger.warning("MCP server secret grant {!r} has no value in the secret store", name)
     extra = cfg.get("env")
     if isinstance(extra, Mapping):
         env.update(extra)
@@ -255,10 +285,8 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
             # a bundled server: the extraction is verified again here, at the
             # seam that spawns the process
             await asyncio.to_thread(_verify_bundle_at_spawn, bundle)  # a full re-hash: off the graph loop
-        # Pass the full current environment so the subprocess (e.g. npx) has
-        # access to PATH, npm config, APPDATA, etc. — the MCP SDK's default
-        # get_default_environment() strips too many vars and can cause process
-        # startup failures on Windows. User-specified env overrides are merged on top.
+        # The allowlist (PATH, npm config, APPDATA, ...) plus granted secrets, not the SDK's
+        # get_default_environment(), which strips too much on Windows; see _child_env.
         env = _child_env(cfg)
         stdio: StdioConnection = {
             "transport": "stdio",

@@ -9,31 +9,29 @@ updated when they do. For what has already shipped, see the
 
 ## Now
 
-- **Cross-OS sandbox.** Run every shell command, background shell and plugin
-  monitor behind an OS sandbox: writes confined to the workspace, credential
-  directories unreadable, network off unless allowlisted. The `srt` backend for
-  Linux and macOS is in review; native backends follow.
-  [#202](https://github.com/hRupanjan/ziro/issues/202)
-- **Steer a running turn.** Correct the agent mid-turn with `/steer` instead of
-  waiting for it to finish, on top of a reworked message queue.
-  [#197](https://github.com/hRupanjan/ziro/issues/197)
-
-## Next
-
-- **Secrets out of the agent's reach.** API keys and tokens set through a
-  dialog or the CLI, stored encrypted outside any file the agent can read, and
-  used by Ziro on the agent's behalf.
-  [#196](https://github.com/hRupanjan/ziro/issues/196)
 - **Prompt caching for Claude models.** Send cache hints natively and through
   OpenRouter, and stop tool-list changes from invalidating the cache.
   [#208](https://github.com/hRupanjan/ziro/issues/208),
   [#209](https://github.com/hRupanjan/ziro/issues/209)
 - **Windows in CI.** Run the test suite on Windows for every pull request.
   [#175](https://github.com/hRupanjan/ziro/issues/175)
-- **Subagent approvals and steering.** Finish per-subagent approval gates, then
-  let you redirect a background subagent while it runs.
-  [#193](https://github.com/hRupanjan/ziro/issues/193),
+- **An easier sandbox.** The `srt` sandbox for Linux and macOS works today.
+  Next come simpler setup and running more than shell commands inside it.
+  Native backends follow later.
+  [#202](https://github.com/hRupanjan/ziro/issues/202)
+
+## Next
+
+- **Local guardrails that are quick to set up** and fast enough to leave on.
+  [#297](https://github.com/hRupanjan/ziro/issues/297)
+- **Subagent steering.** Redirect a background subagent while it runs.
   [#194](https://github.com/hRupanjan/ziro/issues/194)
+- **Programmatic tool calling.** The agent writes a short script that runs the
+  tool calls, and only the result returns to the model. Every call keeps its
+  permission checks. Optional, off by default.
+  [#296](https://github.com/hRupanjan/ziro/issues/296)
+- **Your own tools in the SDK.** Give them their own namespaces, or replace a
+  built-in one. [#243](https://github.com/hRupanjan/ziro/issues/243)
 
 ## Later
 

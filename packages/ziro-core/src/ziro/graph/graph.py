@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
 from loguru import logger
 
+from ziro.redact import Redactor
 from ziro.graph.nodes import (
     _schema_bytes,
     bound_tools,
@@ -57,6 +58,7 @@ if TYPE_CHECKING:
     from ziro.memory.models import MemoryConfig
     from ziro.modes.models import ModesConfig
     from ziro.permissions.models import PermissionPolicy
+    from ziro.secrets import SecretStore
     from ziro.spec import PluginConfig
     from ziro.sources import ProfileLike
 
@@ -70,6 +72,7 @@ def _build_compaction_node(
     model: str | None = None,
     provider: str | None = None,
     runner=None,
+    secret_store: "SecretStore | None" = None,
 ):
     """Construct the compaction node, or return None when disabled.
 
@@ -104,7 +107,8 @@ def _build_compaction_node(
     if cfg.strategy == "hybrid":
         summarizer = make_summarizer(
             get_summary_llm(
-                cfg, model, retry_cfg=profile.load_retry_config(), provider=_prov
+                cfg, model, retry_cfg=profile.load_retry_config(), provider=_prov,
+                secret_store=secret_store,
             ),
             cfg,
         )
@@ -152,7 +156,8 @@ def _build_compaction_node(
     )
 
 
-def _build_reflect_node(profile, store, model: str | None = None, provider: str | None = None):
+def _build_reflect_node(profile, store, model: str | None = None, provider: str | None = None,
+                        secret_store: "SecretStore | None" = None):
     """Construct the post-turn reflect_memory node, or return None when disabled.
 
     Mirrors ``_build_compaction_node``: resolves the per-agent memory policy and
@@ -170,7 +175,7 @@ def _build_reflect_node(profile, store, model: str | None = None, provider: str 
     reflector = make_reflector(
         get_reflection_llm(
             cfg, model or profile.model, retry_cfg=profile.load_retry_config(),
-            provider=provider or profile.provider,
+            provider=provider or profile.provider, secret_store=secret_store,
         ),
         cfg,
     )
@@ -180,7 +185,8 @@ def _build_reflect_node(profile, store, model: str | None = None, provider: str 
 
 
 def _extraction_llm(
-    profile: ProfileLike, cfg: MemoryConfig, model: str | None, provider: str | None
+    profile: ProfileLike, cfg: MemoryConfig, model: str | None, provider: str | None,
+    secret_store: "SecretStore | None" = None,
 ) -> LLMAdapter:
     """Clean, tool-free LLM for fact extraction, with provider and model resolved as ONE pair.
 
@@ -210,11 +216,13 @@ def _extraction_llm(
         reasoning_effort="none",
         temperature=0.0,
         retry_cfg=profile.load_retry_config(),
+        secret_store=secret_store,
     )
 
 
 def _build_memory_post_node(
-    profile: ProfileLike, store: BaseStore, *, model: str | None = None, provider: str | None = None
+    profile: ProfileLike, store: BaseStore, *, model: str | None = None, provider: str | None = None,
+    secret_store: "SecretStore | None" = None,
 ) -> tuple[GraphNode | None, ExtractFn | None]:
     """The post-turn ``memory_post`` node (C1's reflect node, then background extraction)
     and the extractor it uses, or ``(None, None)`` when memory is disabled.
@@ -222,7 +230,7 @@ def _build_memory_post_node(
     The extractor is ``None`` unless ``MemoryConfig.extract``: then the host's
     ``AgentSpec.extractor`` when set, else the default LLM extractor.
     """
-    reflect = _build_reflect_node(profile, store, model, provider)
+    reflect = _build_reflect_node(profile, store, model, provider, secret_store)
     if reflect is None:
         return None, None
     from ziro.memory.extract import make_llm_extractor, make_memory_post_node
@@ -232,7 +240,7 @@ def _build_memory_post_node(
     extractor: ExtractFn | None = None
     if cfg.extract:
         extractor = getattr(getattr(profile, "spec", None), "extractor", None) or make_llm_extractor(
-            _extraction_llm(profile, cfg, model, provider)
+            _extraction_llm(profile, cfg, model, provider, secret_store)
         )
     node = make_memory_post_node(
         reflect, provider=memory_provider_for(profile, store), cfg=cfg, profile=profile, extractor=extractor
@@ -457,6 +465,7 @@ def build_graph(
     register_interrupt_runner: bool = True,
     headless: bool = False,
     hook_runner: "HookRunner | None" = None,
+    secret_store: "SecretStore | None" = None,
 ):
     """Compile the agent graph.
 
@@ -589,7 +598,8 @@ def build_graph(
     # input rules the turn's own input passed.
     _backend_objs = getattr(profile, "guardrail_backend_objects", None)
     evaluator = GuardrailEvaluator.from_policies(
-        policies, extra_backends=_backend_objs() if callable(_backend_objs) else None
+        policies, extra_backends=_backend_objs() if callable(_backend_objs) else None,
+        secret_store=secret_store,
     )
 
     # modes_config resolved above (before core_tools) so the plan-gate core-tool
@@ -607,6 +617,7 @@ def build_graph(
     # dispatch node so each call is gated on its resolved qualified name.
     permission_policy = profile.load_permissions()
     runner.tool_source = registry.source_of
+    runner.secret_store = secret_store
     runner.tool_lookup, runner.tool_allowed = mcp_hook_access(registry, permission_policy, modes_config)  # `mcp_tool` hooks
     tool_node = make_dynamic_tool_node(
         core_tools,
@@ -617,12 +628,13 @@ def build_graph(
         permission_policy=permission_policy,
         store=store,
         modes_config=modes_config,
+        redactor=Redactor(secret_store),
     )
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---
     compaction_node = _build_compaction_node(
         profile, registry, core_tools, meta_tools, store,
-        model=model, provider=provider, runner=runner,
+        model=model, provider=provider, runner=runner, secret_store=secret_store,
     )
 
     from ziro.context.node import make_context_node
@@ -642,7 +654,8 @@ def build_graph(
     # Self-Improving Memory: one node on the terminal reply edge before END (reflection,
     # then background extraction). A genuine assistant reply routes through it; blocked
     # input and empty-reply fallback keep terminating at END (nothing worth keeping).
-    memory_post_node, extractor = _build_memory_post_node(profile, store, model=model, provider=provider)
+    memory_post_node, extractor = _build_memory_post_node(
+        profile, store, model=model, provider=provider, secret_store=secret_store)
     reply_end = "memory_post" if memory_post_node is not None else END
     if compaction_node is not None and extractor is not None:
         # Hand the span compaction drops to the extractor before it is lost.

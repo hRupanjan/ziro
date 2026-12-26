@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from ziro.runtime.turns import IndexMarker
+    from ziro.secrets import SecretStore
 
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
@@ -283,6 +284,8 @@ class TurnRunner:
     """Async context manager: heavy setup once, many turns. The TUI holds it open
     for a whole session; ``-p`` / ``chat_once`` open it for exactly one turn."""
 
+    secret_store: "SecretStore | None" = None  # F57; set per instance in __init__ (the class value serves bare test objects)
+
     def __init__(
         self,
         user_id: str,
@@ -304,8 +307,12 @@ class TurnRunner:
         output_style: str | None = None,
         monitors: bool = False,
         events: "EventChannel | None" = None,
+        secret_store: "SecretStore | None" = None,
     ):
         self.user_id = user_id
+        # F57: where this agent's API keys come from (the host's store); None is the process default.
+        # It lives here, not on the profile, because /agent replaces the profile.
+        self.secret_store = secret_store
         self.interactive = interactive
         self.events = events  # the Agent's lifecycle channel; None for the TUI, REPL, -p and queue jobs
         # A headless run (-p / chat_once) that must behave like the TUI: trusted
@@ -689,7 +696,8 @@ class TurnRunner:
         provider, model = self._resolve_provider_model()
         self.active_provider, self.active_model = provider, model
         if not self.model_override and not self.provider_override:
-            return get_agent_llm(self.profile, reasoning_effort=self.reasoning_effort)
+            return get_agent_llm(self.profile, reasoning_effort=self.reasoning_effort,
+                                 secret_store=self.secret_store)
         from ziro.compaction.window import resolve_output_budget
         from ziro.core.config import get_llm
 
@@ -699,6 +707,7 @@ class TurnRunner:
         return get_llm(
             model, max_tokens=max_out, reasoning_effort=self.reasoning_effort,
             provider=provider, retry_cfg=self.profile.load_retry_config(),
+            secret_store=self.secret_store,
         )
 
     async def _rebuild(self) -> None:
@@ -864,6 +873,7 @@ class TurnRunner:
             skills=getattr(self.profile, "skill_library", None),
             memory_write_kinds=profile_write_kinds(self.profile),
             ceiling=build_spawn_ceiling(self.profile),
+            secret_store=self.secret_store,
         )
         self.spawn_ctx = spawn_ctx
         register_subagent_tools(self._registry, spawn_ctx, self.profile)
@@ -872,7 +882,7 @@ class TurnRunner:
             registry=self._registry, profile=self.profile,
             model=self.active_model, provider=self.active_provider,
             headless=self._plugins_headless(),  # F33.5: unattended runs keep plugin hooks inert
-            hook_runner=hook_runner,
+            hook_runner=hook_runner, secret_store=self.secret_store,
         )
         self._config = self._build_config()
 
@@ -1698,6 +1708,7 @@ class TurnRunner:
                 task = asyncio.get_running_loop().create_task(maybe_title_thread(
                     self.thread_id, self.profile, title_from_content(human) if human is not None else "Recovered turn", reply,
                     provider=self.active_provider, model=self.active_model,
+                    secret_store=self.secret_store,
                 ))
                 _TITLE_TASKS.add(task)
                 task.add_done_callback(_TITLE_TASKS.discard)

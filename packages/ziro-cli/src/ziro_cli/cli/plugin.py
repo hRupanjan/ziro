@@ -341,7 +341,7 @@ def prompt_user_config(
                 break
             except uc.UserConfigError as exc:
                 say(printable_ascii(str(exc)))
-                if opt.sensitive and not uc.keyring_available():
+                if opt.sensitive and not uc.secret_store_available():
                     break  # no credential store: asking again cannot help
                 if last:
                     say(f"{key} was not changed")

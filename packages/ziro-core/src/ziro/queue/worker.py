@@ -286,6 +286,7 @@ class WorkerPool:
                             skills=binding.skill_library,
                             memory_write_kinds=profile_write_kinds(profile),
                             ceiling=build_spawn_ceiling(profile),
+                            secret_store=binding.secret_store,
                         ),
                         profile,
                     )
@@ -310,6 +311,7 @@ class WorkerPool:
                 graph = build_graph(
                     llm, self._store, self._cp, registry=registry, profile=profile,
                     headless=True,  # F33.5: background jobs keep plugin shell hooks inert
+                    secret_store=binding.secret_store if binding is not None else None,
                 )
 
             checkpoint = await graph.aget_state(cfg) if recovered else None

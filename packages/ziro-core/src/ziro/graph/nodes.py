@@ -8,7 +8,7 @@ import random
 import threading
 import time
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -1249,6 +1249,7 @@ def make_dynamic_tool_node(
     permission_policy=None,
     store: BaseStore | None = None,
     modes_config=None,
+    redactor: Callable[[str], str] | None = None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -1605,6 +1606,9 @@ def make_dynamic_tool_node(
                         from ziro.graph.interrupts import arequest_permission, request_permission
 
                         shown = redact_args(args)
+                        granted = ((getattr(tool_map.get(name), "metadata", None) or {}).get("granted_secrets"))
+                        if granted:  # F57 item 8: the user sees which secret values the command will get
+                            shown = {**shown, "secrets granted": ", ".join(map(str, granted))}
                         if git_kind is not None:
                             from ziro.core.paths import resolve_workspace_root
                             from ziro.permissions.git import change_summary
@@ -1832,16 +1836,18 @@ def make_dynamic_tool_node(
                 out_messages.append(ToolMessage(_MISROUTED_TOOL.format(qname), tool_call_id=call_id, status="error"))
                 continue
             except Exception as exc:
+                # F57: an exception message can quote a token (an HTTP error echoing a header)
+                exc_text = await asyncio.to_thread(redactor, str(exc)) if redactor is not None else str(exc)
                 if journal is not None and saved is None:
-                    await asyncio.to_thread(journal.failed, jkey, str(exc))
-                logger.warning("Tool '{}' raised {}: {}", name, type(exc).__name__, exc)
+                    await asyncio.to_thread(journal.failed, jkey, exc_text)
+                logger.warning("Tool '{}' raised {}: {}", name, type(exc).__name__, exc_text)
                 # Failure event: plugin PostToolUseFailure hooks see it, native and code hooks do not.
                 failed = await _runner.arun(HookEvent.post_tool, _hctx(
-                    HookEvent.post_tool, tool_args=copy.deepcopy(args), tool_result=str(exc), tool_error=True))
+                    HookEvent.post_tool, tool_args=copy.deepcopy(args), tool_result=exc_text, tool_error=True))
                 notices.extend(failed.notices)
                 out_messages.append(
                     ToolMessage(
-                        f"Error: {exc}" + (f"\n\n{data}" if (data := _hook_data([failed.context_text], max_tool_message_tokens, f"Error: {exc}")) else ""),
+                        f"Error: {exc_text}" + (f"\n\n{data}" if (data := _hook_data([failed.context_text], max_tool_message_tokens, f"Error: {exc_text}")) else ""),
                         tool_call_id=call_id, status="error")
                 )
                 continue
@@ -1901,7 +1907,11 @@ def make_dynamic_tool_node(
                 # model AND the ⎿ feed line. A raw non-message return (defensive) is
                 # flattened the same way.
                 raw = result.content if isinstance(result, ToolMessage) else result
-                text = _cap_tool_text(_tool_content_text(raw), max_tool_message_tokens)
+                # F57: secrets out before the cap, so a truncation cannot leave half a key behind
+                text = _tool_content_text(raw)
+                if redactor is not None:  # off the loop: a refresh reads every secret source
+                    text = await asyncio.to_thread(redactor, text)
+                text = _cap_tool_text(text, max_tool_message_tokens)
                 if data := _hook_data([pre_context, post.context_text], max_tool_message_tokens, text):
                     text += f"\n\n{data}"
                 if lsp_manager is not None and lsp_budget is not None and (lsp_block := await _lsp_after_tool(
@@ -1911,6 +1921,8 @@ def make_dynamic_tool_node(
                     room = (max(_HOOK_DATA_FLOOR_TOKENS, max_tool_message_tokens - len(text) // 4)
                             if max_tool_message_tokens and max_tool_message_tokens > 0 else None)
                     text += f"\n\n{_cap_tool_text(lsp_block, room)}"
+                if redactor is not None and text is not None:  # hook and LSP text appended above
+                    text = await asyncio.to_thread(redactor, text)
                 out_messages.append(ToolMessage(text, tool_call_id=call_id))
                 # a post_tool rewrite replaces `result` with plain text: the tool's own artifact is the media
                 art = getattr(result, "artifact", None) or getattr(tool_answer, "artifact", None)

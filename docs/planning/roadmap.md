@@ -2115,6 +2115,14 @@ soft F47.
 
 ---
 
+## 5j. Batch 11 (F60): programmatic tool calling
+
+### F60: Programmatic Tool Calling  *(Track D · optional, off by default)*
+
+**Full specification: [#296](https://github.com/hRupanjan/ziro/issues/296).** The agent writes a short script that runs the tool calls, and only the result returns to the model. Every call keeps its permission checks; approval is per call or per script.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -2188,6 +2196,7 @@ soft F47.
 > - F50: [#206](https://github.com/hRupanjan/ziro/issues/206)
 > - F19d: [#207](https://github.com/hRupanjan/ziro/issues/207)
 > - F59: [#259](https://github.com/hRupanjan/ziro/issues/259)
+> - F60: [#296](https://github.com/hRupanjan/ziro/issues/296)
 >
 
 > **Replan 2026-07-03:** rows 1–6 below (F1–F18) plus F24/F25/F26/F27 are
@@ -2234,6 +2243,7 @@ soft F47.
 > | 14 | F57 Secret Store Out of the Agent's Reach (per-`ZIRO_HOME` encrypted store, key in keyring) ([#196](https://github.com/hRupanjan/ziro/issues/196)) | B | 14 | — ; soft F53, F52 | L |
 > | 14 | F58 Message Queue Revamp + `/steer` ([#197](https://github.com/hRupanjan/ziro/issues/197)) | E | 14 | F13 (shipped); soft F47, F55 | L |
 > | 15 | F59 Agent Teams (lead, teammates, mailbox, shared task list) ([#259](https://github.com/hRupanjan/ziro/issues/259)) | D | 15 | F45, F58; soft F47 | XL |
+> | 15 | F60 Programmatic Tool Calling ([#296](https://github.com/hRupanjan/ziro/issues/296)) | D | 15 | runtime spike; soft F47, F57 | L |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and

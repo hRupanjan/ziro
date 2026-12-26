@@ -154,6 +154,11 @@ async def run(pattern: str, only: str | None, prefix: str, start: int,
 
 
 def main() -> None:
+    # F57: the CLI is a host like any SDK embedder. It decides where secret values come from (env,
+    # ZIRO_SECRET_STORES sources, the encrypted home store) before anything reads a key.
+    from ziro_cli.secrets_store import install as install_secret_store
+
+    install_secret_store()
     p = argparse.ArgumentParser(description="Replay ideal conversations through the agent")
     p.add_argument("--pattern", default="tmp/S*.json",
                    help="Glob of scenario JSONs (default: tmp/S*.json)")

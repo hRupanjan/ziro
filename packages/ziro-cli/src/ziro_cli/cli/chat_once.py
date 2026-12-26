@@ -155,6 +155,11 @@ async def status(user_id: str, job_id: str) -> dict:
 
 
 def main() -> None:
+    # F57: the CLI is a host like any SDK embedder. It decides where secret values come from (env,
+    # ZIRO_SECRET_STORES sources, the encrypted home store) before anything reads a key.
+    from ziro_cli.secrets_store import install as install_secret_store
+
+    install_secret_store()
     # Harden stdio to UTF-8: the JSON/reply we print below can carry non-latin
     # glyphs (e.g. "✓"), and Windows' default cp1252 stdout raises
     # UnicodeEncodeError on them. backslashreplace is a belt-and-braces fallback

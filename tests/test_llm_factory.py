@@ -14,7 +14,7 @@ def _fake_conn(monkeypatch):
     monkeypatch.setattr(
         OpenRouterConnection,
         "resolve",
-        lambda self: Connection(
+        lambda self, secret_store=None: Connection(
             api_key="k", base_url="https://example.invalid/v1", headers={}
         ),
     )
