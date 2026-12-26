@@ -1,0 +1,101 @@
+/* Frame layout. The scenes bring their own styles from apps/web. Colours mirror
+   apps/web/app/globals.css. */
+:root {
+  --neon: #c4f03c;
+  --neon-dim: #9fd11e;
+  --ink: #0e100f;
+  --ink-raised: #161917;
+  --ink-line: #232725;
+  --bone: #e8eae3;
+  --muted: #8a8f86;
+  --font-grotesk: "Space Grotesk";
+  --font-mono: "JetBrains Mono";
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; }
+body { margin: 0; background: var(--ink); color: var(--bone); font-family: "Space Grotesk", sans-serif; -webkit-font-smoothing: antialiased; }
+#root { position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--ink); }
+p { margin: 0; }
+.shot { position: absolute; inset: 0; overflow: hidden; }
+
+.cap { font-weight: 500; letter-spacing: -0.04em; line-height: 1.02; }
+.line { display: block; overflow: hidden; padding-bottom: 0.16em; margin-bottom: -0.16em; white-space: nowrap; }
+.line-in { display: block; }
+.note { margin-top: 0.9em; letter-spacing: 0; font-weight: 400; color: #a9aea5; }
+
+/* Same column, same art box, in every shot: the instrument never moves. */
+.inst { position: absolute; aspect-ratio: 640 / 600; }
+.scene .art, .scene .cap, .scene .panel { position: absolute; }
+.tui-body { padding-block: 0.8em; }
+.choice { white-space: nowrap; }
+
+.burst { position: absolute; left: 50%; top: 50%; }
+.cmd {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 0.5em 0.9em;
+  font-family: "JetBrains Mono";
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--bone);
+  background: var(--ink-raised);
+  border: 2px solid #4a504c;
+  border-radius: 8px;
+}
+.say { position: absolute; left: 0; right: 0; text-align: center; font-weight: 500; letter-spacing: -0.045em; line-height: 1; }
+.titles { position: absolute; }
+.name { color: #a9aea5; font-weight: 600; letter-spacing: -0.03em; }
+.claim { font-weight: 500; letter-spacing: -0.045em; line-height: 1; }
+
+#words { background: var(--bone); color: var(--ink); }
+.word { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 500; letter-spacing: -0.05em; }
+
+.card { position: absolute; }
+.url { font-weight: 500; letter-spacing: -0.045em; line-height: 1; }
+.install { font-family: "JetBrains Mono"; font-weight: 500; white-space: nowrap; background: var(--ink-raised); border: 1px solid #3a403c; border-radius: 10px; width: max-content; }
+.install i { font-style: normal; color: var(--neon); }
+.fine { color: #a9aea5; }
+
+/* ---------- 1920 x 1080 ---------- */
+[data-format="landscape"] .scene .art, [data-format="landscape"] .inst { left: 830px; top: 60px; width: 1024px; }
+[data-format="landscape"] .gimbal { font-size: 10.24px; }
+[data-format="landscape"] .scene .cap { left: 110px; top: 190px; font-size: 100px; }
+[data-format="landscape"] .note { font-size: 36px; }
+[data-format="landscape"] .scene .panel { left: 110px; top: 630px; width: 756px; font-size: 30px; }
+[data-format="landscape"] .cmd { font-size: 46px; }
+[data-format="landscape"] .say { bottom: 78px; font-size: 128px; }
+[data-format="landscape"] .titles { left: 110px; top: 250px; }
+[data-format="landscape"] .name { font-size: 56px; margin-bottom: 34px; }
+[data-format="landscape"] .claim { font-size: 112px; }
+[data-format="landscape"] .scene-wide .cap { position: absolute; left: 110px; top: 58px; font-size: 100px; }
+[data-format="landscape"] .scene-wide .tui { position: absolute; left: 110px; top: 196px; width: 1700px; font-size: 28px; }
+[data-format="landscape"] .word { font-size: 260px; }
+[data-format="landscape"] .card { left: 110px; top: 330px; }
+[data-format="landscape"] .url { font-size: 124px; }
+[data-format="landscape"] .install { margin-top: 48px; font-size: 26px; padding: 24px 30px; }
+[data-format="landscape"] .fine { margin-top: 34px; font-size: 32px; }
+[data-format="landscape"] #end .inst { left: 1004px; top: 115px; width: 906px; }
+[data-format="landscape"] #end .gimbal { font-size: 9.06px; }
+
+/* ---------- 1080 x 1920 ---------- */
+[data-format="portrait"] .scene .art, [data-format="portrait"] .inst { left: 20px; top: 500px; width: 1040px; }
+[data-format="portrait"] .gimbal { font-size: 10.4px; }
+[data-format="portrait"] .scene .cap { left: 80px; top: 110px; font-size: 104px; }
+[data-format="portrait"] .note { font-size: 38px; margin-top: 0.5em; }
+[data-format="portrait"] .scene .panel { left: 80px; top: 1490px; width: 920px; font-size: 36px; }
+[data-format="portrait"] .cmd { font-size: 34px; }
+[data-format="portrait"] .say { bottom: 280px; font-size: 92px; }
+[data-format="portrait"] .titles { left: 80px; top: 96px; }
+[data-format="portrait"] .name { font-size: 56px; margin-bottom: 26px; }
+[data-format="portrait"] .claim { font-size: 112px; }
+[data-format="portrait"] .scene-wide .cap { position: absolute; left: 60px; top: 330px; font-size: 88px; }
+[data-format="portrait"] .scene-wide .tui { position: absolute; left: 40px; top: 520px; width: 1000px; font-size: 32px; }
+[data-format="portrait"] .scene-wide .lanes { --lane: 3em; }
+[data-format="portrait"] .scene-wide .ghost { width: 0; color: transparent; }
+[data-format="portrait"] .word { font-size: 190px; }
+[data-format="portrait"] .card { left: 0; right: 0; top: 1390px; display: grid; justify-items: center; }
+[data-format="portrait"] #end .inst { top: 330px; }
+[data-format="portrait"] .url { font-size: 116px; }
+[data-format="portrait"] .install { margin-top: 48px; font-size: 27px; padding: 26px 30px; }
+[data-format="portrait"] .fine { margin-top: 34px; font-size: 34px; }
