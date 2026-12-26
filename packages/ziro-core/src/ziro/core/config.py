@@ -26,14 +26,13 @@ def _load_env() -> None:
 
 _load_env()
 
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-
-
 def get_api_key() -> str:
-    """The CURRENT key — re-read from os.environ so an in-session key change
-    (/settings, F28) takes effect on the next LLM (re)build. Falls back to the
-    import-time constant."""
-    return os.getenv("OPENROUTER_API_KEY", OPENROUTER_API_KEY)
+    """The CURRENT OpenRouter key: the process env, then the home's secret store (F57),
+    re-read on every call so an in-session key change (/settings, F28) takes effect on
+    the next LLM (re)build."""
+    from ziro.secrets import get_secret
+
+    return get_secret("OPENROUTER_API_KEY")
 
 
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
@@ -66,10 +65,10 @@ def provider_api_key(provider: str) -> str:
     """The current API key for ``provider`` (re-read from env at call time).
     ``provider`` may be a built-in or a dynamic custom label (resolved via
     ``provider_env``)."""
+    from ziro.secrets import get_secret
     from ziro.state.env_store import provider_env
 
-    entry = provider_env(provider)
-    return os.getenv(entry["key"], "")
+    return get_secret(provider_env(provider)["key"])
 
 
 def missing_provider_key(agent: str | None = None) -> str | None:

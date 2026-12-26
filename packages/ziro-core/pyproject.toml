@@ -50,6 +50,7 @@ dependencies = [
     "cattrs>=23.2,<27",  # lsprotocol's converter: a future major must not break installed wheels
     "regex>=2024,<2027",  # hook matcher search timeout (ziro.hooks.cc); a calendar-versioned dist, so cap the year
     "keyring>=25.6,<27",  # OS credential store for sensitive plugin userConfig values (spec D12)
+    "cryptography>=46,<52",  # AES-GCM for the F57 secret store (secrets.enc)
     "jsonschema>=4.23,<5",  # response_format validation (subagents/structured.py)
     "tzdata>=2024.1; sys_platform == 'win32'",  # zoneinfo has no system tz database on Windows (context/env.py TZ)
 ]

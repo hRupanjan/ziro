@@ -548,6 +548,11 @@ async def chat(
             for line in await asyncio.to_thread(
                     marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True):
                 console.print(line, style="dim", markup=False)
+            from ziro.state.env_store import plaintext_key_notice
+
+            secret_notice = await asyncio.to_thread(plaintext_key_notice)
+            if secret_notice:  # F57: keys still in plaintext, and the command that encrypts them
+                console.print(secret_notice, style="yellow", markup=False)
             # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
             # show its prior chat history so resuming isn't indistinguishable from
             # starting over. A no-op on an empty/unknown thread.
@@ -1530,6 +1535,11 @@ def main() -> None:
         from ziro_cli.cli.config import main as config_main
 
         raise SystemExit(config_main(argv[1:]))
+    if argv and argv[0] == "secrets":
+        # F57: `ziro secrets {list|set|delete|migrate|keygen}` for the current home's encrypted store.
+        from ziro_cli.cli.secrets import main as secrets_main
+
+        raise SystemExit(secrets_main(argv[1:]))
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).

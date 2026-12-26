@@ -1,6 +1,8 @@
 """F28 — wizard + picker screens (Textual Pilot)."""
 from __future__ import annotations
 
+from ziro.secrets import default_store
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -206,7 +208,7 @@ async def test_wizard_key_validated_then_skip_all(iso, monkeypatch):
         await pilot.press("ctrl+a")         # "skip all & start"
         await pilot.pause()
     assert app.result is True
-    assert env_store.read_env_file()["OPENROUTER_API_KEY"] == "sk-or-abc"
+    assert default_store().get("OPENROUTER_API_KEY") == "sk-or-abc"
 
 
 async def test_wizard_invalid_key_blocks(iso, monkeypatch):

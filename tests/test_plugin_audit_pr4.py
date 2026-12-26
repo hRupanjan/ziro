@@ -186,9 +186,9 @@ def test_remove_deletes_the_stored_secrets_and_options(tmp_path, memory_keyring)
     pid = res.plugin_id
     uc.set_value(pid, "TOKEN", "sk-live")
     uc.set_value(pid, "URL", "https://a.example")
-    assert (uc.KEYRING_SERVICE, f"{pid}:TOKEN") in memory_keyring.store
+    assert (uc.KEYRING_SERVICE, uc._secret_name(pid, "TOKEN")) in memory_keyring.store
     assert installer.remove(pid) is True
-    assert (uc.KEYRING_SERVICE, f"{pid}:TOKEN") not in memory_keyring.store
+    assert (uc.KEYRING_SERVICE, uc._secret_name(pid, "TOKEN")) not in memory_keyring.store
     assert pid not in json.loads(_config_file().read_text(encoding="utf-8"))
     # a later plugin under the same id starts empty
     res = installer.install(str(src), consent=lambda m: "install")
@@ -320,7 +320,7 @@ def test_argv_values_never_reads_the_keyring(memory_keyring, monkeypatch):
     assert uc.argv_values("mkt/lf") == {"URL": "https://a.example"}
     assert reads == []
     uc.option_env("mkt/lf")
-    assert reads == ["mkt/lf:TOKEN"]  # option_env: once
+    assert reads == [uc._secret_name("mkt/lf", "TOKEN")]  # option_env: once
 
 
 # ---- minors ----

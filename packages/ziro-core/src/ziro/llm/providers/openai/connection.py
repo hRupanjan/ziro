@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from ziro.llm.models import Connection
+from ziro.secrets import get_secret
 
 
 class OpenAIConnection:
@@ -16,7 +17,7 @@ class OpenAIConnection:
 
     def resolve(self) -> Connection:
         return Connection(
-            api_key=os.getenv("OPENAI_API_KEY", ""),
+            api_key=get_secret("OPENAI_API_KEY"),
             base_url=os.getenv("OPENAI_BASE_URL") or None,
             headers={},
         )

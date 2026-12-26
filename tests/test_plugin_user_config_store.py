@@ -13,6 +13,7 @@ from ziro.plugins.user_config import (
     KEYRING_SERVICE, UserConfigError, code_values, describe_options, get_values, is_configured,
     keyring_available, mark_configured, markdown_values, missing_required, needs_prompt,
     option_env, parse_user_config, set_value, unset_value)
+from ziro.plugins.user_config import _secret_name
 
 SCHEMA = {
     "TOKEN": {"type": "string", "title": "Token", "description": "d", "sensitive": True, "required": True},
@@ -58,7 +59,7 @@ def test_non_sensitive_stored_typed(plugin):
 
 def test_sensitive_goes_to_keyring_never_disk(plugin, memory_keyring):
     set_value("mkt/lf", "TOKEN", "sk-123")
-    assert memory_keyring.store[(KEYRING_SERVICE, "mkt/lf:TOKEN")] == "sk-123"
+    assert memory_keyring.store[(KEYRING_SERVICE, _secret_name("mkt/lf", "TOKEN"))] == "sk-123"
     assert "sk-123" not in _config_file().read_text(encoding="utf-8")
     assert "TOKEN" not in get_values("mkt/lf", include_sensitive=False)
     assert get_values("mkt/lf", include_sensitive=True)["TOKEN"] == "sk-123"
@@ -144,7 +145,7 @@ def test_unset(plugin, memory_keyring):
     set_value("mkt/lf", "MAX", "7")
     unset_value("mkt/lf", "TOKEN")
     unset_value("mkt/lf", "MAX")
-    assert (KEYRING_SERVICE, "mkt/lf:TOKEN") not in memory_keyring.store
+    assert (KEYRING_SERVICE, _secret_name("mkt/lf", "TOKEN")) not in memory_keyring.store
     assert get_values("mkt/lf", include_sensitive=True)["MAX"] == "20000"
 
 
@@ -260,7 +261,7 @@ def test_unset_sensitive_when_absent_is_quiet(plugin, memory_keyring):
     set_value("mkt/lf", "TOKEN", "sk-1")
     unset_value("mkt/lf", "TOKEN")
     unset_value("mkt/lf", "TOKEN")
-    assert (KEYRING_SERVICE, "mkt/lf:TOKEN") not in memory_keyring.store
+    assert (KEYRING_SERVICE, _secret_name("mkt/lf", "TOKEN")) not in memory_keyring.store
     assert "TOKEN" in missing_required(plugin)
 
 

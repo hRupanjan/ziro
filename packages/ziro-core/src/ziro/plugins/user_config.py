@@ -497,14 +497,35 @@ NO_CREDENTIAL_STORE = "No OS credential store is available"
 
 
 def _secret_name(plugin_id: str, key: str) -> str:
+    """The keyring account of a plugin secret: prefixed with the home id (F57), so two homes with the
+    same plugin keep separate secrets. Raises ``SecretStoreError`` when the home id file is unreadable."""
+    from ziro.core.paths import resolve_user_root
+    from ziro.secrets import home_id
+
+    return f"{home_id(resolve_user_root(), create=True)}:{plugin_id}:{key}"
+
+
+def _legacy_secret_name(plugin_id: str, key: str) -> str:
+    """The account used before F57, shared by every home."""
     return f"{plugin_id}:{key}"
 
 
 def _secret_get(plugin_id: str, key: str) -> str | None:
+    """Only called for an option this home's ``config.json`` marker lists, so an entry from before F57
+    is read (and copied to this home's name) only by a home that set the option itself."""
     try:
         import keyring
 
-        return keyring.get_password(KEYRING_SERVICE, _secret_name(plugin_id, key)) or None
+        name = _secret_name(plugin_id, key)
+        value = keyring.get_password(KEYRING_SERVICE, name)
+        if value is None:
+            value = keyring.get_password(KEYRING_SERVICE, _legacy_secret_name(plugin_id, key))
+            if value is not None:
+                try:
+                    keyring.set_password(KEYRING_SERVICE, name, value)
+                except Exception:  # noqa: BLE001, the value was read: a refused copy must not lose it
+                    logger.warning("plugin option {} could not be copied to this home's name", key)
+        return value or None
     except Exception:  # noqa: BLE001
         logger.warning("plugin option {} unreadable from the credential store", key)
         return None
@@ -621,9 +642,10 @@ def unset_value(plugin_id: str, key: str) -> None:
             try:
                 import keyring
 
-                name = _secret_name(plugin_id, key)
-                if keyring.get_password(KEYRING_SERVICE, name) is not None:  # an absent entry is already unset
-                    keyring.delete_password(KEYRING_SERVICE, name)
+                # the legacy name too: removing it is what unset did before F57
+                for name in (_secret_name(plugin_id, key), _legacy_secret_name(plugin_id, key)):
+                    if keyring.get_password(KEYRING_SERVICE, name) is not None:  # an absent entry is already unset
+                        keyring.delete_password(KEYRING_SERVICE, name)
             except Exception as exc:  # noqa: BLE001
                 failure = type(exc).__name__
         elif key in _held_keys(plugin_id):
@@ -656,10 +678,12 @@ def forget_plugin(plugin_id: str) -> None:
             import keyring
 
             for key in held:
-                try:
-                    keyring.delete_password(KEYRING_SERVICE, _secret_name(plugin_id, key))
-                except Exception:  # noqa: BLE001, an absent entry or a refusal: the marker goes either way
-                    logger.warning("plugin option {} could not be deleted from the credential store", key)
+                for name in (_secret_name, _legacy_secret_name):
+                    try:
+                        keyring.delete_password(KEYRING_SERVICE, name(plugin_id, key))
+                    except Exception:  # noqa: BLE001, an absent entry or a refusal: the marker goes either way
+                        if name is _secret_name:
+                            logger.warning("plugin option {} could not be deleted from the credential store", key)
         _update_store(lambda store: store.pop(plugin_id, None) is not None)
     except Exception:  # noqa: BLE001
         logger.debug("the plugin options could not be removed")

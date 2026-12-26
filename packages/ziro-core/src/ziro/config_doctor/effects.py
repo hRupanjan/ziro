@@ -34,6 +34,8 @@ def narrow_only(layer: str | None) -> str:
 
 SHADOWED = "Not read: settings.yaml in the same folder defines this section."
 THEME_SKIPPED = "Theme skipped."
+SECRET_PLAINTEXT = "Still used, but stored in plaintext."
+SECRETS_UNREADABLE = "Every key in this secret source reads as unset."
 THEME_COLOUR = "The built-in Ziro colour is used for this slot."
 DUPLICATE = "The earlier value is ignored."
 MODELS_YAML = "File ignored; tiers and capability overrides come from env and defaults."
