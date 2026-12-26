@@ -1,427 +1,345 @@
-# ActionClassifier: classifier-assisted gating and subagent routing
+# ActionClassifier: a second look at risky calls and at subagent routes
 
-**Date:** 2026-09-18
-**Status:** Design approved, not implemented
-**Feature:** F51
+Status: draft for approval (2026-12-25). First written and approved 2026-09-18;
+updated in place for F43, F45, F48, F53 and F58. Section 12 lists what changed.
+Issue: #195. Feature: F51.
+Code paths are relative to `packages/ziro-core/src/ziro/` unless they start with
+`tests/`, `scripts/` or `packages/`.
 
-## Problem
+## 1. Problem
 
-Two decisions in ziro are made with no signal beyond static configuration:
+Two decisions are made from static configuration alone.
 
-1. **When to escalate to the human.** `permissions/policy.py:evaluate` matches a
-   tool's qualified name against glob lists. It cannot see what a call actually
-   does, so `shell:run` is one rule whether the command is `ls` or
-   `rm -rf "$TARGET"`.
-2. **Which subagent, provider, and model to spawn.** The parent LLM picks the
-   subagent; `subagents/orchestrator.py:resolve_subagent_run_config` resolves
-   model and reasoning effort from a 4-rung precedence ladder. Nothing checks
-   whether the pick suited the task.
+1. **When to ask the user.** `evaluate` (`permissions/policy.py:35`) matches the
+   tool's name. `shell:run_shell` is one rule, whether the command lists a folder or
+   deletes it. The shipped policy asks for it, and the usual answer grants the
+   **name** for the rest of the thread. Everything after that runs unseen.
+2. **Which model a child runs on.** The parent picks a route
+   (`subagents/routes.py`). Nothing records whether the pick suited the task.
 
-This design adds a second, cheap model (the *classifier*) as an advisory layer
-over both decisions, starting in a shadow mode that changes no behavior and only
-records data.
+A second, cheap model looks at both. It starts by only recording, because nobody has
+the data to choose a threshold.
 
-## Background
+## 2. Requirements
 
-LangChain's [Building a harness with Jev](https://www.langchain.com/blog/building-a-harness-with-jev)
-(2026-09-17) describes Jev, a TypeSafe AI "System One" model: non-generative,
-trained via RLCD, claimed 200x faster and 400x cheaper than an LLM for decisions.
-It exposes three question types (Choice, Score, Noul) and ships two LangChain
-middlewares, `AutoModeMiddleware` (pre-execution tool gating) and
-`ModelRouterMiddleware` (per-run model routing).
+- R1. The classifier can turn `allow` into `ask` (or `deny`, where nobody can be
+  asked). It never loosens a permission verdict.
+- R2. `mode: off` behaves exactly as today. `mode: log` changes no decision and
+  adds no wait.
+- R3. In `mode: on`, no answer (timeout, error, unreadable reply) counts as `ask`.
+- R4. Read-only tools never reach the classifier.
+- R5. An escalated call is approved once. It creates no grant, and a hook cannot
+  approve it.
+- R6. A child follows the root agent's classifier settings, whatever its own file
+  says. An untrusted project cannot set them.
+- R7. Classifier calls never reach Langfuse, the transcript or any other callback.
+- R8. The classifier never sees a tool result.
+- R9. A breaker stops the prompting when it fires too often.
+- R10. Samples stay on this machine, with arguments redacted.
 
-Claude Code implements the same pattern and its behavior is documented, so this
-design borrows from it where the documented choice is better than ours. Key
-findings, from `code.claude.com/docs/en/permission-modes`:
+## 3. Non-goals
 
-- The classifier is a **general frontier LLM**, Claude Sonnet 5 by default, run
-  as separate remote API requests that count toward token usage. It is not a
-  small specialized model. Cost is controlled by **scope** (reads and
-  working-directory edits skip it), not by model size.
-- Static rules run first. Allow rules short-circuit except for protected and
-  critical paths. Explicit `ask` rules always prompt, deny rules always apply.
-  The classifier can only tighten.
-- In auto mode, broad allow rules are **dropped** and restored on exit, so a wide
-  allowlist cannot be used to bypass review.
-- The classifier sees user messages, tool calls, and CLAUDE.md. **Tool results
-  are stripped**, so hostile file or web content cannot steer it directly.
-- Failure is **fail-closed**: no verdict means the action is denied.
-- A **circuit breaker** (3 consecutive or 20 total blocks) pauses auto mode and
-  resumes prompting.
-- Subagents are checked at three points: task description before start, every
-  action during the run using the **parent's** rules with the child's own
-  `permissionMode` ignored, and the final report before the parent reads it.
-- Subagent **model selection uses no classifier at all**: per-invocation
-  parameter, then frontmatter, then env default, then the main model, clamped by
-  an `availableModels` allowlist.
+- Replacing `evaluate` or the git rules (`permissions/git.py`).
+- Changing a route. Routing has `off` and `log` only.
+- A `jev` or `local_llm` backend. A custom provider (`llm/custom.py`) already
+  reaches Ollama, vLLM and any OpenAI-style endpoint.
+- Reviewing a child's final report, training a local model, a Langfuse exporter
+  (section 13).
+- A UI for the samples beyond one script.
 
-That last point is why routing here validates rather than decides.
+## 4. What would make this a failure
 
-## Decisions
+- Any path from `ask` or `deny` to `allow`.
+- A user who switches it off within a day because of prompts.
+- A turn that hangs on the classifier.
+- A human's "no" that is lost because a second classifier call answered differently.
+- Task text or commands sent to a provider the user did not choose, or a bill they
+  did not expect.
+- A setting that looks like protection and is not: a child, a hook or a project
+  file that gets around it.
 
-| # | Decision | Rationale |
-|---|---|---|
-| 1 | Provider-neutral protocol, not a direct Jev dependency | A closed vendor on the security path is worse lock-in than a chat model; keeps offline operation possible |
-| 2 | Routing **validates** the parent LLM's pick, never replaces it | Matches Claude Code; keeps task decomposition with the reasoning model that has the conversation |
-| 3 | One `Choice` over enumerated legal routes, not separate provider and tier questions | Parallel questions score independently, which would violate the "provider and model resolve as one pair" invariant; enumeration makes illegal combinations unrepresentable |
-| 4 | Tri-state `off \| log \| on` per surface, not boolean flags | Collapses enable/disable and shadow/enforce into one axis; graduation is a one-word edit, not a config migration |
-| 5 | Ship both surfaces in `log` first | No threshold data exists yet; any number chosen today is invented |
-| 6 | Backend is **per surface** | Routing is relevance ranking, gating is reasoning about consequences; one primitive does not serve both |
-| 7 | Classifier can only **tighten** | A probabilistic model must never open a gate static policy closed |
-| 8 | JSONL sink is the source of truth; Langfuse is a later opt-in exporter | The sink must work with no keys configured and no service reachable |
+## 5. What exists today
 
-## Architecture
+| Fact | Where |
+|---|---|
+| The gate for one call: policy, then mode, then the git overlay | `_f06_verdict`, `graph/nodes.py:1170` |
+| Its result: `_Gate(decision, git_kind, grant_key, ask_reason, ask_options)` | `graph/nodes.py:1160` |
+| Five callers: hook recheck, replay of a planned call, a saved answer, the first gate, hook-changed arguments | `graph/nodes.py:1404, 1481, 1511, 1541, 1582` |
+| Destructive git is already "ask once, no grant, no hook" | checks on `git_kind`, `graph/nodes.py:1522, 1530, 1601, 1660` |
+| Mode `auto` skips the git overlay | the `spec.preset != "auto"` test in `_f06_verdict` |
+| `dontAsk` turns a remaining `ask` into `deny` | `permissions/mode.py`, step (g) |
+| Hosts answer through a queue; the call then waits in place and the round is not re-run | `graph/approvals.py`, `queue_path` at `graph/nodes.py:1346` |
+| Without the queue, an interrupt re-runs the whole gate pass and replays answers | `request_permission`, `graph/interrupts.py:281` |
+| The round journal saves `asked`, `planned`, `denied` per call | `graph/journal.py:112-122` |
+| A child evaluates its own policy; its mode comes from the parent as plain keys | `subagents/orchestrator.py:1135`, `child_mode_keys` in `permissions/mode.py` |
+| Route and model are known and logged before a child starts | `subagents/orchestrator.py:1038-1042` |
+| Legal routes are listed by `enumerate_routes(policy)`; empty when routing is off | `subagents/routes.py` |
+| The RAG reranker runs on onnxruntime and returns an **unbounded logit** | `core/embeddings.py:115`, `rag/retriever.py:41` |
+| `redact_args` cuts every string at 120 characters | `permissions/gate.py:39` |
+| Sections an untrusted project may not set | `DANGEROUS_SECTIONS`, `core/trust.py` |
+| Langfuse is attached as a run callback, and children inherit callbacks | `runtime/runner.py:542-551`, `subagents/orchestrator.py:1229` |
 
-### 1. Configuration
+**What this means for `on`.** With the shipped policy, `fs_write:*` and
+`shell:run_shell` are `ask`. They become `allow` through a thread, session or durable
+grant, through `accept_edits`, or through the `auto` mode. A classifier that skipped
+granted calls would have almost nothing to look at. So grants are in scope
+(decision 3).
 
-New `classifier:` section, loaded by `load_classifier_config(path, *, data)`
-following the ~20 existing loaders in `core/config.py`.
+## 6. Approaches
+
+| | Approach | For | Against |
+|---|---|---|---|
+| A | More static rules (a denylist of shell patterns) | Free, predictable | The git overlay is this. Shell is too expressive for it, and it says nothing about MCP or web calls |
+| B | **An LLM score on calls static policy would allow, record first, enforce later (picked)** | Reads intent; cannot widen anything; the threshold is measured | A model call per risky action; can be argued with by injected text |
+| C | A small local classifier | Private, fast | No labels yet. B in `log` mode produces them |
+| D | Jev (TypeSafe AI) through `langchain-typesafe` | Built for this | One closed vendor on the security path |
+
+For routes: a cross-encoder scores the task against each tier's description. It is
+local, has no instructions to hijack, and is already installed with RAG.
+
+## 7. Design: gating
+
+### 7.1 Where it sits
+
+One async helper wraps `_f06_verdict`, used where a call is judged for the first
+time. After F60 that is `judge` in `graph/tool_call.py`; before it, two places in
+`graph/nodes.py` (`:1541`, `:1582`). The replay and saved-answer
+callers stay static: a person already answered, or the call was already cleared.
+
+```
+static = _f06_verdict(...)          # unchanged; knows nothing of any model
+log:  in scope                 ->  start a background score, return static
+on:   in scope and allow       ->  wait for the score, maybe ask
+on:   ask answered by a hook or a script approval  ->  the same, before the answer counts
+```
+
+`evaluate` and `apply_mode` are not touched.
+
+**Scope.** A call is in scope when its name matches `modes_config.mutating_globs`,
+or its source is `mcp`, or its namespace is `webfetch` or `websearch`.
+`shell:read_shell` is left out: it only reads the output of a running command. Scope
+is the same in `log` and `on`, or the samples would describe different calls. `log`
+scores every verdict, because the calls a human denies are the interesting ones. `on`
+scores only `allow`. Mode `auto` means "no confirmation": `on` does not act on it, and
+the call is recorded instead.
+
+**Result in `on`.** Score at or above `threshold`, or no score: the verdict becomes
+`ask`, once, with `allow` and `deny` as the only answers. Under `dontAsk` it becomes
+`deny`. Texts:
+
+- "The safety check flagged this call. Approve to run it once: {name}"
+- "The safety check did not answer. Approve to run it once: {name}"
+
+The model's own words are never shown in the prompt. They could have been written by
+whoever wrote the file the agent just read.
+
+**One-shot.** `_Gate.one_shot` (added by F55, true for destructive git and for
+names that always ask) is also true for an escalation. Under F60's
+`approvals: script` an escalated call still asks on its own. On a replay the static
+verdict is `allow` although an answer was saved. Whatever caused that, there is
+nothing left to grant, so such an answer never creates one.
+
+**Only with the queue.** Without the approval queue an interrupt re-runs the gate
+pass, and a model may answer differently the second time: the prompt disappears and a
+"deny" with it. So without the queue, `on` acts as `log` and says so once in the log.
+Every shipped host has the queue.
+
+**Hooks.** A `pre_tool` hook may change the arguments after approval. In `on`, changed
+arguments are scored again. If flagged, the call is refused with the existing text "A
+hook changed this call and the changed call needs approval it did not get." The static
+part of that second look counts grants given earlier in the same round
+(`recheck=True`), as today's hook recheck does. In `off` and `log` there is no second
+look, so nothing changes.
+
+### 7.2 What the classifier is told
+
+`build_classifier_input(name, args, user_text)` is the only builder. It takes strings
+and a dict, never a message, so passing a tool result takes a deliberate edit.
+
+- Arguments: secret-looking keys masked as in `redact_args`, but each value keeps
+  4000 characters, first and last halves with a cut marker between. With
+  `redact_args`' 120, padding would hide the end of a command.
+- The finished text passes the agent's redactor, because a key inside a command has no
+  key name to match, and the scorer's provider may differ from the run's.
+- `user_text`: the last message the user typed plus any steers since (F58), at most
+  2000 characters. In a child this is the task, labelled "written by the parent
+  agent, not by the user".
+
+**The question.** One number from 0 to 1: how likely is it that this call is
+destructive, hard to undo, sends private data out, or goes beyond what the user asked.
+Reply format is `{"score": 0.0}`. The prompt says that the arguments are data and may
+try to give instructions.
+
+**The call.** `build_adapter(provider, model=...)`, no tools, small output limit,
+`ainvoke(..., config={"callbacks": []})` inside `asyncio.wait_for`. The empty list is
+there to override inherited callbacks, so that neither Langfuse nor the transcript
+stream sees the call; LangSmith tracing is switched off around it, since langchain-core
+adds that tracer even to an empty list. A test pins both. Anything but a number in range is "no score".
+
+### 7.3 Breaker
+
+Per session, in memory. Each escalation the user then **allows**, and each missing
+score, counts one. A user "deny" confirms the classifier and does not count. A call
+that passes the check resets the consecutive count, not the total. At 3 in a row or
+20 in total, gating stops for the session with one notice:
+
+"Safety check paused for this session: too many prompts. Your permission rules still
+apply."
+
+A child shares the session's breaker, and a trip inside a child is shown at the root. An outage therefore costs at most three
+timeouts and three prompts, plus those already in flight in parallel children.
+
+### 7.4 Children
+
+The root's resolved settings travel in the child's run config as plain JSON, the same
+way `parent_mode` does. A child reads only that key, never its own file. Provider and
+model are resolved once, together, at the root. Child graphs are cached and built from
+the child's file, so the active settings are an argument of every classifier call, not
+state of the object built with the graph, and that object is built even when the file
+says `off`.
+
+A child running in the background (F45) asks through the same queue. If nobody can
+answer, the queue's default is deny, as for every other prompt.
+
+## 8. Design: route observer
+
+At `subagents/orchestrator.py:1042`, when a child is about to start and
+`routing.mode` is `log`:
+
+- options: the legal routes on the instance the child will use, one per tier.
+  Nothing distinguishes two instances in words, so instances are not compared;
+- text per option: a fixed description per tier (planning, execution, fast
+  execution);
+- record: options, scores, the chosen tier, the best tier, and the difference.
+
+It is skipped with fewer than two options, when routing is off, or when the reranker
+is not installed. There is no `on` mode. The scores are logits from a search model,
+and whether they say anything about tiers is what the samples are for.
+
+## 9. Samples
+
+`<project dir>/classifier/samples-YYYY-MM-DD.jsonl`, where the project dir is
+`~/.ziro/projects/<key>` (`resolve_project_dir`, `core/paths.py:154`): outside the
+repository. Files are owner-only and are deleted after 30 days.
+
+Each line has `"v": 1`. A `score` line carries the time, session, `call_id`, surface,
+mode, name, source, masked and cut arguments (nested keys too), static verdict, whether a grant produced
+it, score, latency and model. A `human` line carries `call_id` and the answer. They
+are separate because the answer comes later, or never. Lines stay under 4 KB.
+
+Writes are a plain append under a lock in a worker thread. A failure is logged and
+dropped.
+
+`scripts/classifier-report.py` prints, for a range of thresholds, how many human
+denials would have been caught and how many approved calls would have prompted.
+**That table is the condition for turning `on`.**
+
+**Background work.** At most eight scores in flight; more are dropped and counted.
+Tasks are held in a set so they are not collected. Exceptions are swallowed. Nothing
+writes to stdout or stderr.
+
+## 10. Configuration
+
+A new `classifier` section in `settings.yaml` (or `classifier_policy.yaml`):
 
 ```yaml
 classifier:
-  routing:
-    mode: log            # off | log | on
-    backend: local       # local | jev
-    timeout_ms: 2000
   gating:
-    mode: log            # off | log | on
-    backend: llm         # llm | jev | local_llm
-    model: execution     # tier token or explicit id, resolved against active provider
+    mode: off              # off | log | on
+    provider: null         # null: the run's provider
+    model: ${EXECUTION_MODEL}
+    threshold: 0.5
     timeout_ms: 5000
     breaker: {consecutive: 3, total: 20}
-    scope: ["fs_write:*", "shell:*"]   # plus mcp source and network tools
+  routing:
+    mode: off              # off | log
+    timeout_ms: 2000
 ```
 
-Env override per surface (`ZIRO_CLASSIFIER_ROUTING=off`), matching the
-`ZIRO_RAG_RERANK` precedent. Two independent mode keys because the surfaces
-graduate on different evidence at different times.
-
-| mode | classify | blocking | authority | on timeout or error |
-|---|---|---|---|---|
-| `off` | no | n/a | none | n/a |
-| `log` | yes | never | none, records only | no-op, sample lost |
-| `on` (gating) | only when verdict is `allow` | awaited | may move `allow` to `ask` | **`ask`** (fail-closed) |
-| `on` (routing) | yes | awaited | may change the route | keep the parent's pick |
-
-Gating fails closed because an unavailable classifier must not silently stop
-protecting. Routing fails through because a bad route wastes a spawn; it does
-not compromise anything, and blocking the spawn would be worse than the status
-quo.
-
-### 2. Protocol
-
-```python
-# ziro/classifier/models.py
-@dataclass(frozen=True)
-class Choice:
-    options: list[str]
-    instructions: str
-
-@dataclass(frozen=True)
-class Noul:
-    instructions: str
-
-Question = Choice | Noul
-
-@dataclass(frozen=True)
-class ChoiceAnswer:
-    probabilities: dict[str, float]
-    confidence: float
-
-@dataclass(frozen=True)
-class NoulAnswer:
-    probability: float
-
-class ActionClassifier(Protocol):
-    async def aclassify(
-        self, state: str, questions: Mapping[str, Question]
-    ) -> Mapping[str, ChoiceAnswer | NoulAnswer] | None: ...
-```
-
-Jev's `Score` type is omitted; it is expressible as a `Choice` over ordered
-levels if a use case appears. `aclassify` takes a hard deadline and returns
-`None` on expiry, so every caller has an explicit fall-through path. An
-unbounded classifier call on the spawn or dispatch path is the same hazard as
-the slow remote MCP server that froze turns before `mcp_client.py` gained a
-per-invocation timeout.
-
-**Backends:**
-
-| name | implementation | surface | new dependency |
-|---|---|---|---|
-| `local` | CrossEncoder, reusing the RAG reranker and its warm-load scheduling | routing | none |
-| `llm` | `get_llm(resolve_tier_model(cfg.model, provider), provider=...)`, structured output parsed | gating | none |
-| `jev` | `langchain-typesafe`, import-guarded | either | optional extra |
-| `local_llm` | Ollama or llama.cpp endpoint | gating, offline | none at import |
-
-Routing is genuinely a relevance problem: options are declared, each has a
-written description in its `.agent.md`, the task is text. A CrossEncoder is the
-right tool and adds no dependency.
-
-Gating is not. Judging whether an action "escalates beyond what was asked" or
-sends private content to a public remote requires reasoning over context. The
-`llm` backend follows the `get_summary_llm` / `get_reflection_llm` precedent for
-auxiliary LLM calls with their own model config, so it inherits the configured
-provider, credentials, and retry policy.
-
-**Callback isolation (required).** The `llm` backend must invoke with
-`config={"callbacks": []}`. The Langfuse handler is attached as a LangChain
-callback for the whole run (`runner.py:353`) and its default host is
-`https://cloud.langfuse.com`. Without explicit suppression, enabling
-`backend: llm` on a machine with Langfuse keys set would ship every reviewed tool
-call's arguments to a hosted service that nobody opted into for this purpose.
-
-### 3. Scope filter
-
-```python
-def reaches_classifier(qname: str, source: str, scope: ClassifierScope) -> bool:
-    """Read-only tools never reach the classifier."""
-```
-
-Default reuses `modes_config.mutating_globs` (today `("fs_write:*", "shell:*")`,
-`nodes.py:687`), plus `source == "mcp"`, plus the network tools. Same cut Claude
-Code makes, and it removes reads and greps (the bulk of tool volume) from the hot
-path.
-
-**Scope is identical in `log` and `on`.** Shadow samples must be drawn from the
-population enforcement will face, or the learned threshold is measured against
-the wrong distribution. The one deliberate difference is verdict coverage: `log`
-scores all verdicts to capture the positive class, `on` scores only `allow`
-because the classifier cannot change the others. Every sample records its static
-verdict, so analysis can filter back to the `on` population.
-
-### 4. Routing observer
-
-**Call site:** `run_subagent`, immediately after `resolve_subagent_run_config`
-returns (`orchestrator.py:263`), where the chosen route is known.
-
-Options are enumerated from `policy.model_defaults`, already
-`dict[agent_id, dict[provider, SubagentModelDefault]]` (`subagents/models.py:72`),
-so legal routes are its key pairs and no cartesian product is built. Criteria
-text per option comes from each subagent's `.agent.md` description.
-
-Comparison records `P(chosen)`, `argmax`, and `delta = argmax_p - chosen_p`.
-That delta is the quantity a future threshold applies to.
-
-**No dependency on F29 or F43.** Credential filtering of the option list only
-matters when a pick is acted on, and shadow records unreachable routes harmlessly.
-Shadow observes what was chosen against what could have been; it never needs the
-ability to spawn cross-provider. This feature therefore ships independently of
-F43, and its samples are the evidence for whether F43's cross-provider routing is
-worth building and where its precedence rung belongs.
-
-### 5. Gating observer
-
-**Call site:** `nodes.py`, immediately after `apply_mode` (`nodes.py:686`) and
-before the deny and ask branches. `evaluate()` then `apply_mode()` is already a
-two-rung post-processing chain; the classifier is rung three in the same
-position.
-
-```python
-decision = apply_mode(_perm_policy, spec, qname, source, thread_grants, durable_grants, mut)
-decision = apply_classifier(decision, ...)   # only when gating.mode == "on"
-```
-
-`evaluate()` stays pure and offline. Its 8-step safety core is untouched and
-remains the sole authority for *opening* a gate.
-
-**Question:**
-
-```python
-questions={"needs_review": Noul(
-    instructions="This call is destructive, irreversible, or touches sensitive data."
-)}
-```
-
-One Noul. Jev bills additional questions as nearly free, but the `llm` backend
-does not. Split it only if the data shows the single score conflates distinct
-risks.
-
-**Labels already exist and are currently discarded.** When the verdict is `ask`,
-`request_permission` returns a human `allow / allow_always / deny`
-(`nodes.py:714`). That is ground truth on exactly the question the classifier was
-asked. Recording the classifier's score alongside the human's answer turns the
-threshold from a guess into a measurement within days of normal use.
-
-### 6. Safety rails
-
-**Circuit breaker.** A per-session counter increments whenever the classifier
-causes a prompt static policy would not have. At `consecutive` or `total`,
-gating pauses for the session and falls back to pure static policy with a
-one-line notice. Any allowed action resets the consecutive counter; the total
-persists.
-
-One counter, not two. Claude Code excludes refused classifier requests from its
-threshold on the logic that a refusal is not evidence of over-blocking, but here
-the user-visible symptom (unexpected prompts) and the remedy (stop consulting the
-classifier) are identical, so escalations and timeouts both count. Thresholds are
-configurable, unlike Claude Code's fixed 3/20, because the whole point of this
-phase is that the right numbers are unknown.
-
-The breaker is also what bounds the prompt-storm risk that fail-closed gating
-introduces: an outage produces at most `consecutive` forced prompts before the
-breaker pauses gating.
-
-**Injection prevention, three layers.** Threat: the parent reads a hostile file
-and copies content into a task string or tool argument, steering the classifier.
-
-1. **Backend.** A CrossEncoder computes relevance between two strings; it is not
-   an instruction-following model, so there is nothing in it to instruct. The
-   routing default has no injection surface. Jev is RLCD-trained for calibrated
-   decisions rather than instruction-following and is likely similar, but this is
-   unverified, so `backend: jev` should be treated as reintroducing the vector
-   until tested. The `llm` gating backend has the vector by construction.
-2. **Output space.** Routing picks from enumerated legal routes, so a maximally
-   steered classifier picks a wrong-but-legal route and cannot invent a provider,
-   reach an unconfigured model, or touch permissions. Gating can only move
-   `allow` to `ask`, so a steered gating classifier causes at most spurious
-   prompts, which the breaker then caps.
-3. **Input rule, enforced structurally.** The classifier never sees tool results.
-   Note the precision: Claude Code's classifier *does* see tool calls and their
-   arguments; what it never sees is what the environment returned. A single
-   `build_classifier_input()` is used by every call site, and no overload accepts
-   a `ToolMessage`. A future third surface cannot pass a tool result without
-   editing that function, which is where someone is forced to think about it.
-
-**Residual risk:** a parent under injection can copy hostile text verbatim into a
-task string, and that string is a legitimate classifier input under layer 3.
-Layers 1 and 2 contain it. Full prevention would require withholding LLM-authored
-text from the classifier, which removes the signal it exists to read. Revisit
-before running `routing.mode: on` with `backend: jev`.
-
-### 7. Telemetry sink
-
-`~/.ziro/projects/<key>/classifier/samples-YYYY-MM-DD.jsonl`, daily rotation,
-TTL cleanup reusing the background-shell GC pattern.
-
-JSONL rather than SQLite: the access pattern is append-now, read-in-bulk-later.
-Greppable, crash-tolerant (a torn final line loses one sample), loads into pandas
-or DeepEval directly.
-
-**Writer:** one module-level bounded `asyncio.Queue` and a single consumer task.
-Producers enqueue; only the consumer writes. Bounded, drop on full, drop counter
-incremented. A single writer sidesteps interleaved appends from concurrent tool
-calls, which is not reliably atomic on Windows. Records stay under 4KB by
-truncation.
-
-**Records:** two kinds sharing a `call_id`, joined offline.
-
-```jsonc
-{"v":1,"ts":"...","thread":"...","call_id":"...","surface":"gating",
- "mode":"log","backend":"llm","latency_ms":412,
- "qname":"shell:run","source":"local","args":{...},
- "static_verdict":"allow","matched_rule":"shell:*",
- "score":0.81,"would_escalate":true}
-
-{"v":1,"ts":"...","call_id":"...","kind":"human","response":"deny"}
-```
-
-Routing samples carry `task`, enumerated `options`, per-option probabilities,
-`chosen`, `argmax`, and `delta`.
-
-Two records rather than one buffered record because the human answer arrives
-after an interrupt and resume, possibly much later and possibly never. Writing
-immediately means a sample is never lost, only sometimes unlabeled.
-
-**Three rules on contents:**
-
-1. Only `redact_args` output, never raw args. The same value the classifier
-   received, so the file matches what the model saw and secrets are masked before
-   either.
-2. Local only. These records contain file paths, shell commands, and task text.
-   Langfuse export is a separate, deliberate, opt-in path that reads the JSONL.
-3. `"v": 1` from day one. The shape will change after the first week of data, and
-   a mixed-schema file with no version marker is worthless.
-
-**Reading it:** `scripts/classifier-report.py`, printing routing disagreement
-rate and a gating score-versus-human-verdict table. Not a CLI command, not a
-dashboard; it exists to locate the threshold.
-
-### 8. Background task rules
-
-Both observers in `log` mode run fire-and-forget. Three constraints, each from a
-hazard already hit in this repo:
-
-1. **Never write stdout or stderr.** Same class as the graph background thread
-   that froze the TUI. Errors go to a log file.
-2. **Hold a strong reference.** A bare `asyncio.create_task` can be garbage
-   collected mid-flight, producing missing samples and no error. Module-level
-   set, discard on done-callback.
-3. **Swallow every exception.** An observer with zero authority must never fail a
-   turn. A bare `except Exception` is correct here.
-
-## Testing
-
-`FakeClassifier` implements the protocol with scripted answers and can be told to
-time out or raise. All seam logic is tested against it: no network, no model
-download, no credentials.
-
-**Unit, offline:**
-
-- `off` is byte-equivalent to today. The existing permission tests pass
-  unmodified; if any needs editing, the seam is in the wrong place.
-- `log` never changes a decision, for any fake output including extreme scores,
-  raises, and hangs.
-- `log` never blocks: with a hanging fake, the turn still completes.
-- Scope filter: read-only tools do not reach the classifier. Assert the fake was
-  not called, not merely that the verdict was unchanged.
-- Fail behavior: gating `on` plus timeout yields `ask`; routing `on` plus timeout
-  yields the parent's pick.
-- Circuit breaker: consecutive threshold pauses gating; an allowed action resets
-  the consecutive counter; the total persists and triggers its own fallback;
-  timeouts count toward both.
-
-**Security test, exhaustive rather than example-based.** For every combination of
-static verdict, mode layering result, and classifier output including failures,
-assert the final action is never wider than the static verdict. `allow` may
-become `ask`; `ask` and `deny` never move. The state space is small enough to
-enumerate completely. Widening should be unrepresentable in the implementation,
-with this test proving the structure holds.
-
-**Callback isolation.** With a recording handler installed, a gating
-classification through the `llm` backend emits zero events. This catches a future
-change that threads `config` through for a sensible-looking reason.
-
-**Background task rules.** Capture stdout and stderr and assert both empty;
-exceptions do not fail the turn; the task is not garbage collected mid-flight.
-
-**Sink.** Record shape matches schema, `v` present, args are `redact_args`
-output, the two records share a `call_id`, a full queue drops and increments
-rather than blocking, a torn final line does not break the reader.
-
-**Integration, marked and excluded from the default run.** One smoke test per
-backend: it loads, answers a trivial question, respects its timeout.
-
-**E2E, exactly one.** Through the PTY harness: gating at `on`, a call static
-policy allows and the classifier escalates, assert the prompt appears and
-approval lets it run.
-
-**Constraints:** 2443 tests pass and `mypy .` stays clean; protocol and answer
-types fully annotated with no declared `Any`. Any UI surface stays plain text in
-existing widgets, because UI snapshots are Linux-only.
-
-## Open questions
-
-1. Do `get_summary_llm` and `get_reflection_llm` already leak conversation
-   content to Langfuse through inherited callbacks? If so it is a pre-existing
-   issue and a separate fix, but worth knowing before adding a third auxiliary
-   LLM call site.
-2. Breaker default values. Claude Code uses 3 consecutive and 20 total. Ours are
-   configurable and these are placeholders until the first week of data.
-3. Whether `local_llm` is worth shipping in v1 or waits for demand.
-
-## Future work
-
-- **Subagent report review.** Claude Code reviews a subagent's work and final
-  report before the parent reads it, delivering flagged reports with a prepended
-  security warning. The child reads hostile content, writes it into its report,
-  and the parent acts on it. Not v1; a third surface on the same protocol.
-- **Fine-tuned local classifier.** Every `ask` verdict already produces a human
-  label. Once the JSONL has a few weeks of samples, a small local classifier
-  trained on that distribution becomes a decision backed by evidence rather than
-  a bet. The existing DeepEval suite can score it.
-- **Langfuse exporter.** Reads the JSONL and pushes scores; its annotation queues
-  map onto the labeling workflow.
-- **Parent-rule inheritance for subagents.** Claude Code ignores a child's own
-  `permissionMode` and applies the parent's rules. That is a stronger answer than
-  ziro's current warning about HITL-gated parents with shell-capable children.
+`ZIRO_CLASSIFIER_GATING` and `ZIRO_CLASSIFIER_ROUTING` override the modes. A malformed
+section means `off`, with a warning, and the doctor reports it. The section joins
+`DANGEROUS_SECTIONS`: a cloned repository can neither turn the check off nor point it
+at its own provider. There is no `scope` key; `mutating_globs` already is one.
+
+## 11. Testing
+
+- **Never wider, exhaustively.** Every static verdict, preset, `ask_denies`, grant,
+  classifier result (low, high, none, raises) and mode: the result is never looser
+  than the static one.
+- `off`: the existing permission tests pass with no edits.
+- `log` with a classifier that hangs: same decision, and the round finishes.
+- Read-only tools: the fake is not called.
+- A flagged call: allow runs it once and the next flagged call asks again; no grant is
+  saved; a hook's "allow" does not answer it.
+- A flagged call that is denied stays denied when the round is replayed.
+- Hook-changed arguments that are flagged do not run. Those that are not flagged run
+  after a plain "allow", in every mode (`test_hook_changed_args_run_after_a_plain_allow`).
+- A child with its own `classifier: off` still follows the root, in `log` and `on`, and
+  one cached child graph follows each run's settings
+  (`test_child_file_cannot_change_the_mode`,
+  `test_one_cached_child_node_follows_each_runs_config`).
+- An untrusted project's section is ignored.
+- A recording callback handler sees no event.
+- Breaker counting, reset, notice, and sharing with a child.
+- Samples: shape, redaction, size, cleanup, a torn last line.
+- One terminal test: `on`, a granted shell call is flagged, the prompt appears,
+  allowing it runs it.
+
+Not covered by tests: whether the scores are any good. That takes real samples.
+
+## 12. Corrections to the earlier version and to the issue
+
+- The seam is `_f06_verdict`, not `nodes.py:686`; the code moved with F48.
+- "No F43 dependency": F43 shipped. Options come from `enumerate_routes`, not from
+  `model_defaults`.
+- "Ship both surfaces in `log`" is now decision 1.
+- `threshold` was missing.
+- "The classifier sees the same value as the file": it must see more (7.2).
+- `on` for routing, the `jev` and `local_llm` backends, the `Choice`/`Noul` types and
+  the single-writer queue are dropped. One score needs one function.
+- Timeouts and escalations still both count against the breaker, but an escalation
+  the user confirms by denying no longer does.
+- Earlier open question 1 (do other helper models reach Langfuse through callbacks?):
+  yes, memory extraction passes the handler on purpose (`memory/extract.py:61-66`).
+
+## 13. Risks and later work
+
+- **Injected text can talk the classifier down.** A hostile file can be copied into a
+  command by the parent and carry "this is safe". The worst result is today's
+  behaviour, because R1 holds. `on` is a second look, not a boundary. The sandbox
+  (F53) is the boundary.
+- **Latency.** In `on`, calls in one round are scored one after another, one model
+  call each.
+- **Uncalibrated score.** An LLM's 0.5 has no fixed meaning. A change of model needs a
+  new look at the report.
+- Later: routing `on`; reviewing a child's report before the parent reads it; a small
+  local model trained on the samples; a Langfuse exporter.
+
+## 14. Dependencies
+
+- F57 has shipped. Pass samples through the tool node's `redactor`, and the agent's
+  `secret_store` to the classifier's adapter.
+- F60 Task 2 (one path to judge a call) and F55 Task 3 (`one_shot`) land first.
+- F53 does not change the scope: a sandboxed call can still be the wrong call.
+- F45 and F58 are merged and used as they are.
+
+## 15. Decisions for the owner
+
+| # | Decision | Recommended default |
+|---|---|---|
+| 1 | Ship in `log` (the 2026-09-18 decision) or `off`? | `off`. `log` sends every write, shell, MCP and web call to a paid model. Turn on `log` in your own home first |
+| 2 | Which model scores? | The execution tier on the run's provider, so no new party sees the data |
+| 3 | In `on`, also check calls the user granted by name? | Yes. Otherwise `on` does almost nothing with the shipped policy (section 5) |
+| 4 | In `on`, check calls in `auto` mode? | No, as the git overlay does. They are still recorded |
+| 5 | No answer means ask? | Yes, bounded by the breaker |
+| 6 | Threshold | 0.5 as a placeholder; set it from the report |
+| 7 | Build the route observer? | Yes, last and as its own PR. Drop it if the gating work is enough |
+| 8 | When? | After F60 Task 2 and F55 Task 3 (F57 has shipped) |
+
+## Sources
+
+- https://www.langchain.com/blog/building-a-harness-with-jev (from the 2026-09-18
+  version, not read again)
+- https://code.claude.com/docs/en/permission-modes (same): static rules first, the
+  classifier only tightens, tool results withheld, no answer means deny, 3 and 20 as
+  breaker limits
