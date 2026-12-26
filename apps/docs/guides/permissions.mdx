@@ -2,25 +2,120 @@
 title: "Tool permissions"
 description: "Gate every tool call behind a per-agent policy of allow, deny, and ask globs, with human approval and remembered grants."
 icon: "shield"
-keywords: ["permissions", "approval", "human in the loop", "deny", "ask"]
+keywords: ["permissions", "approval", "human in the loop", "deny", "ask", "modes"]
 ---
 
-Every tool call passes through a per-agent permission gate before it runs. This
-page will cover the `permissions` section of `settings.yaml` (was
-`permissions.yaml`) in full: the `default_action` verdict, the
-`deny` / `ask` / `allow` glob lists matched against qualified tool names, and the
-`dangerous_default_deny` list that ships as `["shell:*"]` so shell execution is
-default-deny the moment a shell tool registers. It will also cover the
-human-in-the-loop path (an `ask` verdict raises an approval interrupt rendered
-as a modal in the TUI and a prompt in the REPL, while headless runs auto-deny and
-fail closed), plus `remember_default_scope`, which decides whether an approval is
-remembered once, for the thread, or durably per user and agent.
+Every tool call passes through a per-agent permission gate before it runs. The
+gate answers `allow`, `ask` or `deny`. You set the rules in the `permissions`
+section of the agent's `settings.yaml`:
+
+```yaml
+permissions:
+  enabled: true
+  default_action: allow              # verdict when no rule matches
+  dangerous_default_deny: ["shell:*"]
+  deny: ["*:*delete*"]
+  ask: ["fs_write:*", "shell:run_shell"]
+  allow: ["rag:*", "shell:run_shell"]
+  mcp_default_ask: true              # MCP tools ask unless an allow rule matches
+  remember_default_scope: thread     # once | thread | always
+```
+
+Rules are globs matched against the qualified tool name, `namespace:tool`. See
+[Tools](/concepts/tools) for the names. When you override a shipped agent, a list
+you set **replaces** the shipped list, so repeat the entries you want to keep.
 
 <Note>
   The `permissions` section can widen authority, so it is **trust-gated**: a copy
   in an untrusted project layer is ignored wholesale (it falls through to the user
-  and bundled layers) until you trust the folder.
+  and bundled layers) until you trust the folder. See the
+  [trust gate](/guides/configuration#trust-gate).
 </Note>
+
+## How a verdict is reached
+
+The first match wins:
+
+1. `enabled: false` allows everything. The gate is off.
+2. A tool in `dangerous_default_deny` that no `allow` rule names is denied.
+3. A `deny` rule denies. No approval or `allow` rule overrides it.
+4. A remembered approval allows.
+5. An `ask` rule asks, even when an `allow` rule also matches.
+6. An `allow` rule allows.
+7. An MCP tool asks, unless `mcp_default_ask` is `false`.
+8. Everything else gets `default_action`.
+
+Because of step 2, a shell tool needs an `allow` rule before it can run at all.
+Add an `ask` rule as well to be asked first. That pair is how the shipped
+`default` agent handles `run_shell`.
+
+## Approval prompts
+
+An `ask` verdict pauses the turn and shows a prompt: a modal in the TUI, a
+question in the REPL. **Headless runs have nobody to answer, so an `ask` becomes
+a deny.**
+
+| Choice | What it covers |
+| --- | --- |
+| `allow` | This call. With `remember_default_scope: thread` (the default), also every later call of the same tool in this thread |
+| `allow_session` ("Allow for session") | Every call of this tool in this session, by every agent, until the thread is deleted |
+| `allow_always` | Every call of this tool from now on, for this user and agent |
+| `deny` | Refuses this call |
+
+Set `remember_default_scope: once` to make a plain `allow` cover a single call.
+Only choosing `allow_always` creates a permanent grant.
+
+<Warning>
+  An approval covers the **tool**, not the arguments you saw. If you answer
+  `allow` to one `run_shell` command under the default scope, later shell commands
+  in that thread run without asking. Only the git checks below still apply.
+</Warning>
+
+The prompt masks arguments whose names look like secrets and **cuts values longer
+than 120 characters**, so you may not see the end of a long command. When a shell
+command receives stored secrets, the prompt names them.
+
+A trusted plugin's permission hook can also answer a prompt with allow. That
+answer covers one call, and never a git command that can lose work.
+
+## What the shipped agents do
+
+| Agent | Shell | File writes |
+| --- | --- | --- |
+| `default` | Asks | Asks |
+| `researcher`, `coder`, `analyst` | **Runs without asking** | Runs without asking |
+| `writer` | Denied | Runs without asking |
+| `architect`, `product_manager` | Denied | Denied |
+
+MCP tools ask in all of them, unless an `allow` rule names the tool.
+
+A subagent is checked against its own policy. It never receives a shell or write
+tool that its parent is denied or would have to ask for, and its other prompts
+appear in the same approval queue. See [Subagents](/concepts/subagents).
+
+## Execution modes
+
+A mode is an overlay on the policy. Switch with `/mode <name>` or Shift+Tab, or
+start in one with `--mode <name>`. Of the shipped agents, only `default` and
+`coder` define modes:
+
+| Mode | Effect |
+| --- | --- |
+| `normal` | The policy as written |
+| `plan` | Denies file writes and shell. The agent presents a plan, and approving it leaves the mode |
+| `ask` | Confirms every file write and shell call, and remembers none of the answers |
+| `auto` | Runs without asking |
+
+<Warning>
+  `auto` lifts every ask, including the one for MCP tools, and skips both git
+  checks below, in the TUI and in `ziro -p --mode auto` alike. Your `deny` rules
+  still hold.
+
+  The `modes` section is **not** trust-gated. A project's own agent settings can
+  define modes and choose the one a new thread starts in, including `auto`, before
+  you trust the folder. In a project you do not know, read its `.ziro/` folder
+  before you start Ziro there.
+</Warning>
 
 ## Git commands
 
@@ -32,39 +127,35 @@ without asking:
   remembered: `git stash`, `reset --hard`, `checkout <path>`, `restore`,
   `switch --force`/`--discard-changes`, `clean -f`, `rebase`, `commit --amend`,
   `branch -D`, `push`, `worktree remove --force`, `submodule deinit -f`, and
-  similar. Switching to an existing local branch with `checkout` or `switch`
-  does not ask.
-- **A plain `git commit`** asks once per thread (or for good, with
-  `allow_always`).
+  similar. Switching branches with `switch` does not ask. Switching to an existing
+  local branch with `checkout` does not ask when `git checkout <branch>` is the
+  whole command; as part of a longer command, or in a persistent shell session, it
+  asks.
+- **A plain `git commit`** asks once per thread (or for the session with
+  `allow_session`, or for good with `allow_always`).
 
 An unrecognized git subcommand (such as an alias from your `.gitconfig`) also
 asks, since it could expand to anything. The check also looks inside scripts the
 command runs (`bash commit.sh`, `python fix.py`), inline code (`bash -c "..."`,
 `python -c "..."`), command substitution, and git run through another program
-(`watch git stash`, `find -exec git ...`). The
-prompt shows `git status` and `git diff --stat`, so you see what the command
-would touch, or says plainly when that could not be read. The `auto`
-execution mode skips both, in the TUI and in `ziro -p --mode auto` alike.
-
-A plugin language server's `lsp:*` tools read source on the agent's behalf, so a
-call is never more permitted than `read_file`: the stricter of the two verdicts
-(deny, then ask, then allow) applies in every mode, front end and subagent.
+(`watch git stash`, `find -exec git ...`). The prompt shows `git status` and
+`git diff --stat`, so you see what the command would touch, or says plainly when
+that could not be read.
 
 <Warning>
   This is a backstop, not a sandbox. It reads one command at a time, so it can
   miss git reached another way: a wrapper binary, code assembled at run time,
   or state an earlier command left behind (with `shell.session: persistent`, an
-  exported `GIT_PAGER` or a `cd` carries over to the next call). If an agent must never touch your history, deny `shell:*` for it
-  or run it in a sandbox.
+  exported `GIT_PAGER` or a `cd` carries over to the next call). If an agent must
+  never touch your history, deny `shell:*` for it.
 </Warning>
 
-<Note>
-  This page is in progress. The shipped `permissions` section for each agent is
-  fully commented and is the best reference until it lands. Legacy split
-  `permissions.yaml` files still resolve at each layer as an alternative.
-</Note>
+## Language server tools
+
+A plugin language server's `lsp:*` tools read source on the agent's behalf, so a
+call is never more permitted than `read_file`: the stricter of the two verdicts
+(deny, then ask, then allow) applies in every mode, front end and subagent.
 
 See [Configuration](/guides/configuration) for how the `permissions` section
-resolves across config layers, [Tools](/concepts/tools) for how tools are named and
-namespaced, and [Shell and files](/guides/shell-and-files) for the allow-plus-ask
-recipe the shipped agents use for `run_shell`.
+resolves across config layers, and [Shell and files](/guides/shell-and-files) for
+what an allowed shell command can reach.

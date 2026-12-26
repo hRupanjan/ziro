@@ -6,8 +6,8 @@ keywords: ["plugins", "marketplace", "trust", "consent", "claude code", "plugin_
 ---
 
 A plugin is a folder of components that fold into your running agent. Ziro reads
-the Claude Code plugin format directly, so plugins written for Claude Code work
-here without conversion.
+the Claude Code plugin format directly, so plugins written for Claude Code load
+here without conversion. A part that Ziro has no equivalent for is skipped.
 
 The system has three independent layers, and confusing them is the main source of
 "why is my plugin not showing up":
@@ -24,18 +24,48 @@ Enabled plugin components fold into the agent namespaced as
 `<plugin-id-last-segment>:<name>`. Native components always shadow a plugin
 component on a name clash.
 
-| Component | Source | How it appears |
-| --- | --- | --- |
-| Skills | `skills/**/SKILL.md` | Joins the skill index; found via `search_skills` and `/skills` |
-| Agents | `agents/*.md` | Spawn-only subagents, subject to the usual rights intersection |
-| Commands | `commands/*.md` | Prompt macros: `/<plugin>:<name> args` expands into a user message |
-| MCP servers | `.mcp.json` | Folded into the live MCP manager |
-| LSP servers | `lspServers` in `plugin.json`, `.lsp.json` | Language servers started lazily for the files they own: edit diagnostics and `lsp:*` tools (see below) |
-| Hooks | `hooks/hooks.json` | Mapped onto Ziro lifecycle events |
+| Component | Source | How it appears | Needs trust |
+| --- | --- | --- | --- |
+| Skills | `skills/**/SKILL.md` | Joins the skill index, and runs as `#<plugin>:<name>` | No |
+| Agents | `agents/*.md` | Spawn-only subagents, limited by the parent's rights | Only to widen its tools |
+| Commands | `commands/*.md` | `#<plugin>:<name> args` | Only for its shell blocks |
+| MCP servers | `.mcp.json`, `.mcpb` and `.dxt` bundles | Join the live MCP servers | stdio and bundles: yes. Remote: [see below](#what-runs-without-trust) |
+| LSP servers | `lspServers` in `plugin.json`, `.lsp.json` | Edit diagnostics and `lsp:*` tools | Yes |
+| Hooks | `hooks/hooks.json` | Mapped onto Ziro lifecycle events | Yes |
+| Monitors | `monitors/monitors.json` | Background commands whose output reaches the agent | Yes |
+| Programs | `bin/` | Added after your own `PATH` for shell commands, in host mode only | Yes |
+| Output styles | `output-styles/*.md` | Text added to the system prompt. Pick one with `/output-style` | Yes |
+| Themes | `themes/` | Listed in `/theme` | No |
 
-Prompt macros expand `$ARGUMENTS`, `$1`–`$9`, and `@file` references, then run as
-a normal turn. Macros whose body is a shell (`!bash`) command are filtered out:
-a command file is a prompt template, not an execution channel.
+A plugin can also set the agent's persona. The consent manifest shows this, and it
+applies only if you accept the full plugin.
+
+### Commands and skills
+
+Type `#` to run a plugin command or skill: `#git-helper:review src/app.py`. Typing
+`/git-helper:review` runs nothing; it only prints a hint to use `#`.
+
+The text of the command becomes your message. These placeholders are filled first:
+
+- `$ARGUMENTS` is everything you typed after the name.
+- `$0` is the first argument, `$1` the second, and so on. `$ARGUMENTS[0]` works too.
+- `@file` includes a file from the project, up to 64 KB.
+
+If the command uses none of the argument placeholders, your arguments are added at
+the end.
+
+A command can hold shell blocks that start with `!`. Their output goes into the
+message. They run only when the plugin is trusted, and only through the agent's own
+`run_shell` tool and [permissions](/guides/permissions): a deny stops the command,
+and an ask prompts you each time. An agent without a shell cannot run them. For an
+untrusted plugin the blocks are removed.
+
+### Monitors
+
+A monitor is a command that runs for the whole session and passes its output to the
+agent. It starts only when the plugin is trusted and active, in the TUI or REPL, and
+when the agent's policy allows `shell:run_shell` **without asking**. The shipped
+`default` agent asks, so monitors do not start there in its normal mode.
 
 ### LSP servers
 
@@ -70,9 +100,12 @@ no Ziro equivalent is skipped rather than guessed at.
 Ziro scans, in order:
 
 ```text
-<project>/.ziro/plugins        # native, this repo
-~/.ziro/plugins                # native, this machine
+the installed plugins ledger               # ziro plugin install
+<project>/.ziro/plugins                    # native, this repo
+~/.ziro/plugins                            # native, this machine
 ~/.claude/plugins/installed_plugins.json   # imported from Claude Code
+.claude/skills and .ziro/skills            # project and home, folders that hold a plugin.json
+--plugin-dir                               # this session only
 ```
 
 The Claude Code import is read-only: Ziro reads your existing installation and
@@ -87,41 +120,68 @@ This is the security spine of the whole system. Third-party plugin code can run
 shell commands and spawn subprocesses, so those capabilities are **inert until
 you explicitly trust the plugin.**
 
-During import, Ziro extracts a **grant** for each capability a plugin wants.
-Three grant kinds are treated as dangerous:
+During import, Ziro extracts a **grant** for each capability a plugin wants. These
+need your trust:
 
-| Grant | Emitted by | Why it is dangerous |
+| Grant | Asked for by | Why it is dangerous |
 | --- | --- | --- |
-| `shell_exec` | Each shell hook, each `!bash` command | Runs arbitrary commands on your machine |
-| `process_spawn` | Each stdio MCP server, each LSP server | Launches a long-lived subprocess |
-| `permission_widen` | A request for broader tool rights | Enlarges what the agent may do |
+| `shell_exec` | Hooks, shell blocks in commands, monitors, `bin/`, and header helpers of remote MCP servers | Runs commands on your machine |
+| `process_spawn` | stdio MCP servers, bundles, LSP servers | Launches a long-lived program |
+| `permission_widen` | Agents that ask for more tools, skills with `allowed-tools` | Enlarges what the agent may do |
+| `network` | Hooks that call a URL | Sends session data off your machine |
+| `prompt_grant` | Output styles | Adds text to every system prompt |
+| `remote_mcp` | Remote MCP servers of a `--plugin-dir` plugin | Connects without an install step |
 
-Network access and http/sse MCP servers are **not** dangerous grants. They
-surface without a trust decision, because they cannot execute local code.
+<Warning>
+  Trust is all or nothing, and it is not a sandbox. A trusted plugin's hooks,
+  servers and programs run on the host with your user's access, outside the
+  [shell sandbox](/guides/shell-and-files#run-commands-in-a-sandbox). Hooks and
+  servers get a reduced environment without your provider keys, but they can still
+  read your files.
+</Warning>
 
-Before anything installs, Ziro renders a consent manifest listing exactly what
-the plugin wants, and waits for your decision.
+### What runs without trust
 
-<Steps>
-  <Step title="Stage">
-    Clone or copy the plugin at a pinned ref, import it, and build the consent
-    manifest. Nothing is active yet.
-  </Step>
-  <Step title="Decide">
-    `install` records trust and enables everything. `safe_only` installs with the
-    dangerous parts inert. `cancel` discards the staged copy.
-  </Step>
-  <Step title="Commit">
-    Write the ledger entry and reload the registry.
-  </Step>
-</Steps>
+An installed plugin that you did not trust, for example with `--safe`, still adds
+its skills, agents, commands and themes to the agent. Their text can steer it.
+**Its remote (http or sse) MCP servers also connect**, unless they need a header
+helper. To stop all of it, disable the plugin.
+
+<Warning>
+  A plugin that a repository carries in one of the project folders above is found the
+  same way and is on by default, for an agent that permits plugins. Trusting the
+  folder is not required for these parts. Look for such folders before you start
+  Ziro in a repository you do not know, or limit plugins with an `allow` list.
+</Warning>
+
+### The consent prompt
+
+Before anything installs, `ziro plugin install` shows a manifest of what the plugin
+wants. When it has dangerous parts, it asks:
+
+```text
+Approve?  install / safe / cancel  [install]:
+```
+
+| Answer | Result |
+| --- | --- |
+| Enter, `install`, `trust`, `y` or `yes` | Installs and trusts the plugin |
+| `safe` | Installs with the dangerous parts inert |
+| Anything else, Ctrl+C or Ctrl+D | Cancels. Nothing is installed |
+
+A plugin with no dangerous parts gets a plain `Install? [Y/n]`.
+
+Off a terminal, with no flag, nobody can answer: **the plugin is installed with its
+dangerous parts inert**, and the command succeeds.
 
 ### Trust is content-hashed
 
 Trust is keyed on **plugin id plus a hash of its contents**. Edit any file in a
-trusted plugin (including via an update) and the hash drifts, which
-auto-revokes trust until you confirm again. A plugin cannot be trusted once and
-then quietly changed underneath you.
+trusted plugin, or update it, and the hash changes, which revokes trust until you
+consent again. The hash skips a `.git`, `node_modules` or `.mcpb-cache` folder at
+the root of the plugin. For an installed plugin Ziro removes shipped copies of the
+last two and rebuilds packages from the plugin's lockfile. A plugin loaded from its
+own folder that holds such content cannot be trusted.
 
 <Warning>
   Dangerous grants are **force-inert** under `ZIRO_STRICT_SECURITY`, and in every
@@ -131,8 +191,8 @@ then quietly changed underneath you.
   parts stay inert there as they do in the TUI.
 </Warning>
 
-Revoking is symmetric: remove the plugin, or disable it, and its hooks and stdio
-MCP servers stop being surfaced.
+To take trust back and keep the plugin, run `ziro plugin untrust <id>`. Removing or
+disabling the plugin also stops its hooks and servers.
 
 ## Installing
 
@@ -153,43 +213,69 @@ ziro plugin install acme:git-helper
 ```
 </CodeGroup>
 
-Two flags short-circuit the consent prompt, and both are decisions you are making
-in advance:
+Two flags answer the consent prompt in advance:
 
 | Flag | Meaning |
 | --- | --- |
 | `--yes` | Trust the plugin, including its dangerous grants |
-| `--safe` | Install with dangerous grants inert |
+| `--safe` | Install with dangerous grants inert. Wins over `--yes` |
 
-Without a flag, consent is interactive on a TTY and fails closed otherwise.
+A marketplace entry can name a command to run to fetch the plugin. That command
+always needs a typed yes at a terminal. `--yes` does not approve it, and it is
+refused off a terminal.
 
 ### Managing
 
 ```bash
 ziro plugin list
 ziro plugin info <id>
+ziro plugin trust <id>       # or untrust
 ziro plugin update <id>
+ziro plugin retrust <id>     # consent again after an update
+ziro plugin config <id>
+ziro plugin disable <id>     # or enable
 ziro plugin remove <id>
-ziro plugin enable <id>
-ziro plugin disable <id>
 ```
+
+`remove` also deletes the plugin's data, options, stored secrets and trust. Add
+`--keep-data` to keep them. See the [CLI reference](/reference/plugin-cli) for every
+flag.
+
+`update` fetches the marketplace again and compares versions. The same version
+counts as unchanged. A changed plugin with dangerous parts needs your consent again.
+
+### Plugin options
+
+Some plugins declare options. Set them with `ziro plugin config <id> --set
+KEY=VALUE`, or `/plugins config <id> KEY=VALUE` in chat. A sensitive option is asked
+for in a prompt, never on the command line, and is saved in the OS credential store.
+Without a credential store it cannot be saved.
 
 ## Marketplaces
 
 A marketplace is a registry of plugin listings, parsed from a Claude Code
-`marketplace.json`. Registered marketplaces live in a JSON file under your user
-root.
+`marketplace.json`.
 
 ```bash
 ziro plugin marketplace add <name> <source>
 ziro plugin marketplace list
 ziro plugin marketplace search <query>
 ziro plugin marketplace remove <name>
+ziro plugin marketplace auto-update <name> on
 ```
 
-Listings resolve to a concrete source: a `local` listing points at a subdirectory
-of the marketplace repo, a `github` or `git` listing at a URL. Installing then
-uses the normal staged-consent flow.
+A listing can point at a folder in the marketplace, a GitHub or git repository (or
+a folder in one), an npm package, an archive, or a command. Installing then uses
+the consent flow above.
+
+If your Claude Code settings list marketplaces, add them with
+`ziro plugin marketplace accept`, or skip them with `decline`.
+
+**Auto-update** runs in the background of interactive sessions. It is on for the
+`claude-plugins-official` marketplace and off for others until you turn it on. It
+never grants trust: when an update needs consent, the plugin's dangerous parts stay
+inert until you run `ziro plugin retrust <id>`. Set `ZIRO_DISABLE_PLUGIN_AUTOUPDATE`
+to turn it off everywhere.
 
 <Note>
   `preapproved_marketplaces` in the `plugins` section is **discovery only**. It
@@ -206,47 +292,40 @@ uses the normal staged-consent flow.
 | --- | --- |
 | `/plugins` | In the TUI, open a scrollable panel with inline toggles and an info peek |
 | `/plugins install <src> [ref]` | Stage an install and render the consent manifest |
-| `/plugins confirm [safe]` | Commit the staged install |
+| `/plugins confirm` | Install **and trust** the staged plugin |
+| `/plugins confirm safe` | Install it with the dangerous parts inert |
 | `/plugins cancel` | Discard the staged install |
+| `/plugins trust <id>` | Show the grants. Run it again to record trust |
+| `/plugins untrust <id>` | Revoke trust |
+| `/plugins retrust <id>` | Show the grants of an updated plugin, then `confirm` or `confirm safe` |
 | `/plugins enable <id>` / `disable <id>` | Toggle activation **for this thread** |
 | `/plugins info <id>` | Show components and grants |
+| `/plugins config <id> [KEY=VALUE]` | Show or set options |
 | `/plugins update <id>` / `remove <id>` | Manage an installed plugin |
-| `/plugins reload` | Re-scan the discovery roots |
+| `/plugins reload` (or `/reload-plugins`) | Re-scan the discovery roots |
 | `/plugins marketplace ...` | Manage marketplaces |
 
 Install uses a staged-then-confirm flow rather than a blocking prompt, so it
-works identically in the TUI and the REPL.
-
-Changes hot-load without a restart: skills reindex, MCP servers reconcile through
-`sync_servers()`, and prompt macros re-register.
+works identically in the TUI and the REPL. Changes load without a restart.
 
 ## Thread-scoped activation
 
-Installation and trust are **global**. Activation is **per thread**.
+Installation and trust are **global**. Activation is **per thread**. For each plugin
+the first of these that has an answer decides:
 
-A thread entry in `threads.json` carries an optional per-plugin override map.
-Activation resolves per plugin:
+1. The thread's own setting, from `/plugins enable` or `disable`.
+2. The global setting, from `ziro plugin enable` or `disable`.
+3. `enabledPlugins` in your Claude Code settings. An untrusted project can only
+   switch a plugin off here.
+4. The plugin's own default, which is on unless it says otherwise.
 
-```text
-thread override → global default (plugins_state.json) → installed-on
-```
+A plugin whose dependency is missing or off stays off, and the policy gate below
+has the last word.
 
 So `/plugins disable foo` in one thread turns `foo` off for that conversation
-only, leaving your other threads untouched. To change the global default, use the
-CLI (`ziro plugin enable|disable`) or install the plugin.
-
-Enforcement is hybrid, applied at each point of use rather than by filtering one
-list:
-
-- Skill hits owned by an inactive plugin are dropped from search results.
-- A hook belonging to an inactive plugin no-ops when invoked.
-- A prompt macro declines at dispatch.
-- Spawning an inactive plugin's subagent is rejected. A spawned child inherits
-  the parent's active set.
-- MCP servers are re-synced on a toggle rather than filtered at call time.
-
-The TUI sidebar has an **Active plugins** section reflecting the thread-effective
-set.
+only, leaving your other threads untouched. A subagent inherits the active set of
+its parent. The TUI sidebar has an **Active plugins** section that shows the set for
+the current thread.
 
 ## The `plugins` policy gate
 
@@ -284,6 +363,13 @@ plugins:
   # Fetch origins pre-approved for `ziro plugin install <market>:<plugin>`.
   # Discovery only: does not grant trust, does not skip consent.
   preapproved_marketplaces: []
+
+  # Exact plugin ids, or "*", whose agents may use the shell under the parent's
+  # shell rules. Trusted plugins only.
+  agent_shell: []
+
+  # In the TUI, let a monitor's output start a turn while the agent is idle.
+  monitor_wake: false
 ```
 
 The `plugins` section resolves through the standard chain, most-specific first.

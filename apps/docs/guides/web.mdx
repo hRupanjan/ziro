@@ -1,32 +1,96 @@
 ---
 title: "Web search and fetch"
-description: "Search the web with DuckDuckGo or a self-hosted SearXNG, fetch pages as cleaned text, and keep untrusted content away from autonomous agents."
+description: "Search the web with DuckDuckGo or a self-hosted SearXNG, fetch pages as cleaned text, and see which agents hold web tools and a shell together."
 icon: "globe"
 keywords: ["web_search", "web_fetch", "duckduckgo", "searxng", "ssrf", "prompt injection"]
 ---
 
-This page will cover the two web tools and the security rule that governs who
-holds them. `web_search` returns ranked title, URL, and snippet results from
-either the keyless `duckduckgo` backend or a self-hosted `searxng` instance
-(which requires `searxng_url` and does not silently fall back). `web_fetch`
-retrieves an http or https page and folds back cleaned, length-capped text, with
-an SSRF guard that resolves the host and refuses loopback, private, link-local,
-and reserved targets, re-checking the final URL after redirects. Both are
-deferred tools gated by their own section (`websearch` and `webfetch`), and
-disabling one means it is never registered rather than blocked at call time.
+Two tools reach the web. `web_search` returns ranked results with a title, URL
+and snippet. `web_fetch` retrieves one http or https page and returns cleaned text,
+cut to a maximum length.
 
-It will also cover the segregation rule: agents that run shell commands and write
-files autonomously do **not** hold the web tools. That is what breaks the chain
-from untrusted web content to autonomous execution. Read-only teammates fetch and
-vet material, then hand it over through shared flavour memory.
+Both are on by default. Set `enabled: false` in the agent's `websearch` or
+`webfetch` section and that tool is never registered, so the agent cannot find it.
 
-<Note>
-  This page is in progress. The shipped `websearch` and `webfetch` sections are
-  fully commented and are the best reference until it lands. Legacy split
-  `websearch_policy.yaml` and `webfetch_policy.yaml` files still resolve.
-</Note>
+## Who holds the web tools
 
-See [Flavours](/concepts/flavours) for the per-agent overlay that disables web
-tools for the `coder` and `analyst` agents, [Tools](/concepts/tools) for deferred
-tool discovery, and [Configuration](/guides/configuration) for how these sections
-resolve.
+| Agent | Web tools | Shell |
+| --- | --- | --- |
+| `researcher` | Both | **Runs without asking** |
+| `default` | Both | Asks first |
+| `writer`, `architect`, `product_manager` | Both | None |
+| `coder`, `analyst` | None, in the shipped flavours | Runs without asking |
+
+A web page can carry text written to steer an agent. That is most dangerous for an
+agent that can also run commands without asking you.
+
+<Warning>
+  **`researcher` holds the web tools and an unattended shell together.** Text on a
+  page it reads could lead it to run a command on your machine, and nothing asks
+  you first. Before you use it on pages you do not trust, make its shell ask, in
+  `~/.ziro/agents/researcher/settings.yaml` (or use `deny` to block the shell):
+
+  ```yaml
+  permissions:
+    ask: ["shell:run_shell"]
+  ```
+</Warning>
+
+In the shipped flavours `coder` and `analyst` do not hold the web tools. Their
+teammates read the web and pass on what they found through shared memory. This
+lowers the risk but does not remove it:
+
+- The rule lives in the flavours `development`, `engineering` and `research`, not
+  in the agents. In another flavour, `coder` and `analyst` can find and load both
+  tools, unless you turn them off in the agent's own settings.
+- What a teammate writes to shared memory can still contain text from a web page.
+- Without the web tools, a shell command such as `curl` still reaches the network.
+  Only a [sandbox](/guides/shell-and-files#run-commands-in-a-sandbox) closes that.
+
+## Search settings
+
+```yaml
+websearch:
+  enabled: true
+  provider: duckduckgo     # duckduckgo | searxng
+  max_results: 5
+  timeout_seconds: 15
+  max_snippet_chars: 500
+  region: wt-wt            # DuckDuckGo region, for example us-en
+  safesearch: moderate     # on | moderate | off
+```
+
+DuckDuckGo needs no key. To use your own SearXNG instance, set `searxng_url`,
+which that provider requires. It does not fall back to DuckDuckGo.
+
+```yaml
+websearch:
+  provider: searxng
+  searxng_url: http://localhost:8080
+  searxng_categories: general
+```
+
+## Fetch settings
+
+```yaml
+webfetch:
+  enabled: true
+  timeout_seconds: 15
+  max_content_chars: 20000
+  max_redirects: 5
+  allowed_schemes: [http, https]
+  block_private_hosts: true
+  denylist_hosts: []       # block any host whose name contains one of these
+```
+
+With `block_private_hosts: true`, `web_fetch` resolves the host and refuses
+loopback, private, link-local, shared and reserved addresses. It checks every
+redirect before it follows it, and connects to the address it checked.
+
+The guard covers `web_fetch` only, not shell commands or MCP servers. Setting
+`block_private_hosts: false` turns it off, and these sections are not trust-gated:
+a project's own agent settings can change them before you trust the folder.
+
+See [Flavours](/concepts/flavours) for per-agent overlays,
+[Tool permissions](/guides/permissions) for the approval gate, and
+[Configuration](/guides/configuration) for how these sections resolve.
