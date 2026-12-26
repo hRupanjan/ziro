@@ -38,12 +38,14 @@ if TYPE_CHECKING:
 
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
     from ziro.modes.models import ModesConfig
+    from ziro.permissions.commands import CommandVerdict
     from ziro.permissions.models import PermissionDecision
     from ziro.sources.subagents import ProfileLike
     from ziro.tools.registry import ToolRegistry
 
 _QNAME = "shell:run_shell"
 _FIRST_LINE_MAX = 200
+_COMMAND_RULES = "permissions.commands"  # `matched_pattern` of a verdict the command rules decided
 
 ApproveFn = Callable[["InterruptRequest"], Awaitable["InterruptResponse"]]
 SubmitFn = Callable[[Coroutine[object, object, str]], Awaitable[str]]
@@ -97,6 +99,18 @@ def _session_grants(session: MacroSession) -> frozenset[str]:
         return frozenset()
 
 
+async def _command_rules(session: MacroSession, command: str) -> CommandVerdict | None:
+    from ziro.permissions.commands import command_verdict, rules_on
+    from ziro.permissions.mode import resolve_spec
+
+    policy = session.profile.load_permissions()
+    if not rules_on(policy, session.config):
+        return None
+    return await asyncio.to_thread(
+        command_verdict, command, policy, resolve_spec(session.config, session.modes_config),
+        session.config, shell_config=session.profile.load_shell_config())
+
+
 async def block_verdict(session: MacroSession, command: str) -> PermissionDecision:
     """The permission verdict for one block, as the graph gate would give it for the
     agent's own ``shell:run_shell`` call. Durable grants count; thread grants are
@@ -115,7 +129,14 @@ async def block_verdict(session: MacroSession, command: str) -> PermissionDecisi
     source = registry.source_of(_QNAME) if registry is not None else "local"
     decision = apply_mode(session.profile.load_permissions(), spec, _QNAME, source,
                           set(), durable, mutating, session_grants)
-    if decision.action == "deny" or spec.preset == "auto":
+    if decision.action == "deny":
+        return decision
+    rules = await _command_rules(session, command)
+    if rules is not None and rules.action in ("ask", "ask_once", "deny"):
+        # ask_once asks each time: a block is never remembered
+        return PermissionDecision(action="deny" if rules.action == "deny" or spec.ask_denies else "ask",
+                                  reason=rules.judgement.why, scope="once", matched_pattern=_COMMAND_RULES)
+    if spec.preset == "auto":
         return decision
     # shortcut: no `git checkout <branch>` exemption (it needs the shell session's cwd), so it asks.
     kind = await asyncio.to_thread(
@@ -135,7 +156,7 @@ def _visible(line: str) -> str:
     return shown.encode("ascii", "backslashreplace").decode("ascii")
 
 
-def shell_request(plugin_id: str, command: str) -> InterruptRequest:
+def shell_request(plugin_id: str, command: str, why: str = "") -> InterruptRequest:
     """The approval prompt for one block. The plugin id is stripped of control
     characters; the command keeps its newlines, shows every other control character
     as an escape and is shown in full (the user approves exactly what runs, so no
@@ -146,7 +167,7 @@ def shell_request(plugin_id: str, command: str) -> InterruptRequest:
     shown = "\n".join(_visible(line) for line in command.split("\n"))
     return InterruptRequest(
         kind=InterruptKind.TOOL_PERMISSION,
-        reason=f"plugin command {safe_id}: approve shell step",
+        reason=f"plugin command {safe_id}: approve shell step" + (f". {why}" if why else ""),
         payload={"tool": _QNAME, "args": {"command": shown},
                  "chip": "plugin command", "plugin_id": safe_id},
         options=["allow", "deny"],
@@ -192,6 +213,11 @@ async def run_block(session: MacroSession, command: str) -> str:
             "shell is not enabled for this agent, so this plugin command cannot run its shell step")
     conf = dict(session.config.get("configurable") or {})
     conf["interactive"] = False  # a timeout kills the command, it never escalates
+    rules = await _command_rules(session, command)
+    if rules is not None and rules.action == "sandbox":
+        from ziro.permissions.commands import FORCE_SANDBOX_KEY
+
+        conf[FORCE_SANDBOX_KEY] = True
     args: dict[str, object] = {"command": command}
     runner = _hook_runner(session)
     # the qualified name and source are what Claude Code matchers (`Bash`, `mcp__...`) resolve through
@@ -235,7 +261,8 @@ async def run_shell_blocks(
                 raise MacroAborted(
                     f"shell step {i} is not permitted by policy ({printable_ascii(decision.reason)})")
             if decision.action == "ask":
-                resp = await approve(shell_request(plugin_id, command))
+                resp = await approve(shell_request(
+                    plugin_id, command, decision.reason if decision.matched_pattern == _COMMAND_RULES else ""))
                 if resp.action != "allow":
                     raise MacroAborted(f"shell step {i} was not approved")
             outputs.append(await submit(run_block(session, command)))

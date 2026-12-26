@@ -843,6 +843,7 @@ class MonitorManager:
                     f"the command ({reason})",
                 )
             return
+        chain = _sandboxed_chain(chain, action)
         shell: "BackgroundShell | None" = None
         holder: list["BackgroundShell"] = []
         try:
@@ -1069,6 +1070,12 @@ class MonitorManager:
                 )
                 continue
             verdict, action = _shell_gate_verdict(r.command, workspace, chain=chain)
+            if verdict.allow and action == "sandbox" and r.sandbox is None:
+                # Command rules came on: like a switch into sandbox mode, the next sync starts it inside.
+                self._stop_running(r, forget=True)
+                self._notify_refusal(r.thread_id, r.label,
+                                     f"plugin monitor {r.label} was stopped: command rules now need it in the sandbox")
+                continue
             if verdict.allow and action != "ask":
                 continue
             reason = verdict.reason if not verdict.allow else ASK_REASON
@@ -1433,7 +1440,7 @@ def _shell_gate_verdict(
     for the gate the user switched to on purpose.
 
     The verdict and the permission action (``allow`` / ``ask`` / ``deny`` /
-    ``none``) are returned. The gate is a pure verdict (no side effect)."""
+    ``none``, or ``sandbox`` when the agent's command rules allow it only there) are returned. The gate is a pure verdict (no side effect)."""
     from ziro.tools.shell import evaluate_shell_command
     from ziro.tools.shell_models import GateDecision, ShellConfig
 
@@ -1468,7 +1475,26 @@ def _shell_gate_verdict(
         permission_policy=chain.policy,
         mode_spec=chain.mode_spec,
     )
-    return decision, action
+    if not decision.allow or action == "ask":
+        return decision, action
+    from ziro.permissions.commands import PARENT_COMMANDS_KEY, command_verdict
+
+    # probe=False: a sandbox that cannot start refuses the monitor when it is spawned.
+    rules = command_verdict(command, chain.policy, chain.mode_spec, {"configurable": {
+        "workspace": str(workspace) if workspace else None, PARENT_COMMANDS_KEY: chain.parent_rules}},
+        shell_config=chain.shell_cfg, probe=False)
+    if rules is None or rules.action == "allow":
+        return decision, action
+    if rules.action == "sandbox":
+        return decision, "sandbox"
+    return GateDecision(allow=False, reason=f"command rules: {rules.judgement.why}, and nobody can approve it here"), "deny"
+
+
+def _sandboxed_chain(chain: "_ShellChain | None", action: str) -> "_ShellChain | None":
+    """``chain``, spawning in its sandbox when the command rules said so for this command."""
+    if action != "sandbox" or chain is None:
+        return chain
+    return chain._replace(shell_cfg=chain.shell_cfg.model_copy(update={"mode": "sandbox"}))
 
 
 class _ShellChain(NamedTuple):
@@ -1487,6 +1513,7 @@ class _ShellChain(NamedTuple):
     mode_spec: "ModeSpec | None"
     policy_known: bool = True
     refusal: str = ""
+    parent_rules: object = None  # a child's: the command rules of the agents above it
 
 
 def _agent_shell_chain(
@@ -1542,7 +1569,9 @@ def _agent_shell_chain(
         mode_spec = resolve_spec({"configurable": dict(configurable)}, modes_cfg)
     except Exception:  # noqa: BLE001
         mode_spec = None
-    return _ShellChain(shell_cfg, policy, mode_spec, policy_known)
+    from ziro.permissions.commands import PARENT_COMMANDS_KEY
+
+    return _ShellChain(shell_cfg, policy, mode_spec, policy_known, parent_rules=configurable.get(PARENT_COMMANDS_KEY))
 
 
 def _sandbox_name(chain: "_ShellChain | None") -> str | None:

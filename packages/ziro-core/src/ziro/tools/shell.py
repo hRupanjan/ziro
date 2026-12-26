@@ -39,7 +39,9 @@ from ziro.core.paths import (
 from ziro.core.proctree import kill_tree as _kill_tree
 from ziro.core.rmtree import remove_file
 from ziro.core.safepath import which_on_path
+from ziro.permissions.commands import FORCE_SANDBOX_KEY
 from ziro.sandbox.models import (
+    SandboxBackend,
     SandboxPolicy,
     SandboxUnavailable,
     unavailable_message,
@@ -1006,6 +1008,63 @@ async def spawn_with_config(
                               stdout=stdout, stderr=stderr, stdin=stdin)
 
 
+async def _ready_sandbox(
+    cfg: ShellConfig, root: Path, scratch: str, env: dict
+) -> tuple[SandboxBackend, SandboxPolicy, str]:
+    """The backend ``cfg`` names, its policy and scratch path, checked and ready to wrap a
+    command. Raises ``SandboxUnavailable``."""
+    backend = resolve_backend(cfg)
+    policy = SandboxPolicy()
+    sandbox_scratch = scratch
+    if backend.applies_policy:
+        # A command with no thread has no scratch dir: it gets this
+        # process's private one, never an empty path (which resolves to the
+        # command's cwd and would become a write root). The template backend
+        # keeps the raw value, byte-identical to before F53: its launcher
+        # alone decides what ``{scratch}`` means ("" without a thread).
+        try:
+            scratch_path = Path(scratch) if scratch else process_scratch()
+            sandbox_scratch = str(scratch_path)
+            policy = build_policy(
+                cfg.sandbox,
+                root=root,
+                scratch=scratch_path,
+                data_dir=resolve_workspace_data_dir(),
+                user_root=resolve_user_root(),
+                home=Path.home(),
+            )
+        except (OSError, RuntimeError) as exc:
+            # Still fail closed, with the sandbox text rather than a generic error.
+            # Python < 3.13 raises RuntimeError for a symlink loop in Path.resolve().
+            raise SandboxUnavailable(
+                "cannot prepare the sandbox policy: "
+                f"{getattr(exc, 'strerror', None) or exc}"
+            ) from exc
+    availability = await backend.ready(
+        policy, root=root, scratch=sandbox_scratch, env=env
+    )
+    if not availability.ok:
+        raise SandboxUnavailable(availability.reason)
+    return backend, policy, sandbox_scratch
+
+
+def sandbox_usable(cfg: ShellConfig, scratch: Path | None) -> bool:
+    """Whether one call can run in ``cfg``'s sandbox right now (its mode aside), by the check
+    the spawn itself makes. Blocking, and needs a thread with no running event loop."""
+    try:
+        if scratch is not None:
+            scratch.mkdir(parents=True, exist_ok=True)
+        asyncio.run(_ready_sandbox(
+            cfg, ShellGate(cfg).root, str(scratch) if scratch else "", _scrub_env(cfg.env_passthrough)))
+    except SandboxUnavailable as exc:
+        logger.debug("no sandbox for this command: {}", exc.reason)
+        return False
+    except Exception as exc:  # noqa: BLE001 - a sandbox that cannot be checked is not usable
+        logger.debug("the sandbox could not be checked: {}", type(exc).__name__)
+        return False
+    return True
+
+
 async def _spawn_shell(
     cfg: ShellConfig, command: str, *, root: Path, cwd: str | None, argv: list[str],
     env: dict, scratch: str = "", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -1023,38 +1082,7 @@ async def _spawn_shell(
         # F53: the backend owns the wrapper, and every spawn path ends here, so a
         # command in sandbox mode can never fall back to the host. An unavailable
         # backend (or a policy it refuses) raises and nothing is spawned.
-        backend = resolve_backend(cfg)
-        policy = SandboxPolicy()
-        sandbox_scratch = scratch
-        if backend.applies_policy:
-            # A command with no thread has no scratch dir: it gets this
-            # process's private one, never an empty path (which resolves to the
-            # command's cwd and would become a write root). The template backend
-            # keeps the raw value, byte-identical to before F53: its launcher
-            # alone decides what ``{scratch}`` means ("" without a thread).
-            try:
-                scratch_path = Path(scratch) if scratch else process_scratch()
-                sandbox_scratch = str(scratch_path)
-                policy = build_policy(
-                    cfg.sandbox,
-                    root=root,
-                    scratch=scratch_path,
-                    data_dir=resolve_workspace_data_dir(),
-                    user_root=resolve_user_root(),
-                    home=Path.home(),
-                )
-            except (OSError, RuntimeError) as exc:
-                # Still fail closed, with the sandbox text rather than a generic error.
-                # Python < 3.13 raises RuntimeError for a symlink loop in Path.resolve().
-                raise SandboxUnavailable(
-                    "cannot prepare the sandbox policy: "
-                    f"{getattr(exc, 'strerror', None) or exc}"
-                ) from exc
-        availability = await backend.ready(
-            policy, root=root, scratch=sandbox_scratch, env=env
-        )
-        if not availability.ok:
-            raise SandboxUnavailable(availability.reason)
+        backend, policy, sandbox_scratch = await _ready_sandbox(cfg, root, scratch, env)
         wrapped = backend.wrap(
             # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs
             # are interpreted (the argv is not split again, so shell features stay).
@@ -1088,7 +1116,7 @@ def make_shell_tool(cfg: ShellConfig):
     gate = ShellGate(cfg)
 
     async def _spawn(
-        command: str, decision: GateDecision, env: dict, scratch: str = "",
+        cfg: ShellConfig, command: str, decision: GateDecision, env: dict, scratch: str = "",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     ):
         # Durable bg: a detached run_shell call passes open FILE objects as stdout/
@@ -1101,7 +1129,7 @@ def make_shell_tool(cfg: ShellConfig):
         )
 
     def _prep(
-        config: RunnableConfig, command: str, cwd: str | None, bins: list[str] | None = None
+        cfg: ShellConfig, config: RunnableConfig, command: str, cwd: str | None, bins: list[str] | None = None
     ) -> tuple[GateDecision | None, dict, Path | None, str | None]:
         """Shared gate + env + scratch resolution for every shell entry point.
 
@@ -1180,7 +1208,7 @@ def make_shell_tool(cfg: ShellConfig):
         return decision, env, scratch_dir, None
 
     async def _register(
-        command: str, decision: GateDecision, env: dict, scratch: "Path | None",
+        cfg: ShellConfig, command: str, decision: GateDecision, env: dict, scratch: "Path | None",
         thread_id: str,
     ) -> tuple["BackgroundShell | None", str, str | None]:
         """Spawn and register a run. Every run goes through here, detached or not,
@@ -1206,7 +1234,7 @@ def make_shell_tool(cfg: ShellConfig):
             err_fh = open(err_file, "ab")
         try:
             proc = await _spawn(
-                command, decision, env, scratch=str(scratch) if scratch else "",
+                cfg, command, decision, env, scratch=str(scratch) if scratch else "",
                 stdout=out_fh or asyncio.subprocess.PIPE,
                 stderr=err_fh or asyncio.subprocess.PIPE,
             )
@@ -1311,8 +1339,12 @@ def make_shell_tool(cfg: ShellConfig):
         Note: this agent's shell policy may force foreground or background
         regardless of what you pass here.
         """
+        # Command rules may send one call into the sandbox: a copy, the shared config stays as it is.
+        call_cfg = cfg
+        if (config.get("configurable") or {}).get(FORCE_SANDBOX_KEY):
+            call_cfg = cfg.model_copy(update={"mode": "sandbox"})
         bins: list[str] | None = None
-        if cfg.mode != "sandbox":
+        if call_cfg.mode != "sandbox":
             # First call shells out to npm; keep it off the event loop. _prep then
             # reads the cached value.
             await asyncio.to_thread(_npm_global_root)
@@ -1320,7 +1352,7 @@ def make_shell_tool(cfg: ShellConfig):
             from ziro.plugins.extras import plugin_bin_dirs
 
             bins = await asyncio.to_thread(plugin_bin_dirs, config.get("configurable") or {})
-        decision, env, scratch_dir, err = _prep(config, command, cwd, bins)
+        decision, env, scratch_dir, err = _prep(call_cfg, config, command, cwd, bins)
         if err is not None:
             return err
         assert decision is not None
@@ -1342,7 +1374,7 @@ def make_shell_tool(cfg: ShellConfig):
             not detach
             and cfg.session == "persistent"
             and cfg.interpreter == "bash"
-            and cfg.mode == "host"
+            and call_cfg.mode == "host"
         ):
             sess = _SESSIONS.get(thread_id)
             if sess is not None and not sess.matches(env):
@@ -1389,7 +1421,7 @@ def make_shell_tool(cfg: ShellConfig):
             )
 
         bg, handle, spawn_err = await _register(
-            command, decision, env, scratch_dir, thread_id
+            call_cfg, command, decision, env, scratch_dir, thread_id
         )
         if spawn_err is not None:
             return spawn_err

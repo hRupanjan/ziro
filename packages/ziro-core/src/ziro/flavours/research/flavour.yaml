@@ -10,7 +10,6 @@ shared_policies:
     enable_output_guard: false
   shell_policy.yaml:
     enabled: true
-    mode: host
   webfetch_policy.yaml:
     enabled: true
   websearch_policy.yaml:

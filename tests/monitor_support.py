@@ -16,6 +16,13 @@ from ziro.plugins.models import Plugin, PluginComponent, PluginSource
 from ziro.plugins.registry import PluginRegistry
 
 
+@pytest.fixture(autouse=True)
+def _no_command_rules(monkeypatch):
+    """Monitor tests run as ``researcher``, whose command rules allow an unknown command (their ``python -c``) only
+    in a sandbox. They pin the monitor mechanics; the rules are tested in ``test_command_rules.py``. Import it."""
+    monkeypatch.setattr("ziro.permissions.commands.active_rules", lambda policy: None)
+
+
 def _bash_or_skip() -> None:
     from ziro.tools.shell import _resolve_bash
     from ziro.tools.shell_models import ShellConfig
@@ -30,6 +37,7 @@ def _py(code: str) -> str:
 
 
 def _setup(tmp_path, monkeypatch, *, command: str, when: str = "always", trusted: bool = True) -> Path:
+    monkeypatch.setattr("ziro.permissions.commands.active_rules", lambda policy: None)  # see _no_command_rules
     monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
     d = tmp_path / "mon"
     (d / ".claude-plugin").mkdir(parents=True)

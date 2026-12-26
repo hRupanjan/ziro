@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Action = Literal["allow", "deny", "ask"]
 Scope = Literal["once", "thread", "always"]
@@ -18,6 +18,56 @@ Scope = Literal["once", "thread", "always"]
 class PermissionRule(BaseModel):
     pattern: str  # glob over qualified name, e.g. "playwright:*", "*:browser_*"
     action: Action
+
+
+CommandAction = Literal["allow", "sandbox", "ask_once", "ask", "deny"]
+CommandCategory = Literal[
+    "read", "write", "delete", "install", "network", "secrets", "system", "outside", "other"]
+
+
+class CommandCategories(BaseModel):
+    """What to do with each kind of shell command."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    read: CommandAction = Field(default="allow", description="Known read-only commands (ls, cat, rg, git status).")
+    write: CommandAction = Field(
+        default="allow", description="Creates or changes files inside the project or the scratch folder.")
+    delete: CommandAction = Field(default="ask", description="Deletes or truncates files, or overwrites one by a move.")
+    install: CommandAction = Field(
+        default="ask", description="Package managers that install or run packages (pip, npm, npx, uvx, brew).")
+    network: CommandAction = Field(default="ask", description="Uses the network (curl, wget, ssh, git clone/fetch/pull/push).")
+    secrets: CommandAction = Field(default="ask", description="Reads or prints credentials, key files or the environment.")
+    system: CommandAction = Field(
+        default="ask", description="Changes the machine: sudo, services, users, chmod, kill, registry, schedulers.")
+    outside: CommandAction = Field(
+        default="ask", description="Writes outside the project and the scratch folder, redirects included.")
+    other: CommandAction = Field(
+        default="sandbox", description="Everything not recognised, including inline code and scripts.")
+
+
+class CommandRule(BaseModel):
+    """One user rule for a shell command."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    match: str = Field(
+        min_length=1, description="Glob for ONE simple command, such as `npm run *`. It never covers a whole `a && b` line.")
+    action: CommandAction = Field(description="What to do with a command that matches.")
+
+
+class CommandRules(BaseModel):
+    """Rules for the commands an agent runs in the shell. They only tighten the permission verdict."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=False, description="Turns the rules on. Off: a command is judged by the tool's permission only.")
+    categories: CommandCategories = Field(
+        default_factory=CommandCategories,
+        description="Action per kind of command: allow, sandbox (run this call in the OS sandbox, or ask once "
+                    "where none is usable), ask_once (once per conversation), ask (every time) or deny.")
+    rules: list[CommandRule] = Field(
+        default=[], description="Your own rules, checked before the categories; the first match wins.")
 
 
 class PermissionPolicy(BaseModel):
@@ -43,6 +93,8 @@ class PermissionPolicy(BaseModel):
     # allows a specific MCP tool; set false to restore old default_action behavior.
     mcp_default_ask: bool = True
     remember_default_scope: Scope = "thread"  # default remembered scope on approval
+    commands: CommandRules = Field(
+        default_factory=CommandRules, description="Rules for shell commands, by what the command does.")
 
     @field_validator("deny", "ask", "allow", "dangerous_default_deny")
     @classmethod

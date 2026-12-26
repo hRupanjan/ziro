@@ -629,6 +629,7 @@ def build_graph(
         store=store,
         modes_config=modes_config,
         redactor=Redactor(secret_store),
+        load_shell_config=getattr(profile, "load_shell_config", None),
     )
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---

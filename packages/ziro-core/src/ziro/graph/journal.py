@@ -109,14 +109,15 @@ class CallJournal:
     def gate_entry(self, key: str) -> dict | None:
         return self._rows.get(key)
 
-    def asked(self, key: str, answer: object) -> None:
-        self._put(key, {"state": "asked", "answer": answer})
+    def asked(self, key: str, answer: object, command: str = "") -> None:
+        """``command`` names what the command rules judged when the answer was given."""
+        self._put(key, {"state": "asked", "answer": answer, **({"command": command} if command else {})})
 
-    def planned(self, key: str, args: dict, pre_context: str | None, git_check: object) -> None:
+    def planned(self, key: str, args: dict, pre_context: str | None, git_check: object, command: str = "") -> None:
         if isinstance(git_check, tuple) and len(git_check) == 2:
             git_check = (str(git_check[0]), git_check[1])
         self._put(key, {"state": "planned", "args": args, "pre_context": pre_context,
-                        "git_check": git_check})
+                        "git_check": git_check, **({"command": command} if command else {})})
 
     def denied(self, key: str, message: str) -> None:
         self._put(key, {"state": "denied", "message": message})

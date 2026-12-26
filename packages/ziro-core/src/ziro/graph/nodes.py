@@ -37,8 +37,12 @@ if TYPE_CHECKING:
     from ziro.guardrails.evaluator import GuardrailEvaluator
     from ziro.graph.steer import SteerSource
     from ziro.lsp.manager import LspManager
+    from ziro.graph.interrupts import InterruptResponse
+    from ziro.modes.models import ModeSpec
+    from ziro.permissions.commands import CommandVerdict
     from ziro.permissions.models import PermissionDecision
     from ziro.sources import ProfileLike
+    from ziro.tools.shell_models import ShellConfig
 
 _SOFT_BUDGET_NUDGE = (
     "\n\n## Tool-call budget\n"
@@ -1165,11 +1169,29 @@ class _Gate(NamedTuple):
     grant_key: str
     ask_reason: str | None
     ask_options: list[str] | None
+    command: "CommandVerdict | None" = None  # what the command rules say, when any are on
+    command_asks: bool = False  # the rules are why this call asks
+    command_grants: tuple[str, ...] = ()  # what an approved `ask_once` remembers, for this conversation only
+
+    @property
+    def every_time(self) -> bool:
+        """Approval is for this one call: never kept, never given by a hook."""
+        return self.git_kind == "destructive" or (self.command_asks and not self.command_grants)
+
+    @property
+    def command_token(self) -> str:
+        return self.command.token if self.command is not None else ""
+
+    def command_changed(self, approved: str) -> bool:
+        """Whether the command now needs an approval that ``approved`` (a command token) does not cover."""
+        return (self.command is not None and self.command.action in ("ask", "ask_once", "deny")
+                and self.command.token != approved)
 
 
 def _f06_verdict(policy, modes_config, config: RunnableConfig, state: AgentState, qname: str, source: str,
                  args: dict, local_grants: set[str], durable_grants: set[str],
-                 session_grants: frozenset[str] = frozenset(), *, recheck: bool = False) -> _Gate:
+                 session_grants: frozenset[str] = frozenset(), *, recheck: bool = False,
+                 load_shell_config: "Callable[[], ShellConfig] | None" = None) -> _Gate:
     """Allow, deny or ask for a call. Blocking (git subprocesses): off the event loop. ``recheck`` also counts
     ``local_grants`` (granted earlier in this node run) as thread grants, for a hook-modified call."""
     from ziro.permissions.mode import apply_mode, resolve_spec
@@ -1218,7 +1240,52 @@ def _f06_verdict(policy, modes_config, config: RunnableConfig, state: AgentState
             ask_reason = ("This git command can discard or rewrite work. "
                           f"Approve to run it once: {qname}")
             ask_options = ["allow", "deny"]
-    return _Gate(decision, git_kind, grant_key, ask_reason, ask_options)
+    gate = _Gate(decision, git_kind, grant_key, ask_reason, ask_options)
+    if decision.action == "deny" or not qname.endswith(":run_shell"):
+        return gate
+    return _command_overlay(gate, policy, spec, config, args, qname, load_shell_config,
+                            set(state.get("tool_permissions", [])) | local_grants)
+
+
+def _command_overlay(gate: _Gate, policy, spec: "ModeSpec", config: RunnableConfig, args: dict, qname: str,
+                     load_shell_config: "Callable[[], ShellConfig] | None", thread_grants: set[str]) -> _Gate:
+    """``gate`` tightened by the command rules (``permissions/commands.py``). They never loosen it."""
+    from ziro.permissions.commands import command_verdict, rules_on
+    from ziro.permissions.models import PermissionDecision
+
+    if not rules_on(policy, config):
+        return gate
+    shell_config = None
+    if load_shell_config is not None:
+        try:
+            shell_config = load_shell_config()
+        except Exception as exc:  # noqa: BLE001 - an unreadable shell config means no sandbox: it asks
+            logger.debug("shell config unreadable for the command rules: {}", type(exc).__name__)
+    verdict = command_verdict(str(args.get("command", "")), policy, spec, config, cwd=args.get("cwd"),
+                              background=bool(args.get("background")),
+                              shell_config=shell_config if qname == "shell:run_shell" else None)
+    if verdict is None:
+        return gate
+    gate = gate._replace(command=verdict)
+    why = verdict.judgement.why
+    keys: tuple[str, ...] = ()
+    if verdict.action == "ask_once":
+        keys = tuple(qname + k for k in verdict.grant_keys)
+        if set(keys) <= thread_grants:
+            return gate
+    elif verdict.action not in ("ask", "deny"):
+        return gate
+    if verdict.action == "deny" or spec.ask_denies:
+        return gate._replace(decision=PermissionDecision(action="deny", reason=f"command rules: {why}"))
+    if gate.git_kind == "destructive":
+        return gate._replace(command_asks=True)  # already asks every time, and says more about the git command
+    if keys and gate.git_kind == "commit" and gate.decision.action == "ask":
+        keys = (*keys, gate.grant_key)
+    return gate._replace(
+        decision=PermissionDecision(action="ask", reason=why, scope="thread" if keys else "once"),
+        ask_reason=(f"{why}. Approve commands like this for the rest of this conversation: {qname}" if keys
+                    else f"{why}. Approve to run it once: {qname}"),
+        ask_options=["allow", "deny"], command_asks=True, command_grants=keys)
 
 
 def _not_approved_message(qname: str, action: str) -> str:
@@ -1232,12 +1299,26 @@ def _not_approved_message(qname: str, action: str) -> str:
             "not done, and ask how they want to proceed if needed.")
 
 
+def _refusal_message(qname: str, gate: _Gate, resp: "InterruptResponse") -> str:
+    """The message for a call that was not approved. When command rules asked and nobody was there to answer,
+    it says so: "the user declined" would be wrong, and the turn should go on with what it can do."""
+    if not gate.command_asks or resp.source == "human":
+        return _not_approved_message(qname, resp.action)
+    why = gate.command.judgement.why if gate.command is not None else "This command needs approval"
+    return (f"Tool '{qname}' was not run. {why}, so it needs a person's approval, and nobody can give it in this run. "
+            "Do not retry it, and do not achieve the same effect another way. Continue without it, "
+            "and say in your answer what was left out.")
+
+
 _MISROUTED = ("Tool '{}' was not run: the approval answer received was for a different call. "
               "Call it again to get a fresh approval prompt.")
 _MISROUTED_TOOL = ("Tool '{}' stopped: the answer it received was for a different question. "
                    "Call it again to ask again.")
 _GIT_CHANGED = ("Tool '{}' was not run: the working tree changed after it was approved, earlier in this round. "
                 "Call it again to approve it against the current changes.")
+
+_COMMAND_CHANGED = ("Tool '{}' was not run: what this command does changed after it was checked. "
+                    "Call it again to get a fresh check.")
 
 
 def make_dynamic_tool_node(
@@ -1250,6 +1331,7 @@ def make_dynamic_tool_node(
     store: BaseStore | None = None,
     modes_config=None,
     redactor: Callable[[str], str] | None = None,
+    load_shell_config: "Callable[[], ShellConfig] | None" = None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -1403,7 +1485,7 @@ def make_dynamic_tool_node(
             def check(hctx: HookContext) -> str | None:
                 g = _f06_verdict(_perm_policy, _modes_config, config, state, qname, tool_source,
                                  dict(hctx.tool_args or {}), grants_now, durable_grants,
-                                 frozenset(session_grants), recheck=True)
+                                 frozenset(session_grants), recheck=True, load_shell_config=load_shell_config)
                 if g.decision.action == "deny":
                     return f"A hook changed this call and policy does not permit it ({g.decision.reason})."
                 if strict and g.decision.action == "ask":
@@ -1422,6 +1504,7 @@ def make_dynamic_tool_node(
         for tc in last.tool_calls:
             name = tc["name"]
             git_check = None
+            command: "CommandVerdict | None" = None
             args = dict(tc.get("args", {}))
             call_id = tc.get("id", "")
 
@@ -1461,10 +1544,11 @@ def make_dynamic_tool_node(
                     if run_entry["state"] == "started" and qname not in REATTACH_TOOLS:
                         plans.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
                     else:
-                        plans.append((name, call_id, qname, tool_source, args, None, None))
+                        plans.append((name, call_id, qname, tool_source, args, None, None, None))
                     continue
 
             saved_answer = None
+            saved_command = ""
             if gate_key and journal is not None:
                 gate_entry = journal.gate_entry(gate_key)
                 if gate_entry is not None and gate_entry["state"] == "denied":
@@ -1480,13 +1564,19 @@ def make_dynamic_tool_node(
                         current_gate = await asyncio.to_thread(
                             _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
                             args, set(state_update.get("tool_permissions", [])), durable_grants,
-                            frozenset(session_grants), recheck=True)
+                            frozenset(session_grants), recheck=True, load_shell_config=load_shell_config)
                         if current_gate.decision.action == "deny":
                             message = await _policy_denial(current_gate.decision.reason, args)
                             await asyncio.to_thread(journal.denied, gate_key, message)
                             plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
                             continue
-                    plans.append((name, call_id, qname, tool_source, args, pre_context, git_check))
+                        if current_gate.command_changed(gate_entry.get("command", "")):
+                            message = _COMMAND_CHANGED.format(qname)
+                            await asyncio.to_thread(journal.denied, gate_key, message)
+                            plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                            continue
+                        command = current_gate.command
+                    plans.append((name, call_id, qname, tool_source, args, pre_context, git_check, command))
                     if git_check is not None:
                         revalidate_git.add(call_id)
                     continue
@@ -1494,6 +1584,7 @@ def make_dynamic_tool_node(
                     from ziro.graph.interrupts import InterruptResponse
 
                     saved_answer = InterruptResponse(**gate_entry["answer"])
+                    saved_command = gate_entry.get("command", "")
 
             if qname in excluded:  # D87: checked before the F06 gate, never widens it
                 plans.append(
@@ -1509,25 +1600,34 @@ def make_dynamic_tool_node(
             if saved_answer is not None and _perm_policy is not None:
                 gate = await asyncio.to_thread(
                     _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                    args, grants_now, durable_grants, frozenset(session_grants), recheck=True)
-                decision = gate.decision
+                    args, grants_now, durable_grants, frozenset(session_grants), recheck=True, load_shell_config=load_shell_config)
+                decision, command = gate.decision, gate.command
                 approved = saved_answer.action in ("allow", "allow_always", "allow_session")
-                if decision.action == "deny" or not approved:
-                    message = (await _policy_denial(decision.reason, args) if decision.action == "deny"
-                               else _not_approved_message(qname, saved_answer.action))
+                if approved and decision.action != "deny" and gate.command_changed(saved_command):
+                    message = _COMMAND_CHANGED.format(qname)
                     if journal is not None:
                         await asyncio.to_thread(journal.denied, gate_key, message)
                     plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
                     continue
-                if gate.git_kind == "destructive" or saved_answer.source != "human":
+                if decision.action == "deny" or not approved:
+                    message = (await _policy_denial(decision.reason, args) if decision.action == "deny"
+                               else _refusal_message(qname, gate, saved_answer))
+                    if journal is not None:
+                        await asyncio.to_thread(journal.denied, gate_key, message)
+                    plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                    continue
+                if gate.every_time or saved_answer.source != "human":
                     pass  # an answer no person gave runs its own call but grants nothing
+                elif gate.command_asks:
+                    state_update["tool_permissions"] = [
+                        *dict.fromkeys([*state_update.get("tool_permissions", []), *gate.command_grants])]
                 elif saved_answer.action == "allow_always" and _perm_store is not None:
                     from ziro.permissions.store import save_durable_grant
 
                     await asyncio.to_thread(save_durable_grant, _perm_store, perm_user, perm_agent, gate.grant_key)
                     durable_grants = await asyncio.to_thread(
                         load_durable_grants, _perm_store, perm_user, perm_agent)
-                elif saved_answer.action == "allow_session" and saved_answer.source == "human" and gate.git_kind != "destructive":
+                elif saved_answer.action == "allow_session" and saved_answer.source == "human":
                     session_grants.add(gate.grant_key)
                     new_session[gate.grant_key] = perm_agent
                 elif decision.scope == "thread":
@@ -1539,8 +1639,8 @@ def make_dynamic_tool_node(
 
                 gate = await asyncio.to_thread(
                     _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                    args, grants_now, durable_grants, frozenset(session_grants))
-                decision = gate.decision
+                    args, grants_now, durable_grants, frozenset(session_grants), load_shell_config=load_shell_config)
+                decision, command = gate.decision, gate.command
                 if decision.action == "deny":
                     if gate_key and journal is not None:
                         message = await _policy_denial(decision.reason, args)
@@ -1580,7 +1680,7 @@ def make_dynamic_tool_node(
                         args = pr.context.tool_args
                         gate = await asyncio.to_thread(
                             _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                            args, grants_now, durable_grants, frozenset(session_grants))
+                            args, grants_now, durable_grants, frozenset(session_grants), load_shell_config=load_shell_config)
                         decision = gate.decision
                         if decision.action == "deny":
                             if gate_key and journal is not None:
@@ -1597,8 +1697,9 @@ def make_dynamic_tool_node(
                             )
                             continue
                     git_kind, grant_key = gate.git_kind, gate.grant_key
-                    # One shot: no grant is kept, and destructive git is never answered by a hook.
-                    by_hook = (pr.payload or {}).get("behavior") == "allow" and git_kind != "destructive"
+                    command = gate.command
+                    # One shot: no grant is kept, and what must be asked every time is never answered by a hook.
+                    by_hook = (pr.payload or {}).get("behavior") == "allow" and not gate.every_time
                     if decision.action == "ask" and not by_hook:
                         # Raise the shared F02 HITL interrupt. The driver loop renders
                         # the request and resumes with the human's decision; chat_once
@@ -1609,6 +1710,8 @@ def make_dynamic_tool_node(
                         granted = ((getattr(tool_map.get(name), "metadata", None) or {}).get("granted_secrets"))
                         if granted:  # F57 item 8: the user sees which secret values the command will get
                             shown = {**shown, "secrets granted": ", ".join(map(str, granted))}
+                        if gate.command_asks and gate.command is not None:
+                            shown = {**shown, "matched part": gate.command.judgement.part}
                         if git_kind is not None:
                             from ziro.core.paths import resolve_workspace_root
                             from ziro.permissions.git import change_summary
@@ -1620,19 +1723,22 @@ def make_dynamic_tool_node(
                             summary = await asyncio.to_thread(change_summary, git_path)
                             shown = {**shown, "uncommitted_changes": summary}
                             git_check = (git_path, summary)
+                        # An answer given for what the command was then does not fit what it is now.
+                        stage = f"permission/{gate.command_token}" if gate.command_asks else "permission"
                         try:
                             if queue_path:
                                 resp = await arequest_permission(
                                     qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id,
-                                    config=config)
+                                    stage=stage, config=config)
                             else:
                                 resp = request_permission(
-                                    qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id)
+                                    qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id,
+                                    stage=stage)
                         except MisroutedAnswer:
                             plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
                             continue
                         if gate_key and journal is not None:
-                            await asyncio.to_thread(journal.asked, gate_key, resp.model_dump())
+                            await asyncio.to_thread(journal.asked, gate_key, resp.model_dump(), gate.command_token)
                             if _perm_store is not None:
                                 from ziro.permissions.store import load_durable_grants
 
@@ -1644,10 +1750,10 @@ def make_dynamic_tool_node(
                         approved = resp.action in ("allow", "allow_always", "allow_session")
                         if not approved:
                             if gate_key and journal is not None:
-                                await asyncio.to_thread(journal.denied, gate_key, _not_approved_message(qname, resp.action))
+                                await asyncio.to_thread(journal.denied, gate_key, _refusal_message(qname, gate, resp))
                             plans.append(
                                 ToolMessage(
-                                    _not_approved_message(qname, resp.action),
+                                    _refusal_message(qname, gate, resp),
                                     tool_call_id=call_id,
                                     status="error",
                                 )
@@ -1656,9 +1762,12 @@ def make_dynamic_tool_node(
                         # Persist the grant per the chosen scope. "allow_always" →
                         # durable store; otherwise honor the policy's default thread
                         # scope so the rest of the thread skips the prompt.
-                        # A destructive git approval is for this one call, never kept.
-                        if git_kind == "destructive" or resp.source != "human":
+                        # An approval that must be asked every time is for this one call, never kept.
+                        if gate.every_time or resp.source != "human":
                             pass  # an answer no person gave runs its own call but grants nothing
+                        elif gate.command_asks:
+                            state_update["tool_permissions"] = [
+                                *dict.fromkeys([*state_update.get("tool_permissions", []), *gate.command_grants])]
                         elif resp.action == "allow_session" and _perm_store is not None:
                             session_grants.add(grant_key)
                             new_session[grant_key] = perm_agent
@@ -1744,11 +1853,18 @@ def make_dynamic_tool_node(
                     )
                     continue
             elif outcome.context is not None and outcome.context.tool_args is not None:
+                changed = args != outcome.context.tool_args
                 args = outcome.context.tool_args  # apply arg modifications (re-checked against policy by the runner)
+                if changed and _perm_policy is not None:
+                    command = (await asyncio.to_thread(
+                        _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
+                        args, grants_now, durable_grants, frozenset(session_grants), recheck=True,
+                        load_shell_config=load_shell_config)).command
 
-            plans.append((name, call_id, qname, tool_source, args, pre_context, git_check))
+            plans.append((name, call_id, qname, tool_source, args, pre_context, git_check, command))
             if gate_key and journal is not None:
-                await asyncio.to_thread(journal.planned, gate_key, args, pre_context, git_check)
+                await asyncio.to_thread(journal.planned, gate_key, args, pre_context, git_check,
+                                        command.token if command is not None else "")
 
         # Run pass: the allowed calls, in order. The journal keeps a call that already ran (before a crash,
         # or before a later call of the round paused) from running again when the round re-runs.
@@ -1759,7 +1875,7 @@ def make_dynamic_tool_node(
             if not isinstance(plan, tuple):
                 out_messages.append(plan)
                 continue
-            name, call_id, qname, tool_source, args, pre_context, git_check = plan
+            name, call_id, qname, tool_source, args, pre_context, git_check, command = plan
             prompt_tool = qname in PROMPT_TOOLS or name in {
                 "ask_user_question", "request_handoff", "exit_plan_mode"}
             jkey = journal.key(call_id, name) if journal is not None else ""
@@ -1779,6 +1895,16 @@ def make_dynamic_tool_node(
                         await asyncio.to_thread(journal.denied, journal.gate_key(call_id, name), _GIT_CHANGED.format(qname))
                     out_messages.append(ToolMessage(_GIT_CHANGED.format(qname), tool_call_id=call_id, status="error"))
                     continue
+            if command is not None and ran_any and saved is None:
+                # An earlier call of this round may have written the script this one runs.
+                current_gate = await asyncio.to_thread(
+                    _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source, args,
+                    set(state_update.get("tool_permissions", [])), durable_grants, frozenset(session_grants),
+                    recheck=True, load_shell_config=load_shell_config)
+                if current_gate.command_changed(command.token):
+                    out_messages.append(ToolMessage(_COMMAND_CHANGED.format(qname), tool_call_id=call_id, status="error"))
+                    continue
+                command = current_gate.command
             ran_any = True
             if not prompt_tool and callable(owns := (config.get("configurable") or {}).get(OWNS_KEY)) and not owns():
                 from ziro.subagents.leases import LeaseLost
@@ -1792,6 +1918,11 @@ def make_dynamic_tool_node(
             invoke_args = {**args}
             if tool_source == "local":
                 invoke_args["state"] = state
+            call_config = config
+            if command is not None and command.action == "sandbox":
+                from ziro.permissions.commands import FORCE_SANDBOX_KEY
+
+                call_config = {**config, "configurable": {**config["configurable"], FORCE_SANDBOX_KEY: True}}
             try:
                 invoke_name = invoke_name_map.get(name, name)
                 current = CURRENT_CALL.set(ToolCall(call_id))  # an interrupt inside the tool names its call
@@ -1814,7 +1945,7 @@ def make_dynamic_tool_node(
                                 "id": call_id,
                                 "args": invoke_args,
                             },
-                            config,
+                            call_config,
                         )
                     if journal is not None and saved is None:
                         await asyncio.to_thread(journal.finished, jkey, result)

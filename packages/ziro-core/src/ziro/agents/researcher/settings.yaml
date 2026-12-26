@@ -204,6 +204,10 @@ permissions:
   - shell:kill_shell
   ask: []
   deny: []
+  # Routine commands run without waiting; sensitive ones ask every time. This agent reads web pages, and
+  # injected text must not get a shell for free. The categories keep their defaults (permissions/models.py).
+  commands:
+    enabled: true
 handoff:
   enabled: true
   operator_prompt: |

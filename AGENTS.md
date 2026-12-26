@@ -699,7 +699,23 @@ commit asks once per thread under grant key `shell:run_shell#git-commit`. Splitt
 `bash -c`/`python -c` code, `$(...)`, eval and wrappers are classified too; subcommands are an
 ALLOWLIST (unknown = an alias = asks); a `git <subcommand>` word inside any other command asks;
 `checkout <existing local branch>` is safe via `branch_checker` only as a lone command (TOCTOU). Classification runs in `asyncio.to_thread`. The prompt carries `git status` +
-`diff --stat` (or says it is unavailable). `auto` mode skips it. A backstop, not exhaustive. Modules: `models.py`, `policy.py` (`evaluate`), `gate.py` (`check_permission`/
+`diff --stat` (or says it is unavailable). `auto` mode skips it. A backstop, not exhaustive.
+
+**Command rules** (`permissions.commands`, `permissions/commands.py`; off by default, on for `researcher`): `judge()`
+sorts every part of a command line into a category (read, write, delete, install, network, secrets, system, outside,
+other), each mapped to `allow | sandbox | ask_once | ask | deny`; the riskiest part wins, user `rules` match ONE simple
+command. Fixed rules on purpose, not a model. They only TIGHTEN: applied last in `_f06_verdict` (`_command_overlay`), so
+a policy ask/deny and the git overlay stand. `command_verdict()` is the ONE entry point; a new path that starts a shell
+command must call it (today: tool node, `plugins/shell_blocks.py`, `plugins/monitors.py`). A child gets its ancestors' rules
+as plain JSON in `configurable["parent_command_rules"]`; a compiled child with a shell is refused. `ask` is never
+remembered, whatever grant exists; `ask_once` is remembered under `shell:run_shell#command-<category>` in the thread.
+`sandbox` sets `configurable["shell_force_sandbox"]` for that one call, only if the backend is `ready()`; else it is
+`ask_once`. So on Windows, or without `srt`, unattended `python -c` and scripts of `researcher` are REFUSED, and its
+plugin monitors with an unknown command do not start. An approval carries a token of what was judged and is dropped if
+the command means something else when it runs. `config_doctor` reports a bad key as FAILS (strict models). A backstop, not
+a boundary: spec `docs/superpowers/specs/2026-12-26-command-rules-design.md`.
+
+Modules: `models.py`, `policy.py` (`evaluate`), `gate.py` (`check_permission`/
 `redact_args`), `hook.py`, `store.py` (durable grants), `mode.py` (execution-mode overlay), `validate.py`.
 
 ## HITL interrupts (F06/F07/clarify) — one shared module
