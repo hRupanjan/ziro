@@ -14,71 +14,90 @@ page describes the shape of a single turn and the runtime that surrounds it.
 Every turn runs through the same state machine:
 
 ```text
-User input → [input_guard] → [compaction] → agent node → LLM with tools → DynamicToolNode → back to agent
-                                                  │                                              ↑
-                                                  ├─ empty reply → reprompt ─────────────────────┘
-                                                  ├─ empty reply (persists) → reply_fallback
-                                                  └─ done → [output_guard] → final response
+User input → [input_guard] → expand_refs → [compaction] → context → agent
+                                                                      │
+      agent ⇄ tools         a tool round over the trigger goes through compaction first
+      agent → reprompt      empty reply, asked once more
+      agent → reply_fallback      still empty
+      agent → [output_guard] → [memory_post] → end      done
 ```
 
-`input_guard`, `output_guard`, and `compaction` are **conditional** nodes. The
-guards toggle via the `guardrails` section, compaction via the `compaction`
-section of `settings.yaml`. When they are disabled they are not in the graph at all.
+Nodes in brackets are **conditional**. The guards toggle via the `guardrails`
+section, compaction via the `compaction` section, and `memory_post` via the
+`memory` section of `settings.yaml`. When they are disabled they are not in the
+graph at all.
 
 ### The nodes
 
 <AccordionGroup>
   <Accordion title="input_guard">
     Evaluates the incoming user message against the agent's input guardrail
-    policy. If the guard blocks, the graph routes straight to `END` with a
-    refusal message and **no LLM call is made**. See
-    [Guardrails](/concepts/guardrails).
+    policy. If the guard blocks, the turn ends with a refusal message and **no
+    LLM call is made**. See [Guardrails](/concepts/guardrails).
+  </Accordion>
+
+  <Accordion title="expand_refs">
+    Turns each `@path` in your message into a file read, so the content is in the
+    conversation before the model starts. See
+    [File references](/interfaces/file-references).
   </Accordion>
 
   <Accordion title="compaction">
-    Runs at turn entry, between `input_guard` and `agent`, and again after any
-    tool round that pushed the request over the trigger, so one long turn can
-    compact its own earlier tool rounds (the request itself is always kept).
-    If the whole request (system prompt, running summary, bound tool
-    schemas, and messages) exceeds `trigger_pct` of the usable input budget, it
-    picks an orphan-safe split point, folds the dropped span into a running
-    summary, and emits `RemoveMessage` for the dropped ids. That shrinks both the
-    in-flight request and the persisted checkpoint. See
-    [Compaction](/concepts/compaction).
+    Runs at the start of a turn, and again after any tool round that pushed the
+    request over the trigger, so one long turn can compact its own earlier tool
+    rounds (the request itself is always kept). It folds older messages into a
+    running summary and removes them from both the request and the saved thread.
+    See [Compaction](/concepts/compaction).
+  </Accordion>
+
+  <Accordion title="context">
+    Sends what the model needs to know about your workspace as a message in the
+    conversation, not in the system prompt:
+
+    - your project's `AGENTS.md`
+    - the index of long-term and project memories
+    - the todo list and the active execution mode
+    - text from plugin hooks and monitors
+    - the running compaction summary
+
+    It sends everything at the start of a thread and right after compaction, and
+    otherwise only what changed. Keeping the system prompt fixed lets the
+    provider's prompt cache keep working.
   </Accordion>
 
   <Accordion title="agent">
-    The LLM call. Before each call the node injects into the system prompt:
-
-    - the configured persona from the `persona` section (composed with the active
-      flavour's persona; see [Flavours](/concepts/flavours))
-    - the workspace `AGENTS.md` block (top-level turns only)
-    - the derived project-memory index
-    - long-term user memories loaded from the store
-    - the running compaction summary
+    The LLM call. The system prompt holds the persona (composed with the active
+    flavour's persona; see [Flavours](/concepts/flavours)), the output style, and
+    fixed facts about the environment such as the working directory, platform,
+    and date.
 
     The LLM is bound with the core tools, the meta-tools, and whatever deferred
-    tools have been activated for this thread.
+    tools have been activated for this thread. Text you send with `/steer` enters
+    here, before the next model call.
   </Accordion>
 
-  <Accordion title="DynamicToolNode">
+  <Accordion title="tools">
     Executes the tool calls the LLM requested, then routes back to `agent`.
-    Every call passes through the `pre_tool` hook chain first, which is where the
-    permission gate lives: a `deny` becomes an error `ToolMessage`, an `ask`
-    raises a human-in-the-loop interrupt. Tool output is capped at ingestion
-    (`max_tool_message_tokens`) before it enters the message history.
+    Every call passes the permission gate first: a `deny` becomes an error the
+    model can read, an `ask` pauses the turn for your answer. Tool output is
+    capped (`max_tool_message_tokens`) before it enters the message history.
   </Accordion>
 
   <Accordion title="reprompt and reply_fallback">
-    A reasoning-only turn that produces no text and no tool calls is re-prompted
-    once (the `reprompt` node, bounded by `MAX_EMPTY_REPROMPTS`). If the empty
-    reply persists, a non-blank `reply_fallback` message is served instead, so a
-    turn never ends with a blank response.
+    A turn that produces no text and no tool calls is re-prompted once. If the
+    reply is still empty, a short fallback message is served instead, so a turn
+    never ends with a blank response.
   </Accordion>
 
   <Accordion title="output_guard">
     Evaluates the final assistant message against the output guardrail policy
-    before it reaches you. A block routes to `END` with a refusal.
+    before it reaches you. A block replaces it with a refusal.
+  </Accordion>
+
+  <Accordion title="memory_post">
+    Runs after the reply. Every few turns it tidies the stored memories and
+    starts fact extraction in the background, so you do not wait for it. See
+    [Memory](/concepts/memory).
   </Accordion>
 </AccordionGroup>
 
@@ -86,26 +105,24 @@ section of `settings.yaml`. When they are disabled they are not in the graph at 
 
 The runtime mode is selected by a single environment variable, `DATABASE_URL`.
 
-| | Dev (no `DATABASE_URL`) | Prod (`DATABASE_URL` set) |
+| | Local (no `DATABASE_URL`) | PostgreSQL (`DATABASE_URL` set) |
 |---|---|---|
-| Long-term memory store | `SqliteStore` (`./data/memories.db`) | `PostgresStore` |
-| Checkpointer | `AsyncSqliteSaver` (`./data/checkpoints.db`) | `AsyncPostgresSaver` |
-| Vector store | FAISS | PGVector |
+| Long-term memory store | SQLite, `~/.ziro/memories.db` | PostgreSQL |
+| Checkpointer | SQLite, `checkpoints.db` in the data folder | PostgreSQL |
+| Vector store | FAISS, in the data folder | PGVector |
+
+The data folder is `<project>/.ziro/data/`, or `~/.ziro/data/` when you are not in
+a project. Only a source checkout uses `./data/`, for the memory store as well.
 
 Nothing else changes between the two modes: the graph, the tools, and the
-policies are identical.
-
-```bash
-docker compose up -d          # start PostgreSQL + pgvector for prod mode
-```
+policies are identical. Local is the normal choice for an installed Ziro.
 
 The **checkpointer** is what makes `--thread <THREAD_ID>` resumption work: the
-conversation content lives in checkpoints, and `<DATA_DIR>/threads.json` holds
-only the metadata (user, agent, flavour, title, timestamps).
+conversation content lives in checkpoints, and `threads.json` in the same data
+folder holds only the metadata (user, agent, flavour, title, timestamps).
 
-The **store** holds long-term facts, keyed `("memory", user_id, agent_id)`, or
-`("memory", user_id, flavour)` when a flavour is active, so every agent in a
-flavour shares one memory. See [Memory](/concepts/memory).
+The **store** holds long-term facts, kept per user, per project, and per flavour
+(or per agent when no flavour is active). See [Memory](/concepts/memory).
 
 ## Package split
 
@@ -119,9 +136,8 @@ the frontends.
     compaction, plugins, and the LLM provider registry.
   </Card>
   <Card title="packages/ziro-cli" icon="terminal">
-    The CLI front-end. Import package `ziro_cli`: `main.py`, the Textual TUI in
-    `tui/`, the slash-command surface in `commands/`, the onboarding flow in
-    `onboarding/`, and the thin CLI entry points in `cli/`.
+    The CLI front-end. Import package `ziro_cli`: the terminal UI, the slash
+    commands, the first-run setup, and the `ziro` subcommands.
   </Card>
 </Columns>
 
@@ -131,10 +147,9 @@ commands on your PATH. Embedding the SDK only needs `pip install ziro-core`.
 
 ## Code-first agents
 
-Alongside the YAML agent folders, `ziro.create_agent(...)` builds an agent from
-pluggable objects (an `LLMAdapter`, guardrail backends, `BaseTool`s, a
-`BaseStore`, a `BaseCheckpointSaver`, and policy configs) via the frozen
-`AgentSpec` tree in `ziro/spec.py`.
+Alongside the YAML agent folders, `ziro.create_agent(...)` builds an agent in
+Python from pluggable objects: an LLM adapter, guardrail backends, tools, a
+store, a checkpointer, and policy configs.
 
 ```python
 from ziro import create_agent
@@ -143,10 +158,10 @@ agent = create_agent(...)
 reply = agent.chat("hi", user="alice")
 ```
 
-`SpecProfile` adapts a spec to the `AgentProfile` duck-type the engine consumes,
-and `ziro.profiles.load(<agent-id-or-path>)` parses a YAML agent into an
-`AgentSpec`. Spec-driven agents never read project config layers, using spec
-fields or library defaults only, and they run outside flavours.
+`ziro.profiles.load(<agent-id-or-path>)` turns a YAML agent into the same kind of
+spec. Agents built this way never read project config layers: they use the values
+you pass or library defaults only, and they run outside flavours. See the
+[Python SDK](/reference/sdk).
 
 <Note>
 The old `Ziro` class is a deprecated alias for the spec-driven `Agent`.
@@ -157,31 +172,40 @@ The old `Ziro` class is a deprecated alias for the spec-driven `Agent`.
 Two properties are worth knowing because they explain otherwise-surprising
 behaviour.
 
-**The TUI paints before the engine is ready.** `python -m ziro_cli.main` paints the
-Textual shell in roughly 1.6 seconds and it is usable immediately (input box,
-transcript, footer) while the engine builds on a background thread. Any turn you
-type before the engine is ready is queued and runs, in order, once it is. The
-footer shows `● starting…` → `warming model` → `connecting MCP` → clear.
+**The TUI paints before the engine is ready.** `ziro` shows the full interface
+(input box, transcript, footer) while the engine builds in the background. Any
+turn you type before the engine is ready is queued and runs, in order, once it
+is. The footer shows `● starting…`, then a count such as `MCP 3/5 connected`
+while tool servers connect, then clears. The first turn waits for those servers,
+so it starts with its tools in place.
 
-**"Defer, don't degrade."** The embedding model load is kept off the startup
-critical path, but no consumer ever returns a degraded result: it waits for the
-real model. `search_tools` waits while the provider is warming and then uses the
-semantic index; the keyword fallback fires only on a permanent failure, never
-during warmup.
+**No model is loaded until something needs it.** Tool and skill search are plain
+keyword search. The embedding model loads only for `search_rag` and for semantic
+memory. When you have indexed documents it warms up in the
+background, and a search that arrives early waits for the real model rather than
+returning a weaker result.
 
-Pre-cache the models so launches can go offline:
+To download the models ahead of time, so the first document search does not wait:
 
 ```bash
 python -m ziro_cli.cli.startup
 ```
+
+It also fetches the local guardrail and voice models your install can use; see
+[Pre-cache the local models](/installation#pre-cache-the-local-models).
 
 ## Inspecting the graph
 
 ```bash
 python -m ziro_cli.cli.show_graph                  # ASCII
 python -m ziro_cli.cli.show_graph --format mermaid
-python -m ziro_cli.cli.show_graph --format png
+python -m ziro_cli.cli.show_graph --format png --output graph.png
 ```
+
+<Note>
+`python` here is the one Ziro is installed in. The script install keeps it off
+your PATH; see [Installation](/installation) for where it is.
+</Note>
 
 ## Next steps
 

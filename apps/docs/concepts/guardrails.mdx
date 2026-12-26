@@ -1,27 +1,98 @@
 ---
 title: "Guardrails"
-description: "Policy-driven input and output guards that can block a turn before any LLM call is made."
+description: "Input and output guards that check what you send and what the agent replies, and can block a turn before any LLM call is made."
 icon: "shield"
 keywords: ["guardrails", "input guard", "output guard", "settings.yaml", "safety"]
 ---
 
-Guardrails are two **conditional graph nodes**. `input_guard` sits at the front
-of the turn, before compaction and before the agent node; `output_guard` sits at
-the end, after the final assistant message and before it reaches you. Both are
-governed by the agent's `guardrails` section (was `guardrails_policy.yaml`): when
-it disables a guard, the node is not in the graph at all, so there is no per-turn
-cost. When a guard blocks, the graph routes straight to `END` with a refusal
-message; on the input side this means **no LLM call is made at all**. Guardrails
-are per agent, like every other section, so the `researcher` can run lighter checks than the
-default Generalist, and the `safe` flavour can force them on for its members
-through the flavour policy overlay.
+Guardrails check a turn at two points. The **input guard** reads your message
+before anything else happens; if it blocks, the turn ends with a refusal and **no
+LLM call is made at all**. The **output guard** reads the final reply before it
+reaches you, and a block replaces it with a refusal.
 
-<Note>
-This page is in progress. It will cover the `guardrails` section schema, the
-available backends (including the local Llama Guard models pre-cached by
-`python -m ziro_cli.cli.startup`), the evaluator and its verdicts, and how to check a
-policy from the command line with `python -m ziro_cli.cli.guard_check`.
-</Note>
+Both are set per agent in the `guardrails` section of `settings.yaml`. A guard only
+does something when it has at least one **enabled rule**: turning on
+`enable_output_guard` without a rule checks nothing.
+
+## What ships
+
+| Agent | Input guard | Output guard |
+|---|---|---|
+| `default` | On, with the prompt-injection patterns rule | Off |
+| `researcher` | On, with the prompt-injection patterns rule | Off, and no output rules |
+| All others | No rules, so nothing is checked | No rules, so nothing is checked |
+
+`default` also carries rules that ship switched off:
+
+| Rule | Side | Backend | Checks for |
+|---|---|---|---|
+| `prompt_injection_ml` | Input | `local_classifier` | Prompt injection, with a small local model |
+| `harmful_content` | Input | `llama_guard` | Harmful requests |
+| `harmful_content_in_response` | Output | `llama_guard` | Harmful replies |
+| `pii_leakage` | Output | `presidio` | Personal identifiers in replies |
+
+The `research` [flavour](/concepts/flavours) turns both guards off. The `safe`
+flavour turns both on for `default` and `researcher`.
+
+<Warning>
+In `safe`, your messages are checked against the injection patterns, but **replies
+are not checked** as shipped: the output guard is on and has no enabled rule. Enable
+one as below to check them.
+</Warning>
+
+## Check replies
+
+Add this to `~/.ziro/agents/default/settings.yaml`:
+
+```yaml
+guardrails:
+  enable_output_guard: true
+  output_rules:
+    - name: pii_leakage
+      backend: presidio
+      enabled: true
+      severity: block
+      description: Block a reply that exposes personal identifiers.
+      refusal_message: I held that reply back because it contained personal details.
+```
+
+A list replaces the whole list from the layer below, so write out every rule you
+want to keep. `severity: block` stops the turn; `severity: flag` only records the
+finding.
+
+For `researcher`, use the same block in its own `settings.yaml` and also define the
+backend, which it does not ship with:
+
+```yaml
+guardrails:
+  backends:
+    presidio: { type: presidio }
+```
+
+<Warning>
+A guard that cannot run blocks. If you enable `pii_leakage` without its extra
+installed, **every reply is refused**, so install the
+[`guardrails-local` extra](/installation#optional-dependency-groups) first.
+Setting `fail_open: true` on a backend lets text through when its model fails, but
+never when the extra is missing.
+</Warning>
+
+## Backends
+
+| Type | What it does | Needs |
+|---|---|---|
+| `regex_injection` | Matches known prompt-injection patterns | Nothing |
+| `local_classifier` | A local prompt-injection model | A one-time model download |
+| `llama_guard` | Llama Guard, running locally | The guardrails extra and a large model file |
+| `presidio` | Finds personal data | The guardrails extra and a language model |
+| `openai` | Asks a hosted model to judge the text | A `base_url`, `model`, and `api_key_env` |
+
+The models can be downloaded ahead of time; see
+[Pre-cache the local models](/installation#pre-cache-the-local-models). With
+`openai`, the text being checked is sent to that service.
+
+Guardrails read text. They are not a permission system: what a tool may do is
+decided per call by [Permissions](/guides/permissions).
 
 <Columns cols={3}>
   <Card title="Architecture" icon="layers" href="/concepts/architecture">
@@ -31,6 +102,6 @@ policy from the command line with `python -m ziro_cli.cli.guard_check`.
     The other gate: per tool call, not per turn.
   </Card>
   <Card title="Flavours" icon="git-branch" href="/concepts/flavours">
-    The `safe` flavour forces guardrails on.
+    The `safe` flavour turns both guards on.
   </Card>
 </Columns>

@@ -5,31 +5,81 @@ icon: "list-checks"
 keywords: ["compaction", "context window", "running summary", "trim", "hybrid", "token budget"]
 ---
 
-Long conversations outgrow the context window. Compaction is a conditional node
-that runs at the start of each turn, between `input_guard` and the agent node,
-and again after any tool round that pushes the request over the trigger. So a
-single long turn (a coding agent working through many files) compacts its own
-earlier tool rounds instead of overflowing, while your request for that turn is
-always kept verbatim. If the whole request (system prompt, running summary, bound tool
-schemas, and messages) exceeds `trigger_pct` of the usable input budget, it
-picks an **orphan-safe** split point, folds the dropped span into a **running
-summary**, and emits `RemoveMessage` for the dropped ids, shrinking both the
-in-flight request and the persisted checkpoint. The most recent messages
-(`keep_recent_min`) are always kept verbatim. Two strategies ship: `hybrid`
-summarizes the dropped span with a clean tool-free summary LLM, `trim` only
-drops. The summary rides in the system prompt rather than the message list, so it
-survives further trimming and `--thread` resume. The budget math is
-**model-aware**: the provider's live model catalog supplies the context length
-and max completion tokens, so the trigger, the output reservation, and the
-`max_tokens` sent to the LLM all stay honest per model, with a
-`default_context_window` fallback on a catalog miss.
+Long conversations outgrow the context window. Compaction folds the older part
+of a conversation into a short **running summary**, so the thread can go on.
 
-<Note>
-This page is in progress. It will cover the `compaction` section schema in
-full, the separate tool-output cap (`max_tool_message_tokens` /
-`max_tool_message_pct`, which applies even when compaction is off), and the TUI
-context meter that reveals as you approach the trigger line.
-</Note>
+It runs at the start of a turn, and again after any tool round that pushes the
+request over the trigger. So a single long turn (a coding agent working through
+many files) compacts its own earlier tool rounds instead of overflowing, while
+your request for that turn is always kept verbatim.
+
+## What happens
+
+<Steps>
+  <Step title="Trigger">
+    The whole request (system prompt, tool schemas, summary, and messages) grows
+    past `trigger_pct` of the usable input budget.
+  </Step>
+  <Step title="Cut">
+    Ziro drops the oldest messages until the request is back near `target_pct`.
+    It never separates a tool call from its result, and the most recent
+    `keep_recent_min` messages always stay verbatim.
+  </Step>
+  <Step title="Summarise">
+    With `strategy: hybrid` the dropped part is merged into the running summary.
+    With `strategy: trim` it is only dropped. If the summary call fails, Ziro
+    trims instead of stopping your turn.
+  </Step>
+</Steps>
+
+The summary is saved with the thread and sent again as a message right after each
+compaction, so it survives later compactions and a `--thread` resume. The dropped
+messages are removed from the saved thread too.
+
+The budget is **model-aware**: the provider's model catalog supplies the context
+length and output limit of the active model, and `default_context_window` is used
+when the model is not in the catalog.
+
+## Compact by hand
+
+```text
+/compact
+/compact keep the API decisions and the failing test names
+```
+
+`/compact` compacts the thread now, without a model turn. Any text after it tells
+the summary what to focus on. If compaction is turned off for the agent, the
+command says so.
+
+The badge at the top right shows how much of the budget the thread uses. Hover it
+for a gauge with the point where compaction starts.
+
+## Settings
+
+The `compaction` section of the agent's `settings.yaml`:
+
+```yaml
+compaction:
+  enabled: true
+  trigger_pct: 0.75        # start compacting at 75% of the usable budget
+  target_pct: 0.5          # and shrink to about 50%
+  keep_recent_min: 6
+  strategy: hybrid         # or trim
+  summary_model: null      # null: the agent's own model
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `absolute_trigger_cap` | none | Compact at this many tokens even on a model with a much larger window. `researcher` ships with 60000. |
+| `summary_max_tokens` | 512 | Longest running summary. |
+| `max_tool_message_tokens` | 4000 | Longest single tool result kept in the conversation. |
+| `max_tool_message_pct` | none | The same cap as a share of the budget; the smaller of the two applies. `default` and `researcher` ship with 0.15. |
+| `default_context_window` | 32000 | Window size to assume for a model the catalog does not know. |
+| `model_context_window` | none | Set the window size yourself, overriding the catalog. |
+| `reserved_output_tokens` | none | Tokens to keep free for the reply. By default this follows the model. |
+
+`researcher` also ships with slightly larger limits than this table. The
+`max_tool_message_tokens` cap applies even when compaction is off.
 
 <Columns cols={3}>
   <Card title="Architecture" icon="layers" href="/concepts/architecture">

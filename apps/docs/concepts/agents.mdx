@@ -1,6 +1,6 @@
 ---
 title: "Agents"
-description: "An agent is a folder with one settings.yaml, a persona, a model, and its own memory. Ziro ships nine of them."
+description: "An agent is a folder with one settings.yaml: a persona, a model, a tool policy, and its own memory. Ziro ships seven you can select."
 icon: "boxes"
 keywords: ["agent", "persona", "settings.yaml", "agent folder", "multi-agent", "tool policy"]
 ---
@@ -12,42 +12,38 @@ There is no global single-vs-multi toggle.
 
 ## An agent is a folder
 
-Each agent lives in `packages/ziro-core/src/ziro/agents/<agent_id>/` and is
-self-contained. It is configured by a single `settings.yaml` with one optional
-**section** per concern:
+Each agent is a folder named after its id, configured by a single
+`settings.yaml` with one optional **section** per concern. Yours live in
+`~/.ziro/agents/<id>/`:
 
 ```yaml
-# packages/ziro-core/src/ziro/agents/researcher/settings.yaml (sections all optional)
+# ~/.ziro/agents/researcher/settings.yaml (sections all optional)
 meta:          # name, description, enabled, model, provider
-persona:       # the persona / soul prompt (was agent_config.yaml)
-tools:         # core_tools, max_active (was tool_policy.yaml)
+persona:       # the persona / soul prompt
+tools:         # core_tools, max_active
 permissions:   # the tool permission gate
+modes:         # execution modes: plan, auto, your own
 guardrails:    # input/output guards
 compaction:    # context compaction
-mcp:           # selector over the shared MCP catalog (was mcp_servers.yaml)
-shell:         # run_shell (off by default)
+mcp:           # selector over the shared MCP catalog
+shell:         # run_shell
+sandbox:       # OS sandbox rules for the shell
 fs:            # read/write file tools
 webfetch:      # web_fetch
 websearch:     # web_search
-memory:        # fact extraction + project memory
+memory:        # long-term and project memory
 subagents:     # which children may be spawned
 hooks:         # lifecycle hooks
-plugins:       # the plugin policy gate (opt-in, was plugin_config.yaml)
+plugins:       # the plugin policy gate (opt-in)
 ```
 
-Each section key is the old split file name minus its `_policy` / `_servers` /
-`_config` suffix. Legacy split files (`shell_policy.yaml`, ...) still resolve at
-each layer as an alternative to the matching section, so existing agents keep
-working; run `ziro migrate-config` to fold them into one file.
+This is a selection; [Agent files](/reference/agent-files) lists every section
+with its default. Older split files (`shell_policy.yaml`, ...) still work at each
+layer as an alternative to the matching section; run `ziro migrate-config` to
+fold them into one file.
 
-There are **no agent config files in the project root**. If an agent omits a
-section, the loader degrades to the built-in defaults for that feature.
-
-<Note>
-For the field-by-field schema of each section, see
-[Agent files](/reference/agent-files), and [Configuration](/guides/configuration)
-for how layers deep-merge.
-</Note>
+Leave a section out and that feature uses its built-in defaults. A folder with an
+empty `settings.yaml` is already a valid agent.
 
 ### The meta section
 
@@ -56,59 +52,58 @@ meta:
   name: Researcher
   description: A factual research aide with lighter guardrails
   enabled: true
-  model: null        # null → the provider's default model
-  provider: null     # null → the global default provider (openrouter)
+  model: null        # null: the provider's default model
+  provider: null     # null: the provider chosen for the whole install
 ```
 
 ## The shipped agents
 
-<Tabs>
-  <Tab title="chat flavour">
-    | Agent | Role |
-    |---|---|
-    | `default` | The autonomous **Generalist**. `web_search` and `fs_write` are core tools. The one shipped agent with plugins enabled. |
-  </Tab>
-  <Tab title="engineering flavour">
-    | Agent | Role |
-    |---|---|
-    | `product_manager` | Read-only role: `permissions.yaml` denies `fs_write:*` and `shell:*`. The flavour default. |
-    | `architect` | Read-only role, same denials. |
-    | `coder` | Full autonomous build surface: shell plus writes, no per-call approval. Web tools are disabled for it. |
-  </Tab>
-  <Tab title="research flavour">
-    | Agent | Role |
-    |---|---|
-    | `researcher` | Factual research aide, lighter guardrails, shell and web on, host mode. The flavour default. |
-    | `analyst` | Quantitative, autonomous host shell. Web tools disabled. |
-    | `writer` | Synthesis. Shell denied, writes allowed. |
-  </Tab>
-</Tabs>
+Seven agents are selectable. Which ones you see depends on the
+[flavour](/concepts/flavours) you launch in.
+
+| Agent | Role | Flavours |
+|---|---|---|
+| `default` | The **Generalist**. Shell and file writes are on, and it asks you before each one. The one shipped agent with plugins enabled. | `chat`, `safe` |
+| `coder` | Full autonomous build surface: shell plus writes, no per-call approval. | `development`, `engineering` |
+| `architect` | Read-only role: file writes and shell are denied. | `development`, `engineering` |
+| `product_manager` | Read-only role, same denials. | `development`, `engineering` |
+| `researcher` | Factual research aide with lighter guardrails. Web and shell are both on, with no per-call approval. | `research`, `safe` |
+| `analyst` | Quantitative work with an autonomous shell. | `research` |
+| `writer` | Synthesis. Shell denied, writes allowed. | `research` |
 
 <Warning>
 `coder`, `analyst`, and `researcher` run shell and write tools with
-`default_action: allow` and no per-call approval, so they work in headless and
-subagent flows. Autonomy is bought back with deterministic containment rather
-than a human gate: they do not hold the web tools, `fs_write` refuses the
-control plane (`.env`, `settings.yaml`, the legacy `*_policy.yaml` files,
-`.git`, `.github`, `.ziro`), and their `shell` sections add a per-agent deny
-regex list. See [Permissions](/guides/permissions).
+`default_action: allow` and no per-call approval, on your machine and not in a
+sandbox, so they work in headless and subagent flows.
+
+- In the shipped flavours `coder` and `analyst` do not hold the web tools. That
+  comes from the flavour, so a headless run with no flavour does not have this
+  protection.
+- `researcher` holds the web tools **and** an unattended shell at the same time.
+  A malicious page it reads could try to steer that shell. Use it on material you
+  trust, or put its shell behind a prompt or a sandbox.
+
+A built-in list of destructive commands is always refused, `coder` and `analyst`
+add their own, and the file tools refuse secrets, `.git`, `.github`, and `.ziro`.
+See [Permissions](/guides/permissions) and
+[Shell and files](/guides/shell-and-files).
 </Warning>
 
 ## Per-agent model and provider
 
-The `meta` section's `model` field sets the model id for that agent. It flows through
-`AgentProfile.model` into the LLM factory at startup. Omit it, or set
-`model: null`, to use the provider's env default.
+The `meta` section's `model` field sets the model id for that agent. Omit it, or
+set `model: null`, to use the provider's default.
 
 ```bash
-python -m ziro_cli.cli.manage_agents set-model researcher anthropic/claude-sonnet-4
-python -m ziro_cli.cli.manage_agents set-model researcher none   # clear the pin
+ziro agents set-model researcher anthropic/claude-sonnet-4
+ziro agents set-model researcher none          # clear the pin
+ziro agents set-provider researcher anthropic
 ```
 
-The `meta` section's `provider` field selects the LLM provider for that agent:
-`openrouter`, `anthropic`, `openai`, or any custom label you have registered.
-Default is `None`, which falls back to the global default provider
-(`ZIRO_LLM_PROVIDER`, itself defaulting to `openrouter`).
+The `provider` field selects the LLM provider for that agent: `openrouter`,
+`anthropic`, `openai`, or any custom label you have registered. No shipped agent
+sets it, so they all follow `ZIRO_LLM_PROVIDER`; when that is unset, Ziro uses
+the first of OpenRouter, Anthropic, and OpenAI that has a key.
 
 <Info>
 Provider and model resolve as **one coupled pair**, never as independent axes.
@@ -117,16 +112,18 @@ decides and the model follows the agent's pin only when compatible, else the
 provider default. See [Providers](/guides/providers).
 </Info>
 
-You can also pin a **model tier** token instead of a concrete id:
+You can also pin a **model tier** token instead of a concrete id, which is what
+most shipped agents do:
 
 ```yaml
-model: ${EXECUTION_MODEL}
+meta:
+  model: ${EXECUTION_MODEL}
 ```
 
-`planning`, `execution`, and `fast_execution` each resolve from
-`<PROVIDER>_<TIER>_MODEL` (for example `OPENROUTER_EXECUTION_MODEL`), collapsing
-to `<PROVIDER>_MODEL` when unset. The token resolves against whichever provider
-is active at build time.
+The tokens are `${PLANNING_MODEL}`, `${EXECUTION_MODEL}`, and
+`${FAST_EXECUTION_MODEL}`. Each one resolves against whichever provider is active,
+so a tier never drags in another provider's model. See
+[Model tiers](/guides/providers#model-tiers).
 
 ## The enabled flag
 
@@ -134,22 +131,26 @@ The `meta` section's `enabled` flag controls whether an agent is selectable. A d
 agent is hidden from the picker and rejected if requested with `--agent`.
 
 ```bash
-python -m ziro_cli.cli.manage_agents list
-python -m ziro_cli.cli.manage_agents enable researcher
-python -m ziro_cli.cli.manage_agents disable analyst
+ziro agents list
+ziro agents enable researcher
+ziro agents disable analyst
 ```
 
-`packages/ziro-core/src/ziro/agents/registry.yaml` holds only `default`, the agent used when none is
-named. If the default agent is disabled, the first enabled agent is used instead.
+One agent is the default, used when none is named. It ships as `default`; if you
+disable it, the first enabled agent is used instead.
 
 ```bash
-python -m ziro_cli.cli.manage_agents set-default researcher
+ziro agents set-default researcher
 ```
+
+These commands work on shipped agents too. They write to
+`~/.ziro/agents/<id>/settings.yaml`, so your changes survive upgrades.
 
 ## Config resolution order
 
 Every section resolves **most-specific-first** across three layers, and the
-layers **deep-merge** (a partial override inherits unset keys from lower layers):
+layers **deep-merge** (a partial override inherits unset keys from lower layers;
+a list replaces the whole list below it):
 
 <Steps>
   <Step title="Project layer">
@@ -164,35 +165,33 @@ layers **deep-merge** (a partial override inherits unset keys from lower layers)
 </Steps>
 
 Resolution is per section, not per folder: an agent can override just the
-`permissions` section in the project layer and inherit everything else from the
-bundle. This is how an installed Ziro is configured under `~/.ziro/agents/<id>/`
-without editing the package.
+`permissions` section in the project layer and inherit everything else.
 
 <Warning>
-An untrusted project layer is skipped wholesale for dangerous sections (the
-`permissions`, `mcp`, `hooks`, and `plugins` sections, and any matching split
-file such as `plugin_config.yaml`). Folder trust is content-hashed, so editing
-such config revokes trust until you re-confirm it.
+In a project you have not trusted, the sections that can widen authority or
+start a process are ignored. See the
+[trust gate](/guides/configuration#trust-gate) for the list. Trust is tied to the
+content of the project's `.ziro` files, so editing them revokes it until you
+confirm again.
 </Warning>
 
 ## Memory isolation
 
-Long-term memory is keyed `("memory", user_id, agent_id)`, so each agent keeps
-its own facts per user. The `agent_id` flows through the runnable config to both
-the memory loader and the `save_memory` tool.
-
-When a flavour is active, the key becomes `("memory", user_id, flavour)` instead.
-Every agent in a flavour shares one memory store, so switching agents inside a
-flavour never loses or cross-contaminates memory. A config with no flavour
-(subagents, legacy callers) falls back to `agent_id`.
+Each agent keeps its own facts, per user and per project. When a flavour is
+active, its agents share one set of facts instead, so switching agents inside a
+flavour never loses what was learned. Facts about you (the `user` scope) are
+shared by every agent and project. See [Memory](/concepts/memory).
 
 ## Selecting an agent
 
 ```bash
-ziro                                              # interactive picker
-python -m ziro_cli.main --user alice --agent coder     # explicit
-python -m ziro_cli.cli.chat_once --user alice --agent researcher --message "..."
+ziro                                    # interactive picker
+ziro --user alice --flavour development --agent coder
+ziro --user alice --flavour research --agent researcher -p "Summarise ./notes.md"
 ```
+
+An agent that is not in the active flavour is replaced by the flavour's default
+agent.
 
 In-chat, `/agent` lists the agents available in the active flavour and switches
 in place, keeping the same thread and history.
@@ -200,19 +199,21 @@ in place, keeping the same thread and history.
 ## Managing agents
 
 ```bash
-python -m ziro_cli.cli.manage_agents add my_agent --name "My Agent"
-python -m ziro_cli.cli.manage_agents add my_agent --name "My Agent" --template researcher
-python -m ziro_cli.cli.manage_agents remove my_agent
+ziro agents add my_agent --name "My Agent"
+ziro agents add my_agent --name "My Agent" --template researcher
+ziro agents remove my_agent
 ```
 
-`add` seeds the config files from the default agent, or from `--template <id>`.
-Pass `--no-copy` for a meta-only scaffold.
+`add` copies the settings of the default agent, or of `--template <id>`, into
+`~/.ziro/agents/my_agent/settings.yaml`. Pass `--no-copy` for a file with only
+the `meta` section. `remove` deletes an agent you added; on a shipped agent it
+only drops your changes.
 
 <Note>
-A newly scaffolded agent ships **no** `plugins` section, and an agent with no
-`plugins` section in any config layer surfaces **zero** plugins. Plugins are
-per-agent opt-in: a new agent never silently inherits whatever the machine has
-installed.
+Plugins are opt-in per agent. An agent with no `plugins` section in any layer
+surfaces **zero** plugins, whatever the machine has installed. Of the shipped
+agents only `default` has that section, so a copy of `default` can use plugins,
+while a copy of another agent or a `--no-copy` agent cannot until you add it.
 </Note>
 
 ## Next steps
