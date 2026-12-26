@@ -1,5 +1,5 @@
 // The scene marker: a stretch of the instrument's own graduated ring, one long
-// tick per scene, with the neon pin riding in its groove. Plain anchor links, so
+// tick per scene, with the neon pin riding along its rim, clear of the ticks. Plain anchor links, so
 // it works before and without any script; Motion.tsx only moves the pin.
 export const DIAL = { cx: 308, cy: 98, r: 300, step: 5.35 };
 
@@ -20,7 +20,7 @@ export default function Dial({ marks }: { marks: string[] }) {
           <path className="dial-minor" d={minor.map((d) => tick(d, 5)).join("")} />
           <path className="dial-major" d={deg.map((d) => tick(d, 13)).join("")} />
           <g className="dial-pin">
-            <circle cx={DIAL.cx - DIAL.r + 6} cy={DIAL.cy} r={5} />
+            <circle cx={DIAL.cx - DIAL.r - 8} cy={DIAL.cy} r={5} />
           </g>
         </svg>
         {marks.map((m, i) => {

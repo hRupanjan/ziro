@@ -102,14 +102,17 @@ export default function Motion() {
       const gateSpot = spots.find((s) => s.name === "gate")!;
       const waits = gateSpot.top + gateSpot.h + gateSpot.p;
 
+      // First, because the story is measured in its own layout.
+      if (long) {
+        html.setAttribute("data-story", "");
+        cleanups.push(() => html.removeAttribute("data-story"));
+      }
       const told = long ? buildStory(spots, rig, safe) : undefined;
       const gateAt = spots.indexOf(gateSpot);
       const end = told?.total ?? 0;
       let trigger: ScrollTrigger | undefined;
 
       if (told) {
-        html.setAttribute("data-story", "");
-        cleanups.push(() => html.removeAttribute("data-story"));
         trigger = ScrollTrigger.create({
           animation: told.tl,
           start: 0,

@@ -98,6 +98,8 @@ h2 a:focus-visible {
 .foot nav {
   display: flex;
   gap: 8px;
+  /* The words line up with the page, not the space around them. */
+  margin-inline: -10px;
 }
 
 .nav-links a,

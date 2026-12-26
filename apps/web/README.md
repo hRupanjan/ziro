@@ -137,9 +137,9 @@ agent. The bone rings are your rules: the segmented ring is permissions, the
 graduated one is the sandbox wall. The hero shows it as an object in 3D. As you
 scroll it levels out, and every scene then happens to those same two rings.
 Between scenes they lift back into the object, turn over, and lock down as the
-rings of the next one. Keep
-the colours honest: neon is the agent and what it may do, bone is a rule, muted
-is anything standing by.
+rings of the next one. The Z only sways while they turn: it is a stack of flat
+layers, and side-on it would come apart. Keep the colours honest: neon is the
+agent and what it may do, bone is a rule, muted is anything standing by.
 
 The words only finish a thought the scene has shown. A caption is a sentence; a
 note is there only when a limit has to be said, such as the sandbox being opt-in.
@@ -175,7 +175,9 @@ the two in sync.
   page is readable. If it fails, the still page stays. Until it arrives the
   frames are opaque cards that slide over one another.
 - Drawings are sized from the width and the height of the window (`svh`), so none
-  is ever cut. Fixed controls have a reserved strip of their own.
+  is ever cut. The closing one shares the last window with the footer, and on a
+  phone on its side the whole install command is in the first. Fixed controls have
+  a reserved strip of their own.
 - Animate `transform` and `opacity` only.
 
 The launch film in `apps/launch-video` imports `scenes/`, so a change to a scene

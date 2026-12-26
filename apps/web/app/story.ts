@@ -16,6 +16,10 @@ export const $$ = <T extends Element = HTMLElement>(sel: string, root: ParentNod
 const AS_GATE = 0.871;
 const AS_WALL = 1.277;
 
+const RAD = Math.PI / 180;
+/** How far the Z follows a turn, in degrees. */
+const SWAY = 42;
+
 /** The mark as a live gyroscope. `flat` 0 is the logo's tilt; 1 is face-on, where
     its rings lie exactly on the rings the scenes draw. */
 export function gimbal(cell: Element) {
@@ -45,17 +49,31 @@ export function gimbal(cell: Element) {
     }
     if (!shown) return;
     const f = (v: number) => v.toFixed(3);
-    outer.style.transform = `rotateX(${f(Math.sin(s.t * 0.5) * 16 * up + a * 74)}deg) rotateY(${f(Math.sin(s.t * 0.37) * 22 * up - a * 30)}deg) scale(${f(1 - a * 0.12)})`;
-    outer.style.opacity = f(s.oa + (1 - s.oa) * up);
+    const x = s.py * up + s.rx;
+    const y = s.px * up + s.ry;
+    const [sx, cx, sy, cy, sz, cz] = [x, y, s.rz].flatMap((deg) => [Math.sin(deg * RAD), Math.cos(deg * RAD)]);
+    // How much of a ring still shows when it is nearly side-on, given the direction
+    // it faces: thinner than its own lines it would break up into dashes.
+    const seen = (a: number, b: number, c: number) => gsap.utils.clamp(0, 1, Math.abs((a * sz + b * cz) * sx + (c * cy - (a * cz - b * sz) * sy) * cx) * 9 - 0.2);
+    const ox = Math.sin(s.t * 0.5) * 16 * up + a * 74;
+    const oy = Math.sin(s.t * 0.37) * 22 * up - a * 30;
+    outer.style.transform = `rotateX(${f(ox)}deg) rotateY(${f(oy)}deg) scale(${f(1 - a * 0.12)})`;
+    outer.style.opacity = f((s.oa + (1 - s.oa) * up) * seen(Math.sin(oy * RAD), -Math.sin(ox * RAD) * Math.cos(oy * RAD), Math.cos(ox * RAD) * Math.cos(oy * RAD)));
     // Lean, tilt, then spin in its own plane, like a flywheel. The two leans never
     // cross, so the rings never collapse into one another.
-    const ring = (lean: number, x: number, spin: number, k: number) =>
-      `rotate(${f(lean)}deg) rotateX(${f(x)}deg) rotate(${f(spin)}deg) scale(${f(k)})`;
-    mid.style.transform = ring(34 + Math.sin(s.t * 0.33) * 16 - a * 80, (54 + Math.sin(s.t * 0.42) * 14) * up + a * 100, -s.t * 10 - s.spin - s.flick, 1 - a * 0.3);
-    mid.style.opacity = f(up);
-    inner.style.transform = ring(-26 + Math.sin(s.t * 0.27) * 14 + a * 70, (62 + Math.sin(s.t * 0.61) * 8) * up + s.ix - a * 140, s.t * 14 + s.spin + s.flick, 1 - s.flat * (1 - s.ik) - a * 0.45);
-    core.style.transform = `scale(${f((1 - s.flat * 0.421) * (1 - a * 0.65))})`;
-    tilt.style.transform = `translate(${f(s.x)}px, ${f(s.y + drop * up - s.lift * fit)}px) scale(${f((1 + grow * up) * s.z * (1 - s.small * fit))}) rotateX(${f(s.py * up + s.rx)}deg) rotateY(${f(s.px * up + s.ry)}deg) rotate(${f(s.rz)}deg)`;
+    const ring = (el: HTMLElement, lean: number, tip: number, spin: number, k: number, alpha: number) => {
+      const edge = Math.sin(tip * RAD);
+      el.style.transform = `rotate(${f(lean)}deg) rotateX(${f(tip)}deg) rotate(${f(spin)}deg) scale(${f(k)})`;
+      el.style.opacity = f(alpha * seen(Math.sin(lean * RAD) * edge, -Math.cos(lean * RAD) * edge, Math.cos(tip * RAD)));
+    };
+    ring(mid, 34 + Math.sin(s.t * 0.33) * 16 - a * 80, (54 + Math.sin(s.t * 0.42) * 14) * up + a * 100, -s.t * 10 - s.spin - s.flick, 1 - a * 0.3, up);
+    ring(inner, -26 + Math.sin(s.t * 0.27) * 14 + a * 70, (62 + Math.sin(s.t * 0.61) * 8) * up + s.ix - a * 140, s.t * 14 + s.spin + s.flick, 1 - s.flat * (1 - s.ik) - a * 0.45, 1);
+    // The Z is the rotor: the rings turn right round it, it only sways. Side-on it
+    // would show that it is a stack of flat layers. It sways about its own axes,
+    // so the layers line up into straight sides.
+    core.style.transform = `rotate(${f(-s.rz)}deg) rotateY(${f(-y)}deg) rotateX(${f(-x)}deg) rotate(${f(s.rz)}deg) rotateX(${f(sx * SWAY)}deg) rotateY(${f(sy * SWAY)}deg) scale(${f((1 - s.flat * 0.421) * (1 - a * 0.65))})`;
+    const k = f((1 + grow * up) * s.z * (1 - s.small * fit));
+    tilt.style.transform = `translate(${f(s.x)}px, ${f(s.y + drop * up - s.lift * fit)}px) scale3d(${k}, ${k}, ${k}) rotateX(${f(x)}deg) rotateY(${f(y)}deg) rotate(${f(s.rz)}deg)`;
   };
   // One long, linear clock. It is paused whenever the gimbal is out of view.
   const idle = gsap.to(s, { t: 3600, duration: 3600, ease: "none", onUpdate: render, paused: true });
@@ -217,7 +235,7 @@ export function buildStory(spots: Spot[], rig: ReturnType<typeof gimbal>, safe: 
     const at = (k: number) => top + h * k;
 
     if (before) {
-      tl.to(part(before, ".words"), { opacity: 0, yPercent: -60, duration: h * 0.3 }, at(0))
+      tl.to(part(before, ".words"), { opacity: 0, yPercent: -45, duration: h * 0.3 }, at(0))
         .to(part(before, ".stage > .panel"), { opacity: 0, duration: h * 0.22 }, at(0))
         .to(s, { alpha: 1, duration: h * 0.07 }, at(0.02))
         .to(part(before, ".stage > .art"), { opacity: 0, duration: h * 0.1 }, at(0.06));
@@ -246,7 +264,9 @@ export function buildStory(spots: Spot[], rig: ReturnType<typeof gimbal>, safe: 
       // The ring drops onto its rim and rolls sideways into the terminal.
       const head = part(el, ".run-head");
       tl.fromTo(words, { opacity: 0 }, { opacity: 1, duration: h * 0.25 }, at(0.4))
-        .fromTo(part(el, ".run"), { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: h * 0.35, ease: "power2.out" }, at(0.45))
+        .fromTo(part(el, ".run"), { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: h * 0.28, ease: "power2.out" }, at(0.58))
+        // Not before the ring has rolled past.
+        .fromTo(part(el, ".run-ask"), { opacity: 0 }, { opacity: 1, duration: h * 0.1 }, at(0.9))
         .fromTo(head, { opacity: 0 }, { opacity: 1, duration: h * 0.03 }, at(0.92))
         .to(s, { x: roll.x, z: roll.z, spin: 1000 - 620, duration: h * 0.78, ease: "power2.inOut" }, at(0.12))
         .to(s, { y: roll.y, duration: h * 0.78, ease: "power2.in" }, at(0.12))
