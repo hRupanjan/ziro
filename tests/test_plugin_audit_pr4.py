@@ -15,6 +15,7 @@ import pytest
 
 from ziro.plugins import discovery
 from ziro.plugins import user_config as uc
+from ziro_cli.secrets_store import PLUGIN_KEYRING_SERVICE, KeyringPluginSecrets, keyring_available
 from ziro.plugins.models import Plugin
 from ziro.plugins.registry import PluginRegistry
 
@@ -167,7 +168,7 @@ def test_eof_on_the_in_flight_chat_read_fails_the_waiting_prompt():
 
 def test_a_secret_the_marker_does_not_list_is_never_read(memory_keyring):
     _plugin()
-    memory_keyring.set_password(uc.KEYRING_SERVICE, "mkt/lf:TOKEN", "sk-stale")
+    memory_keyring.set_password(PLUGIN_KEYRING_SERVICE, "mkt/lf:TOKEN", "sk-stale")
     assert "TOKEN" not in uc.get_values("mkt/lf", include_sensitive=True)
     assert "CLAUDE_PLUGIN_OPTION_TOKEN" not in uc.option_env("mkt/lf")
     assert "TOKEN" not in uc.code_values("mkt/lf") or uc.code_values("mkt/lf")["TOKEN"] == ""
@@ -186,9 +187,9 @@ def test_remove_deletes_the_stored_secrets_and_options(tmp_path, memory_keyring)
     pid = res.plugin_id
     uc.set_value(pid, "TOKEN", "sk-live")
     uc.set_value(pid, "URL", "https://a.example")
-    assert (uc.KEYRING_SERVICE, uc._secret_name(pid, "TOKEN")) in memory_keyring.store
+    assert (PLUGIN_KEYRING_SERVICE, KeyringPluginSecrets._account(uc._secret_name(pid, "TOKEN"))) in memory_keyring.store
     assert installer.remove(pid) is True
-    assert (uc.KEYRING_SERVICE, uc._secret_name(pid, "TOKEN")) not in memory_keyring.store
+    assert (PLUGIN_KEYRING_SERVICE, KeyringPluginSecrets._account(uc._secret_name(pid, "TOKEN"))) not in memory_keyring.store
     assert pid not in json.loads(_config_file().read_text(encoding="utf-8"))
     # a later plugin under the same id starts empty
     res = installer.install(str(src), consent=lambda m: "install")
@@ -238,7 +239,7 @@ def test_a_plaintext_backend_is_not_a_credential_store(module, priority):
     Plain.priority = priority  # type: ignore[assignment,misc]
     Plain.__module__ = module
     keyring.set_keyring(Plain())
-    assert uc.keyring_available() is False
+    assert keyring_available() is False
     _plugin()
     with pytest.raises(uc.UserConfigError, match="plaintext or file backend"):
         uc.set_value("mkt/lf", "TOKEN", "sk-live")
@@ -263,7 +264,7 @@ def test_a_chained_plaintext_writer_is_refused(monkeypatch):
 
     monkeypatch.setattr(chainer.ChainerBackend, "backends", [Plain()])
     keyring.set_keyring(chainer.ChainerBackend())
-    assert uc.keyring_available() is False
+    assert keyring_available() is False
 
 
 # ---- untrust also revokes the persona consent ----
@@ -320,7 +321,7 @@ def test_argv_values_never_reads_the_keyring(memory_keyring, monkeypatch):
     assert uc.argv_values("mkt/lf") == {"URL": "https://a.example"}
     assert reads == []
     uc.option_env("mkt/lf")
-    assert reads == [uc._secret_name("mkt/lf", "TOKEN")]  # option_env: once
+    assert reads == [KeyringPluginSecrets._account(uc._secret_name("mkt/lf", "TOKEN"))]  # option_env: once
 
 
 # ---- minors ----

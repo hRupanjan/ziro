@@ -506,11 +506,14 @@ instant shell. `ziro setup` re-opens the wizard.
   `persist_env` sends one to the default store when it is writable, else (or on `SecretStoreError`) to
   `.env`, and the CLI shows `plaintext_key_notice()`. `load_env_layers` restores `ZIRO_PLUGIN_DIRS`,
   `ZIRO_SECRET_STORES` and `ZIRO_SECRETS_KEY` after the file layers (process env only). Never copy a value
-  into `os.environ`. Plugin `userConfig` secrets still use core's keyring code, account
-  `<home-id>:<plugin_id>:<key>` (pre-F57 `<plugin_id>:<key>` read only for options the home's
-  `config.json` marker lists). Langfuse and `DATABASE_URL` stay in `.env`. Deferred: `--home`,
-  passphrase/KMS key sources, TUI modal, per-server secret grants, redaction, automatic migration, plugin
-  secrets behind the store.
+  into `os.environ`. Sensitive plugin `userConfig` values go through the process-wide
+  `PluginSecretStore` (`set_plugin_secret_store`; names `<plugin_id>:<key>`, `available()` asked on each
+  use; None, the SDK default, holds none). Core has no keyring import at all. The CLI's
+  `KeyringPluginSecrets` (installed by `install()`, and per test by conftest) keeps service `ziro-plugins`,
+  account `<home-id>:<name>`, and reads, copies and deletes the pre-F57 `<name>` account, which is reached
+  only for options the home's `config.json` marker lists. Langfuse and `DATABASE_URL` stay in `.env`.
+  Deferred: `--home`, passphrase/KMS key sources, TUI modal, per-server secret grants, redaction,
+  automatic migration.
 - **Launch order** `compute_steps()`: `wizard` (missing key / forced) → `user` → `flavour` (≥2) → `thread`
   (if any) → `agent` (new thread + ≥2 enabled). Skip-when-trivial throughout. Headless
   (`-p`/`--json`/`chat_once`) never runs wizard/pickers — resolves `--user`/`last_user()`, fails fast.

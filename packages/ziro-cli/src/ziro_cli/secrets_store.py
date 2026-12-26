@@ -38,6 +38,7 @@ from ziro.secrets import (
     SecretStoreError,
     home_id,
     set_default_secret_store,
+    set_plugin_secret_store,
 )
 from ziro.state.fileio import atomic_write_text, file_lock
 
@@ -58,12 +59,6 @@ def _check_name(name: str) -> None:
         raise SecretStoreError(f"invalid secret name {name!r}: use UPPER_SNAKE_CASE, like OPENROUTER_API_KEY")
 
 
-def _keyring_backend_ok() -> bool:
-    from ziro.plugins.user_config import keyring_available
-
-    return keyring_available()
-
-
 _env_key = ""  # ZIRO_SECRETS_KEY once capture_env_key has moved it out of os.environ
 
 
@@ -78,7 +73,7 @@ def capture_env_key() -> None:
 
 def store_available() -> bool:
     """True when a write to the file store can get a data key (no keyring prompt, no write)."""
-    return bool(os.environ.get(KEY_ENV) or _env_key) or _keyring_backend_ok()
+    return bool(os.environ.get(KEY_ENV) or _env_key) or keyring_available()
 
 
 class EncryptedFileStore:
@@ -109,7 +104,7 @@ class EncryptedFileStore:
                 raise SecretStoreError(f"{KEY_ENV} must be urlsafe base64 of 32 bytes (see `ziro secrets keygen`)")
             self._key = key
             return key
-        if not _keyring_backend_ok():
+        if not keyring_available():
             raise SecretStoreError(
                 f"no OS credential store is available to hold the secrets key; set {KEY_ENV} "
                 "(generate one with `ziro secrets keygen`)")
@@ -321,10 +316,91 @@ class CliSecretStore:
         return default_store().delete(name)
 
 
+PLUGIN_KEYRING_SERVICE = "ziro-plugins"
+
+
+def keyring_available() -> bool:
+    """True only for a real OS credential store. A plaintext or file backend (``keyrings.alt``, or one an
+    environment variable selects) does not count: "never plaintext" must hold on a headless box too."""
+    try:
+        import keyring
+        from keyring.backends import chainer, fail, null
+
+        backend = keyring.get_keyring()
+        if isinstance(backend, fail.Keyring | null.Keyring):
+            return False
+        if isinstance(backend, chainer.ChainerBackend):
+            # set_password goes to the first child that accepts it
+            children = list(backend.backends)
+            if not children:
+                return False
+            backend = children[0]
+        return not (type(backend).__module__.startswith("keyrings.alt") or backend.priority < 1)
+    except Exception:  # noqa: BLE001, no usable backend is the answer, not an error
+        return False
+
+
+class KeyringPluginSecrets:
+    """Sensitive plugin ``userConfig`` values in the OS keyring, one entry per option. The account is
+    the home id plus the name (D7), so two homes with the same plugin keep separate secrets; the
+    shared pre-F57 account (the bare name) is still read, copied, and deleted."""
+
+    @staticmethod
+    def _account(name: str) -> str:
+        from ziro.core.paths import resolve_user_root
+
+        return f"{home_id(resolve_user_root(), create=True)}:{name}"
+
+    def available(self) -> bool:
+        return keyring_available()
+
+    def get(self, name: str) -> str | None:
+        import keyring
+
+        account = self._account(name)
+        value = keyring.get_password(PLUGIN_KEYRING_SERVICE, account)
+        if value is None:
+            value = keyring.get_password(PLUGIN_KEYRING_SERVICE, name)
+            if value is not None:
+                try:
+                    keyring.set_password(PLUGIN_KEYRING_SERVICE, account, value)
+                except Exception:  # noqa: BLE001, the value was read: a refused copy must not lose it
+                    logger.warning("a plugin option could not be copied to this home's name")
+        return value
+
+    def names(self) -> list[str]:
+        return []  # a keyring cannot be listed
+
+    def set(self, name: str, value: str) -> None:
+        import keyring
+
+        keyring.set_password(PLUGIN_KEYRING_SERVICE, self._account(name), value)
+
+    def delete(self, name: str) -> bool:
+        import keyring
+
+        deleted, failure = False, None
+        # the legacy name too: unset removed it before F57. Each account is tried on its own, so a
+        # broken home id or a refusal on one still removes the other; the first failure is raised after.
+        for account in (lambda: self._account(name), lambda: name):
+            try:
+                acct = account()
+                if keyring.get_password(PLUGIN_KEYRING_SERVICE, acct) is not None:
+                    keyring.delete_password(PLUGIN_KEYRING_SERVICE, acct)
+                    deleted = True
+            except Exception as exc:  # noqa: BLE001
+                failure = failure or exc
+        if failure is not None:
+            raise failure
+        return deleted
+
+
 def install() -> None:
-    """Make ``CliSecretStore`` the process default and keep ``ZIRO_SECRETS_KEY`` out of children."""
+    """Make ``CliSecretStore`` the process default, the keyring the plugin secret store, and keep
+    ``ZIRO_SECRETS_KEY`` out of children."""
     capture_env_key()
     set_default_secret_store(CliSecretStore())
+    set_plugin_secret_store(KeyringPluginSecrets())
 
 
 def plaintext_key_notice() -> str | None:

@@ -380,7 +380,7 @@ def test_two_homes_keep_separate_plugin_secrets(token_plugin, memory_keyring, tm
 
 def test_legacy_shared_entry_is_adopted_only_by_a_home_that_set_it(
         token_plugin, memory_keyring, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from ziro.plugins.user_config import KEYRING_SERVICE as PLUGINS
+    from ziro_cli.secrets_store import PLUGIN_KEYRING_SERVICE as PLUGINS
     from ziro.plugins.user_config import get_values, set_value, unset_value
     from ziro.secrets import home_id
 
@@ -418,11 +418,12 @@ def test_home_id_file_without_an_id_raises_never_shares(token_plugin, memory_key
 
 def test_refused_legacy_copy_still_returns_the_value(token_plugin, memory_keyring,
                                                      monkeypatch: pytest.MonkeyPatch) -> None:
-    from ziro.plugins.user_config import KEYRING_SERVICE as PLUGINS
+    from ziro_cli.secrets_store import PLUGIN_KEYRING_SERVICE as PLUGINS
     from ziro.plugins.user_config import _secret_name, get_values, set_value
+    from ziro_cli.secrets_store import KeyringPluginSecrets
 
     set_value("mkt/lf", "TOKEN", "t")
-    memory_keyring.delete_password(PLUGINS, _secret_name("mkt/lf", "TOKEN"))
+    memory_keyring.delete_password(PLUGINS, KeyringPluginSecrets._account(_secret_name("mkt/lf", "TOKEN")))
     memory_keyring.set_password(PLUGINS, "mkt/lf:TOKEN", "legacy")
 
     def refuse(service: str, user: str, password: str) -> None:
@@ -475,3 +476,14 @@ def test_third_party_store_error_text_and_failed_start_are_contained(monkeypatch
     assert "sk-in-message" not in text and "SecretStoreError" in text
     assert len(starts) == 1  # a failed start is cached, not retried per read
     assert sum("flaky skipped" in line for line in seen) == 1  # and warned about once
+
+
+def test_forget_removes_the_legacy_secret_even_when_the_home_id_is_broken(token_plugin, memory_keyring) -> None:
+    from ziro.plugins.user_config import forget_plugin, set_value
+    from ziro_cli.secrets_store import PLUGIN_KEYRING_SERVICE as PLUGINS
+
+    set_value("mkt/lf", "TOKEN", "t")
+    memory_keyring.set_password(PLUGINS, "mkt/lf:TOKEN", "legacy")
+    (_home() / "ziro-home.json").write_text("{}")  # home_id now raises
+    forget_plugin("mkt/lf")
+    assert memory_keyring.get_password(PLUGINS, "mkt/lf:TOKEN") is None

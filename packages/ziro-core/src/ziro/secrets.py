@@ -103,6 +103,30 @@ def set_default_secret_store(store: SecretStore) -> None:
         _default = store
 
 
+class PluginSecretStore(WritableSecretStore, Protocol):
+    """Where sensitive plugin ``userConfig`` values live. Names are ``<plugin_id>:<key>``; scoping
+    them to a home is the store's job. Plugin options belong to the home, not to an agent, so this
+    is a process setting (``set_plugin_secret_store``), not a ``create_agent`` argument."""
+
+    def available(self) -> bool:
+        """False: sensitive options can be neither saved nor read right now. Asked on every use."""
+        ...
+
+
+_plugin_store: PluginSecretStore | None = None
+
+
+def plugin_secret_store() -> PluginSecretStore | None:
+    """The host's plugin secret store; None (the SDK default) holds no sensitive plugin options."""
+    return _plugin_store
+
+
+def set_plugin_secret_store(store: PluginSecretStore | None) -> None:
+    global _plugin_store
+    with _default_guard:
+        _plugin_store = store
+
+
 def _read(store: SecretStore, name: str) -> str:
     try:
         return store.get(name) or ""
