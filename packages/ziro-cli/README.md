@@ -67,14 +67,14 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 - **Multi-agent**: run as one of several named agents, each with its own persona,
   model, provider, tools, MCP servers, guardrails, permissions, and compaction
   policy. Per-agent on/off flags.
-- **Flavours**: a workspace container chosen once at launch (`chat`, `engineering`,
-  `research`, `safe`) that scopes which agents and threads you see, shares one
+- **Flavours**: a workspace container chosen once at launch (`chat`, `development`,
+  `engineering`, `research`, `safe`) that scopes which agents and threads you see, shares one
   memory across the team, and layers a policy overlay plus a dominant persona on
   top of its members.
 - **Subagents**: delegate a self-contained subtask to a child agent in isolated
   context. Each is a single-file `*.agent.md` definition (persona plus scoped
   tools and skills) whose permissions are intersected with the parent's, never
-  widened. Eight ship built in, including `scout`, `solver`, `reviewer`, `tester`,
+  widened. Nine ship built in, including `scout`, `solver`, `reviewer`, `tester`,
   and `fact_checker`. Children can run in the background and report back
   unprompted when they finish.
 - **Execution modes**: switch an agent live between `normal`, `plan` (read-only,
@@ -102,7 +102,7 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   and activates only what it needs via `search_tools` / `load_tools`, so a large
   registry costs no context until it is used.
 - **Filesystem**: `read_file`, `grep`, and `glob_files` as always-on core tools,
-  plus ask-gated `write_file` / `edit_file`. Pure stdlib, identical on Windows and
+  plus `write_file` / `edit_file`, which the permission policy can gate. Pure stdlib, identical on Windows and
   POSIX, confined to the project root.
 - **Shell**: an optional `run_shell` that runs real commands on the host or in a
   Docker sandbox, with a cross-platform bash mode so pipes, quoting, and heredocs
@@ -127,11 +127,13 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 
 - **Tool permissions**: per-agent allow / deny / ask policy over tool and
   namespace globs. An `ask` triggers human-in-the-loop approval with
-  allow-once, allow-thread, or allow-always memory. `shell:*` ships
-  dangerous-default-deny.
+  allow-once, allow-thread, or allow-always memory. The `default` agent asks
+  before shell commands and writes. The specialists (`coder`, `researcher`,
+  `analyst`, `writer`) run the shell or file tools they have without asking; add
+  `ask` rules or `shell.mode: sandbox` to change that.
 - **Guardrails**: configurable input and output guards (regex injection, ML
   classifier, PII via Presidio, Llama Guard content safety), all YAML-driven.
-- **Hooks**: declarative lifecycle interception across ten events, with Python or
+- **Hooks**: declarative lifecycle interception across 25 events, with Python or
   shell callables and glob matchers. Powers permission gating, shell audit, and
   loop detection.
 - **Containment for autonomous agents**: agents that hold shell and write access
@@ -162,6 +164,9 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   and question modals, and four themes. Paints in about 1.6 seconds and is usable
   while the engine builds on a background thread; anything you type early is
   queued and runs in order.
+- **Steering and branching**: correct a running turn with `/steer`, edit what
+  waits in the `/queue`, branch a conversation with `/fork`, or ask a `/side`
+  question that is not saved.
 - **Slash commands** dispatched before the LLM, so they cost no model call and do
   not pollute the transcript.
 - **Human handoff and clarifying questions**: the agent can pause a turn for a
@@ -169,6 +174,8 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   answers back in.
 - **Local voice**: optional push-to-talk speech I/O with faster-whisper STT and
   Piper TTS, fully on-device, no cloud key required.
+- **Python SDK**: `create_agent()` runs the same engine in your own app, with
+  your tools, storage, and secret store.
 - **Headless and queued**: single-turn `-p` output (text or JSON), plus a
   background worker pool that survives restart.
 - **Observability**: Langfuse and LangSmith tracing, both optional.
@@ -356,6 +363,8 @@ package: drop files under `~/.ziro/agents/<id>/`.
 - Architecture, subsystem internals, and development setup:
   [CONTRIBUTING.md](https://github.com/hRupanjan/ziro/blob/master/CONTRIBUTING.md)
 - Source and issues: [github.com/hRupanjan/ziro](https://github.com/hRupanjan/ziro)
+- What comes next: [ROADMAP.md](https://github.com/hRupanjan/ziro/blob/master/ROADMAP.md)
+- Reporting a vulnerability: [SECURITY.md](https://github.com/hRupanjan/ziro/blob/master/SECURITY.md)
 
 ## License
 
