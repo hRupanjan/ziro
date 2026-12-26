@@ -166,7 +166,7 @@ async def test_install_with_real_installer_from_local_marketplace(tmp_path): ...
 ### Task 4: Documentation
 
 **Files:**
-- Modify: `apps/docs/guides/plugins.mdx`, `apps/docs/interfaces/commands.mdx`, `AGENTS.md` (the plugin panel entry), `ROADMAP.md` (F37 row)
+- Modify: `apps/docs/guides/plugins.mdx`, `apps/docs/interfaces/commands.mdx`, `AGENTS.md` (the plugin panel entry), `docs/planning/roadmap.md` (F37 row)
 
 - [ ] **Step 1:** Describe the two views, the keys, and what uninstall deletes. Run `pnpm --filter @ziro/docs check`.
 - [ ] **Step 2:** Commit `docs(plugins): panel browse and install`.

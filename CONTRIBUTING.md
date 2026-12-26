@@ -472,7 +472,7 @@ SDK without the TUI.
 
 ## Planning docs
 
-`docs/planning/` holds feature plans, `ROADMAP.md` the sequencing,
+`docs/planning/` holds feature plans and `roadmap.md`, the internal sequencing,
 `docs/audit-log.md` the shell audit sink and sandbox launcher templates,
 `docs/chat-compression.md` the compaction design, `docs/tui-peek.md` the UI review
 workflow, and `docs/superpowers/{specs,plans}/` the design documents for the

@@ -1,0 +1,73 @@
+name: Feature request
+description: Propose a new capability or a change to how Ziro behaves.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start with the problem, not the solution. Requests that describe a real workflow get picked up first.
+
+        Planning a pull request? For anything beyond a small fix, open this issue first so we can agree on the approach before you write code. Setup and architecture notes are in [CONTRIBUTING.md](https://github.com/hRupanjan/ziro/blob/master/CONTRIBUTING.md).
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you file
+      options:
+        - label: I searched open and closed issues and the [roadmap](https://github.com/hRupanjan/ziro/blob/master/ROADMAP.md) and did not find this request.
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What Ziro should do. Show the command, config, or screen you have in mind if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and workarounds
+      description: Other approaches you considered, including existing config, a plugin, a hook, or an MCP server.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - TUI or REPL
+        - Setup, install, or upgrade
+        - Models and providers
+        - Tools (filesystem, shell, web)
+        - Sandbox
+        - Permissions, modes, or approvals
+        - Subagents
+        - MCP
+        - Plugins, skills, or hooks
+        - Memory, RAG, or compaction
+        - Guardrails
+        - Config
+        - Not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety impact
+      description: Changes that touch a safety boundary get a closer review.
+      options:
+        - label: This changes what an agent may run, write, or reach on the network (permissions, sandbox, plugin trust, web tools).
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you implement this?
+      options:
+        - "Yes, I can open a pull request"
+        - "Yes, with some guidance"
+        - "No"
+    validations:
+      required: true

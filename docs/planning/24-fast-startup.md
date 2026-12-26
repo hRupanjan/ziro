@@ -6,7 +6,7 @@
 > `TurnRunner` session + TUI footer this plan extends) and
 > [`15-thinking-switch.md`](15-thinking-switch.md) (the footer-indicator precedent).
 > Both are **shipped**.
-> Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F24** (Track I).
+> Roadmap card: [`roadmap.md`](roadmap.md) **F24** (Track I).
 
 ## Context
 

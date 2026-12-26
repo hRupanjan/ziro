@@ -324,7 +324,7 @@ def config_options(runner: TurnRunner) -> list[SessionConfigOption]: ...   # mod
 
 **Files:**
 - Create: `tests/e2e/hermetic/test_acp.py`, `docs/acp.md`
-- Modify: `packages/ziro-cli/src/ziro_cli/cli/upgrade.py` (`OWN_DISTS`) and its tests, `core/install_layout.py:38` (`SHIMS`) and both install scripts (a `ziro-acp` shim and an option to install it; without the shim an editor would name a versioned path that a later upgrade deletes), `AGENTS.md` (package map, dependency rule), `README.md`, `ROADMAP.md` (F49 row; the file moves in #286, so edit whichever path exists), `.github/workflows/tests.yml` only if the new package needs a job entry
+- Modify: `packages/ziro-cli/src/ziro_cli/cli/upgrade.py` (`OWN_DISTS`) and its tests, `core/install_layout.py:38` (`SHIMS`) and both install scripts (a `ziro-acp` shim and an option to install it; without the shim an editor would name a versioned path that a later upgrade deletes), `AGENTS.md` (package map, dependency rule), `README.md`, `docs/planning/roadmap.md` (F49 row), `.github/workflows/tests.yml` only if the new package needs a job entry
 
 - [ ] **Step 1: Failing tests**, driving the real `ziro-acp` process with the hermetic `ScriptedModel` and `Sandbox` environment:
   - `test_every_stdout_line_is_jsonrpc`: a turn with a shell call, a skill load and a RAG warning; every line parses with `jsonrpc == "2.0"`.

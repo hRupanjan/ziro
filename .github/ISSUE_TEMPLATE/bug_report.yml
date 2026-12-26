@@ -1,0 +1,106 @@
+name: Bug report
+description: Something in Ziro crashes, hangs, or behaves differently from the docs.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. A bug we can reproduce gets fixed far faster than one we cannot.
+
+        **Docs wrong or missing?** Use the docs issue form instead.
+
+        **Security problem?** Do not file it here. See [SECURITY.md](https://github.com/hRupanjan/ziro/blob/master/SECURITY.md).
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you file
+      options:
+        - label: I searched open and closed issues and did not find this bug.
+          required: true
+        - label: I am on the latest release, or I say below why I cannot upgrade.
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The exact command line and the smallest set of steps. Include the prompt you typed if it matters.
+      placeholder: |
+        1. `ziro --user alice --agent coder`
+        2. Type "..."
+        3. Approve the `write_file` prompt
+        4. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Your best guess is fine.
+      options:
+        - TUI or REPL
+        - Setup, install, or upgrade
+        - Models and providers
+        - Tools (filesystem, shell, web)
+        - Sandbox
+        - Permissions, modes, or approvals
+        - Subagents
+        - MCP
+        - Plugins, skills, or hooks
+        - Memory, RAG, or compaction
+        - Guardrails
+        - Config or `ziro config doctor`
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ziro version
+      description: Shown in the TUI, or the release you installed.
+      placeholder: 0.3.5
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - WSL
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment details
+      description: OS version, terminal, Python version, and how you installed (install script, pip, or source).
+      placeholder: Ubuntu 24.04, kitty, Python 3.12, install script
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model
+      description: Leave empty if the bug happens before any model call.
+      placeholder: openrouter, anthropic/claude-sonnet-4-5
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant config
+      description: The agent, flavour, and any YAML you changed. Output of `ziro config doctor` helps for config bugs. Remove API keys and tokens first.
+      render: yaml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or traceback
+      description: Paste the full traceback or error text. A screenshot works for rendering bugs. Remove API keys and tokens first.
+      render: text

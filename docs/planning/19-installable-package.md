@@ -41,7 +41,7 @@
 > [`18-universal-mcp-oauth.md`](18-universal-mcp-oauth.md) all read config through
 > `AgentProfile`; this plan lands the layered resolver as an **additive** change so
 > their `load_*` calls are unaffected. Roadmap card:
-> [`../../ROADMAP.md`](../../ROADMAP.md) **F19** (Track G, Wave 5).
+> [`roadmap.md`](roadmap.md) **F19** (Track G, Wave 5).
 
 ## Context
 

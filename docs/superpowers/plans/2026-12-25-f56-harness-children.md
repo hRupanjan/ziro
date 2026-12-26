@@ -301,7 +301,7 @@ def chosen_option(options: Sequence[PermissionOption], resp: InterruptResponse) 
 ### Task 7: Tracing, docs and the live check
 
 **Files:**
-- Modify: `subagents/orchestrator.py` (trace span), `AGENTS.md`, `ROADMAP.md` (F56 row; the file moves in #286)
+- Modify: `subagents/orchestrator.py` (trace span), `AGENTS.md`, `docs/planning/roadmap.md` (F56 row)
 - Create: `docs/harness-children.md`
 - Test: `tests/test_child_backend.py`, one hermetic end-to-end test
 

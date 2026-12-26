@@ -5,7 +5,7 @@
 > shared `TurnRunner` core + the TUI footer this plan extends) and
 > [`14-command-system.md`](14-command-system.md) (the `/`-command registry this
 > plan registers `/think` into). Both are **shipped**.
-> Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F15** (Track E, Wave 5).
+> Roadmap card: [`roadmap.md`](roadmap.md) **F15** (Track E, Wave 5).
 
 ## Context
 

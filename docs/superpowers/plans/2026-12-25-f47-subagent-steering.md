@@ -236,7 +236,7 @@ Notes: `on_lost` runs on the graph loop. The TUI posts it to the UI thread the w
 ### Task 6: Docs, full suite, live check
 
 **Files:**
-- Modify: `docs/subagents.md`, `AGENTS.md` (subagent tool list and the `queue/` map entry), `apps/docs/interfaces/commands.mdx:32-94`, `apps/docs/guides/background-jobs.mdx`, `ROADMAP.md` (F47 row: stage 1 shipped)
+- Modify: `docs/subagents.md`, `AGENTS.md` (subagent tool list and the `queue/` map entry), `apps/docs/interfaces/commands.mdx:32-94`, `apps/docs/guides/background-jobs.mdx`, `docs/planning/roadmap.md` (F47 row: stage 1 shipped)
 
 - [ ] **Step 1:** Write the docs: the two senders, what "accepted" means, the two-continuation bound, what cannot be steered. In AGENTS.md record the trap: a live object in a child's `configurable` must be in `LIVE_KEYS` or the child is not started.
 - [ ] **Step 2:** Full suite and `uv run mypy .`. Expected: PASS.

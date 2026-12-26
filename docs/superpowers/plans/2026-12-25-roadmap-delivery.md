@@ -6,9 +6,8 @@ with the code and with each other. On the same day every plan had a review by an
 independent reader, and its findings are worked in.
 
 This is the index for the remaining roadmap. Each row links a spec and a plan;
-those hold the detail. `ROADMAP.md` gains only a short F60 entry here. #286
-moves that file to `docs/planning/roadmap.md`, so whichever PR merges second carries
-the entry over; the order below should go there too.
+those hold the detail. The older feature list is `docs/planning/roadmap.md`; the public
+summary is `ROADMAP.md` in the root.
 
 ## 1. Where the open PRs stand
 
@@ -18,7 +17,7 @@ besides this one.
 
 | PR | What | Do |
 |---|---|---|
-| [#286](https://github.com/hRupanjan/ziro/pull/286) | Public release docs, new `ROADMAP.md` | Merge after this one, when the owner is ready to go public. First carry the F60 entry over to `docs/planning/roadmap.md`, and take F45, F57 and F58 out of the new roadmap's upcoming lists: they have shipped |
+| [#286](https://github.com/hRupanjan/ziro/pull/286) | Public release docs, new `ROADMAP.md` | Merge after this one, when the owner is ready to go public. Cut a release at the same time: the home page lists features that PyPI's 0.3.2 does not have |
 
 F57 needs no spec or plan here: its four design documents are on master.
 

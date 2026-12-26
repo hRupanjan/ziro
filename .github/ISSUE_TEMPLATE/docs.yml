@@ -1,0 +1,53 @@
+name: Docs issue
+description: A docs page, README, or help text that is wrong, missing, outdated, or unclear.
+labels: [documentation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when the docs are the problem. If Ziro itself misbehaves, use the bug report instead.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you file
+      options:
+        - label: I searched open and closed issues and did not find this docs problem.
+          required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of problem
+      options:
+        - Wrong (the docs say something Ziro does not do)
+        - Outdated (it used to be true)
+        - Missing (a feature or option is not documented)
+        - Unclear (hard to follow or easy to misread)
+        - Broken link or example
+    validations:
+      required: true
+  - type: input
+    id: location
+    attributes:
+      label: Where
+      description: The page URL, file path, or command whose help text is affected.
+      placeholder: https://docs.ziro-agent.com/guides/providers
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong
+      description: Quote the text if you can, and say what actually happens.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested fix
+      description: What the docs should say instead. Optional, but it speeds things up.
+  - type: input
+    id: version
+    attributes:
+      label: Ziro version
+      description: The release you were using, if the problem is about behaviour.
+      placeholder: 0.3.5

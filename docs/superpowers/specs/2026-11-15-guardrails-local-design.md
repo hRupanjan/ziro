@@ -438,7 +438,7 @@ Front 1 follow-ups, deferred from this design:
   `stop_details.explanation` (null-able) and drop the refused turn before the
   next request. A separate change, not a guardrail.
 
-Front 2, multi-user server. Not built here. No `ROADMAP.md` item covers an HTTP
+Front 2, multi-user server. Not built here. No `docs/planning/roadmap.md` item covers an HTTP
 server yet (nearest: F20 SDK facade, F49 ACP front-end); these notes belong to
 that item once it exists.
 

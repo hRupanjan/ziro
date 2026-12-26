@@ -122,7 +122,7 @@ def test_bundled_content_noted(): ...
 ### Task 3: The command and its documentation
 
 **Files:**
-- Modify: `packages/ziro-cli/src/ziro_cli/cli/plugin.py` (`build_parser`, `:630`, and the dispatch), `apps/docs/guides/plugins.mdx`, `apps/docs/reference/plugin-cli.mdx`, `AGENTS.md`, `ROADMAP.md` (F38 row)
+- Modify: `packages/ziro-cli/src/ziro_cli/cli/plugin.py` (`build_parser`, `:630`, and the dispatch), `apps/docs/guides/plugins.mdx`, `apps/docs/reference/plugin-cli.mdx`, `AGENTS.md`, `docs/planning/roadmap.md` (F38 row)
 - Test: `tests/test_plugin_package_cli.py`
 
 - [ ] **Step 1: Failing tests.**

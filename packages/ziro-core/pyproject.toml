@@ -3,8 +3,9 @@ name = "ziro-core"
 dynamic = ["version"]
 description = "Ziro SDK — the agent engine (graph, tools, memory, RAG, guardrails, LLM adapters)"
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+# The skills vendored from github.com/anthropics/skills are Apache-2.0; each carries its LICENSE.txt.
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE", "src/ziro/skills/*/LICENSE.txt"]
 authors = [{ name = "hRupanjan", email = "hrupanjan@gmail.com" }]
 keywords = ["agent", "llm", "langgraph", "rag", "memory"]
 classifiers = [

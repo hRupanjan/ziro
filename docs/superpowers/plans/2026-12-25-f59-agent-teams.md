@@ -422,7 +422,7 @@ Check the event's stdin fields and handler types on Claude Code's hooks page bef
 
 ### Task 6.2: Deletion, docs, live check
 
-**Files:** Modify `memory/checkpointer.py` (`_running_children` also deletes the root's team rows), `runtime/runner.py` and `ziro_cli/commands/session.py` (both delete the thread before they close its children; close and await the team first), `docs/subagents.md` or a new `docs/teams.md`, `apps/docs` (commands and guide pages), `AGENTS.md`, `ROADMAP.md`. Test: `tests/test_checkpoint_retention.py`.
+**Files:** Modify `memory/checkpointer.py` (`_running_children` also deletes the root's team rows), `runtime/runner.py` and `ziro_cli/commands/session.py` (both delete the thread before they close its children; close and await the team first), `docs/subagents.md` or a new `docs/teams.md`, `apps/docs` (commands and guide pages), `AGENTS.md`, `docs/planning/roadmap.md`. Test: `tests/test_checkpoint_retention.py`.
 
 - [ ] **Step 1: Write the failing tests**: `test_deleting_root_removes_team_rows_and_threads`; `test_deleting_the_open_thread_stops_the_team_first`; `test_sweep_keeps_teammates_of_a_live_root`.
 - [ ] **Step 2:** `uv run pytest tests/test_checkpoint_retention.py -q`. Expected: FAIL. **Step 3:** Implement, then write the docs: turning it on, what it costs, what a teammate may do, the pause, the limits. **Step 4:** Full suite and `uv run mypy .`. Expected: PASS.
