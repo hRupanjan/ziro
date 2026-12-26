@@ -110,6 +110,7 @@ callers stay static: a person already answered, or the call was already cleared.
 static = _f06_verdict(...)          # unchanged; knows nothing of any model
 log:  in scope                 ->  start a background score, return static
 on:   in scope and allow       ->  wait for the score, maybe ask
+on:   ask answered by a hook or a script approval  ->  the same, before the answer counts
 ```
 
 `evaluate` and `apply_mode` are not touched.
@@ -158,6 +159,8 @@ and a dict, never a message, so passing a tool result takes a deliberate edit.
 - Arguments: secret-looking keys masked as in `redact_args`, but each value keeps
   4000 characters, first and last halves with a cut marker between. With
   `redact_args`' 120, padding would hide the end of a command.
+- The finished text passes the agent's redactor, because a key inside a command has no
+  key name to match, and the scorer's provider may differ from the run's.
 - `user_text`: the last message the user typed plus any steers since (F58), at most
   2000 characters. In a child this is the task, labelled "written by the parent
   agent, not by the user".
@@ -170,7 +173,8 @@ try to give instructions.
 **The call.** `build_adapter(provider, model=...)`, no tools, small output limit,
 `ainvoke(..., config={"callbacks": []})` inside `asyncio.wait_for`. The empty list is
 there to override inherited callbacks, so that neither Langfuse nor the transcript
-stream sees the call; a test pins it. Anything but a number in range is "no score".
+stream sees the call; LangSmith tracing is switched off around it, since langchain-core
+adds that tracer even to an empty list. A test pins both. Anything but a number in range is "no score".
 
 ### 7.3 Breaker
 
@@ -182,7 +186,7 @@ that passes the check resets the consecutive count, not the total. At 3 in a row
 "Safety check paused for this session: too many prompts. Your permission rules still
 apply."
 
-A child shares the session's breaker. An outage therefore costs at most three
+A child shares the session's breaker, and a trip inside a child is shown at the root. An outage therefore costs at most three
 timeouts and three prompts, plus those already in flight in parallel children.
 
 ### 7.4 Children
@@ -219,7 +223,7 @@ and whether they say anything about tiers is what the samples are for.
 repository. Files are owner-only and are deleted after 30 days.
 
 Each line has `"v": 1`. A `score` line carries the time, session, `call_id`, surface,
-mode, name, source, `redact_args` output, static verdict, whether a grant produced
+mode, name, source, masked and cut arguments (nested keys too), static verdict, whether a grant produced
 it, score, latency and model. A `human` line carries `call_id` and the answer. They
 are separate because the answer comes later, or never. Lines stay under 4 KB.
 

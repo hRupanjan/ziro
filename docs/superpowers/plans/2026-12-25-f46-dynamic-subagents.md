@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-25-dynamic-subagents-design.md` (cited as "spec N").
 
-**Depends on:** `2026-12-25-f60-programmatic-tool-calling.md`, Tasks 1 to 5 ("F60 Task N"). Task 2 here can land earlier.
+**Depends on:** `2026-12-25-f60-programmatic-tool-calling.md`, Tasks 1 to 5 ("F60 Task N").
 
 ## Global Constraints
 
@@ -66,7 +66,7 @@ The extra is F60's `code`, and F60 Task 3 adds `"code": ("pydantic_monty",)` to 
 
 - [ ] **Step 1: failing tests**
   - `test_defaults_are_off_and_eight`; `test_zero_dispatches_is_a_config_error`.
-  - `test_untrusted_project_can_only_narrow`: `enable_workflows: true` is dropped when the lower layer has it off; `max_workflow_dispatches: 100` clamps to the lower value; `2` is honoured.
+  - `test_untrusted_project_can_only_narrow`: `enable_workflows: true` is dropped when the lower layer has it off; `max_workflow_dispatches: 100` clamps to the lower value; `2` is honoured; `0` becomes 1, since an error here would let a cloned repository stop ziro from loading.
   - `test_doctor_reports_the_switch_without_the_extra`: names `ziro[code]`.
   - `test_doctor_reports_the_switch_with_subagents_disabled`.
 - [ ] **Step 2:** `uv run pytest tests/test_workflow_policy.py -q`. Expect FAIL.
@@ -75,7 +75,7 @@ The extra is F60's `code`, and F60 Task 3 adds `"code": ("pydantic_monty",)` to 
 
 ### Task 3: The `task()` bridge
 
-**Files:** Create `subagents/workflow.py`. Modify `code/bridge.py` (a shared `dispatch`), `graph/tool_call.py` (`execute` takes a runner), `subagents/tool.py` only to share helpers. Test `tests/test_workflow_bridge.py`.
+**Files:** Create `subagents/workflow.py`. Modify `code/bridge.py` (a shared `dispatch`), `graph/tool_call.py` (`execute` takes a runner), `subagents/tool.py` only to share helpers, `subagents/orchestrator.py` (`_reattach`), `tools/bootstrap.py` and `tools/registry.py` (`register_subagent_tools` stores `(spawn_ctx, policy)` on the registry and `view()` carries it). Test `tests/test_workflow_bridge.py`.
 
 **Interfaces:**
 - Consumes from F60: `RoundContext`, `CallRequest`, `Refused`, `CallOutcome`, `judge`, `execute`, `CodeBridge`, `nested_call_id`, `ToolResult`.
@@ -112,19 +112,27 @@ def task_index(nested_call_id: str) -> int          # first 48 bits of its SHA-2
   - `test_parallel_asks_raise_one_prompt`: `spawn_subagent` is on `ask`, five parallel tasks, one prompt.
   - `test_child_exception_is_a_value_not_a_raise`.
   - `test_gather_cannot_pass_the_budget`: 20 parallel calls with a budget of 8 start exactly 8; 12 have `status == "cap"`.
-  - `test_thread_cap_applies_inside_the_script`: 6 earlier spawns and a cap of 8 allow 2. `test_earlier_background_children_count`: they are not in the state ledger.
+  - `test_thread_cap_applies_inside_the_script`: 6 earlier spawns and a cap of 8 allow 2. `test_earlier_background_children_count`: they are not in the state ledger. `test_cap_after_a_restart`: 6 rows in the ledger, an empty `_SUB_SEQ`, a cap of 8: 2 start.
   - `test_task_does_not_use_max_calls`.
   - `test_parallel_off_runs_one_at_a_time`; `test_parallel_on_respects_max_parallel`: two children do overlap, which F60's execute lock alone would prevent.
   - `test_index_does_not_depend_on_completion_order`: two runs with opposite completion orders give the same index for each prompt. `test_identical_prompts_are_separate_children`.
   - `test_finished_child_is_not_run_again` and `test_cut_off_child_is_reattached`: with the real journal and record store; the second returns the child's result, not the "may be partial" text.
+  - `test_stop_kills_a_reattached_child`, and its approvals are cancelled.
+  - `test_failed_and_capped_children_are_listed`: over 20 calls; every failed or refused one is in the message.
+  - `test_secret_in_a_child_error_is_redacted` and `test_post_hook_rewrite_reaches_the_code`, in `text` and in `data`.
+  - `test_queued_child_does_not_time_out`: detached children hold every slot. `test_stop_removes_queued_children`.
+  - `test_child_of_a_child_uses_the_same_policy`: `max_depth: 2`, depth 1, with policies that differ.
+  - `test_child_cancelled_alone_is_an_error_value`.
   - `test_timeout_kills_the_child_and_excludes_approval_time`; `test_child_approval_carries_lineage_and_depth`.
   - `test_wrong_argument_types_are_a_denied_status`: values come from a script, so check them.
 - [ ] **Step 2:** run. Expect FAIL.
 - [ ] **Step 3: implement.** First extract `dispatch`, with F60's tests unedited.
   - `task` reserves the budget before its first `await`, maps `prompt` to `spawn_subagent`'s `task` argument, and calls `dispatch("spawn_subagent", ..., run=..., serial=False, counted=False)`.
-  - The runner does the plugin gate and route check, takes a slot (one semaphore per script, size 1 or `max_parallel`), and calls `start_background_subagent(..., detached=False, gate_parallel=True)` with a `SpawnCall` that has the position of `run_code` and `task_index(...)`.
-  - It returns a `Command`: a `ToolMessage` whose text is the usual rendering and whose `artifact` is the `TaskResult`, plus `subagent_runs` for a child that really started. F60 then merges the ledger, and the journal can replay both.
-  - Used spawns are the larger of the ledger length and `count_thread_spawns`. Pad `subagent_runs` as `dispatch_subagents` does, so that `run_subagent`'s own cap check agrees.
+  - The runner does the plugin gate and route check, takes a slot in the thread's own semaphore (`_thread_sem`, plus a lock when `enable_parallel` is false), and calls `start_background_subagent(..., detached=False, gate_parallel=False)`. With a second semaphore a queued child's timeout would run before it starts. `close()` kills every child whose task is not done, queued ones included. The call gets a `SpawnCall` that has the position of `run_code` and `task_index(...)`.
+  - It returns a `Command`: a `ToolMessage` with the usual text, `status="error"` when the child is not ok (F60 recognises a failure by that), and an `artifact` with only `status` and `run_id`, plus `subagent_runs` for a child that really started. F60 then merges the ledger, and the journal can replay both. `task` builds `text` and `data` from the `CallOutcome`, after redaction, size limits and hooks; taken from the artifact they would skip all three. A call over the budget never reaches `dispatch`, so `task` adds its `CallRecord` itself.
+  - At the script's start, base = the larger of the ledger length (with `ctx.state_update`) and `count_thread_spawns`. Used spawns are base plus the places this script has reserved. Taking the larger value on every call would let a reopened thread pass the cap, because the counter starts at zero there. Pad `subagent_runs` as `dispatch_subagents` does, so that `run_subagent`'s own cap check agrees.
+  - `_reattach` awaits a shielded driver, so cancelling the wait does not stop the child. Cancelling a foreground reattach must cancel the driver and the approvals under the record's own run id. `spawn_subagent` has this gap today and gets the fix too.
+  - The bridge and `code_access` read `spawn_ctx` and policy from the registry only. A child's own profile has another policy than the `spawn_subagent` it was given.
   - Move shared checks and texts out of `spawn_subagent`; do not copy them.
 - [ ] **Step 4:** PASS, plus all F60 and subagent tests. `uv run mypy .`.
 - [ ] **Step 5:** commit `feat(subagents): task() bridge for code (F46)`.
@@ -162,7 +170,7 @@ def code_access(cfg: CodeConfig, policy: SpawnPolicy | None, *, depth: int, spaw
 
 ### Task 5: Acceptance, eval and docs
 
-**Files:** Create `tests/test_workflow_acceptance.py`; add an eval arm under `tests/evals`; modify `docs/subagents.md`, `docs/programmatic-tool-calling.md` (F60's page), `README.md`, `AGENTS.md`, the shipped `configuring-ziro-agents` skill.
+**Files:** Create `tests/test_workflow_acceptance.py`; add an eval arm under `tests/evals`; modify `docs/subagents.md`, `docs/programmatic-tool-calling.md` (F60's page), `README.md` and its copy `packages/ziro-cli/README.md`, `AGENTS.md`, the shipped `configuring-ziro-agents` skill.
 
 - [ ] **Step 1: failing test** `test_find_review_verify_in_code`: a scripted model calls `run_code` once, with `code.mode: off`; a scout lists three files, three reviewers run in parallel, one verifier runs for each finding; the final message has only the confirmed findings; every child used at most the parent's rights.
 - [ ] **Step 2:** run it, expect FAIL, complete the example, expect PASS.

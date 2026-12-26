@@ -182,7 +182,8 @@ In this order, each with its own readable refusal:
    `denied` and lists the missing ones. A parent whose shell or writes are on
    `ask` therefore cannot spawn a harness until the user grants them. Plan mode
    refuses it too.
-5. A human can answer (`plugins_headless` is false). Queue jobs and `-p` are
+5. A human is there (`attended`, set only by the TUI and the REPL;
+   `plugins_headless` is false in `-p` too). Queue jobs and `-p` are
    refused.
 6. No `route`, `effort` or `response_format`: a harness chooses its own model
    and has no `submit_result`. An inherited route is ignored.
@@ -264,8 +265,9 @@ says what to install.
 4. `session/new` with the workspace and no MCP servers.
 5. `session/prompt`. `agent_message_chunk` text is collected; the text after the
    last tool call is the result. Tool titles become progress lines.
-6. On exit: `session/cancel` if a prompt is running, close stdin, wait 5 s, kill
-   the tree.
+6. On exit: `session/cancel` if a prompt is running, close stdin, wait 5 s, ask it to
+   end, then kill the tree and every descendant noted before, also those in a
+   session of their own. Session end waits for this.
 
 | Stop reason | Child result |
 | --- | --- |
@@ -310,9 +312,18 @@ ordinary tool result, with the same caps and guards as today.
   everything there that can run code or steer the harness: settings, hooks,
   plugins, skills, commands, agents, MCP servers and instruction files. It also
   covers that harness's workspace config (`.codex`, `.gemini`, `.opencode`,
-  `.mcp.json`). A denied path must hold whether or not it exists yet. A harness
-  that cannot run with its config read-only gets no preset. A single file outside
+  `.mcp.json`). A harness that cannot run with its config read-only gets no preset. A single file outside
   the state directories, such as `~/.claude.json`, is never added as a root.
+- **A home of its own.** Where a harness has a variable for it, such as
+  `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, its preset sets it (`env` in the spec) to
+  `<user root>/harnesses/<id>/`. The user's own copy never reads that directory, so
+  a file the deny list misses does no harm there. The price is one more sign-in. The
+  policy opens exactly that one path under the user root, supplied by code. A
+  harness without such a variable uses the user's directory under the rules above.
+- **Denied paths exist before the start.** Ziro creates the absent ones, empty, and
+  refuses to start if one is a symlink. For an absent path `srt` makes a temporary
+  stub, and when one of two overlapping sandboxes exits, the other one loses its
+  protection.
 - **Backends.** Only one with `applies_policy` true (`sandbox/models.py:63`) is
   accepted. The `template` launcher ignores the policy, so it is refused: `The
   configured sandbox launcher does not enforce a policy. Set shell.sandbox.backend
@@ -402,3 +413,4 @@ A fake ACP agent (a small script on the SDK) replaces the real harnesses.
 | 6 | A trusted project may define `harnesses` | Yes, as it may already define hooks |
 | 7 | If Task 1 shows a harness cannot run inside `srt` | Ship the others; document that one as `require_sandbox: false` only |
 | 8 | Another ziro as a child | **Decided 2026-12-26:** not here; [#299](https://github.com/hRupanjan/ziro/issues/299) |
+| 9 | Give each harness its own home instead of the user's (4.6)? | Yes, where the harness supports it. The user signs in once more |

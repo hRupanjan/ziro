@@ -18,7 +18,7 @@
 - Hint text is exactly `Install it with: pip install "ziro-core[<extra>]"`. For `rag` on an Intel Mac it is exactly `Local semantic search is not available on Intel Macs.`
 - Version bounds move with their dependency, unchanged.
 - `langchain-text-splitters` and `pypdf` stay in the base.
-- Never write stdout or stderr from the graph background thread; startup notices use the existing notices channel.
+- Never write stdout or stderr from the graph background thread; startup notices go through `notice_once` (Task 3). The only process-level queue today (`plugins/autoupdate.py:50`) is read by the CLI alone, and lean hosts are the ones without the CLI.
 - No em-dashes in user-facing text. `uv run mypy .` clean.
 - Every task: `uv run pytest tests -q -n 8 --ignore=tests/e2e --ignore=tests/evals` and `uv run mypy .` clean, and `uv lock` committed when a `pyproject.toml` dependency changes.
 - One PR per task. Tasks 1 and 2 are independent of the rest and of each other. Task 3 comes before 4 to 8. Tasks 4 to 8 each edit both `pyproject.toml`s, so merge them one at a time.
@@ -86,11 +86,13 @@ def test_build_carries_extras(...):
 def test_build_without_extras_is_unchanged(...): ...            # install[-2:] == ["ziro==0.3.3", "ziro-core==0.3.3"]
 def test_guardrails_extra_downloads_spacy_model(...): ...       # a call [<new python>, "-m", "spacy", "download", "en_core_web_lg"]
 def test_failed_spacy_download_does_not_fail_the_upgrade(...): ...  # returns the env; output contains the command
+def test_without_extras_option_skips_them(...): ...             # `ziro upgrade --without-extras`; the failure message names it
+def test_finished_target_missing_an_extra_is_rebuilt(...): ... # versions/<target> exists without voice-local
 def test_failed_extra_leaves_live_install(...): ...             # CalledProcessError -> exit 1, current_version() unchanged, new dir gone
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_upgrade_layout.py -q`. Expected: the new tests FAIL.
-- [ ] **Step 3: Implement.** `spacy download` shells out to pip, which a uv-made environment lacks; in the uv branch install `pip` into the new environment first, only when the model is needed.
+- [ ] **Step 3: Implement.** `spacy download` shells out to pip, which a uv-made environment lacks; in the uv branch install `pip` into the new environment first, only when the model is needed. Download it only if the running environment has it (`find_spec("en_core_web_lg")`). `--without-extras` is the way out for a user whose machine can no longer build one: `llama-cpp-python` is published as source only.
 - [ ] **Step 4: Run** again. Expected: PASS.
 - [ ] **Step 5: Commit** `fix(upgrade): keep voice and guardrail extras across versions`.
 
@@ -105,7 +107,8 @@ def test_failed_extra_leaves_live_install(...): ...             # CalledProcessE
 **Interfaces:**
 - Produces, in `ziro.core.extras`:
   - `EXTRA_MODULES: dict[str, tuple[str, ...]]` = `rag`: `onnxruntime`, `faiss`, `tokenizers`, `huggingface_hub`, `langchain_community`; `postgres`: `psycopg`, `langchain_postgres`, `langgraph.checkpoint.postgres`; `websearch`: `ddgs`; `langfuse`: `langfuse`; `anthropic`: `langchain_anthropic`.
-  - `has_extra(extra: str) -> bool` (`find_spec`, a `ModuleNotFoundError` for a missing parent counts as absent)
+  - `has_extra(extra: str) -> bool` (a module already in `sys.modules` and not `None` is present; otherwise `find_spec`, where `ModuleNotFoundError` and `ValueError` mean absent. Tests put fake modules without a `__spec__` there, for example `tests/test_websearch.py:124`)
+  - `notice_once(text: str) -> None`: kept once per process; `TurnRunner` moves waiting ones into the first turn's `turn_notices`. Test through the SDK: `test_notice_reaches_a_host_without_the_cli`
   - `extra_hint(extra: str) -> str`
   - `class MissingExtra(RuntimeError)`; `require_extra(extra: str, feature: str) -> None` raises `MissingExtra(f"{feature} needs an optional package. {extra_hint(extra)}")`.
 - Produces, in `tests/test_lean_core.py`: `BLOCK`, a source string that installs a `sys.meta_path` finder raising `ModuleNotFoundError` for every module in `EXTRA_MODULES` and their subpackages; `run_blocked(code: str) -> subprocess.CompletedProcess[str]` runs it with `sys.executable`, an empty `ZIRO_HOME` and dummy API keys.
@@ -120,11 +123,13 @@ def test_hint_text(): assert extra_hint("rag") == 'Install it with: pip install 
 def test_hint_on_intel_mac(monkeypatch): ...               # sys.platform "darwin", platform.machine() "x86_64" -> the fixed sentence
 def test_memory_saves_without_rag(): ...                   # run_blocked: get_store(), upsert("likes tea"), load() == ["likes tea"]
 def test_memory_saves_when_embedder_fails_late(monkeypatch): ...  # provider COLD at open, _load raises -> upsert succeeds, load returns it
+def test_no_duplicate_after_the_extra_is_added(): ...      # save without an index, reopen with one, save again -> one record
+def test_reflection_saves_when_embedder_fails(): ...
 def test_store_opened_with_index_keeps_records_without_it(): ...  # save with a fake embedder, reopen without -> load returns both old and new
 ```
 
 - [ ] **Step 2: Run** both files. Expected: import and turn tests FAIL on `langchain_community`; memory tests FAIL with `embeddings unavailable`.
-- [ ] **Step 3: Implement.** `_build_index` returns `None` when `not has_extra("rag")`. For the late failure, `upsert_record` catches the embedder's `RuntimeError` from `put` and repeats it with `index=False`, the `BaseStore.put` argument that skips embedding for one item. Give the embedder failure its own exception type (`EmbeddingsUnavailable(RuntimeError)`) so nothing else is swallowed. Apply it to both `put` calls in `upsert_record`.
+- [ ] **Step 3: Implement.** `_build_index` returns `None` when `not has_extra("rag")`. For the late failure, `upsert_record` catches the embedder's `RuntimeError` from `put` and repeats it with `index=False`, the `BaseStore.put` argument that skips embedding for one item. Give the embedder failure its own exception type (`EmbeddingsUnavailable(RuntimeError)`) so nothing else is swallowed. There are three such `put` calls: two in `upsert_record` and one in `apply_reflection` (`memory/store.py:242`). Use one private `_put` helper for all. A record saved without a vector is invisible to semantic search, so when that search finds no match, `_find_near_duplicate` also tries an exact normalised match over `all_records()`; otherwise adding the extra later doubles memories.
 - [ ] **Step 4: Run** again. Expected: PASS.
 - [ ] **Step 5: Commit** `fix(memory): save without embeddings; core imports with no optional package`.
 
@@ -132,7 +137,7 @@ def test_store_opened_with_index_keeps_records_without_it(): ...  # save with a 
 
 **Files:**
 - Modify: both `packages/*/pyproject.toml`, `uv.lock`
-- Modify: `packages/ziro-core/src/ziro/rag/retriever.py` (`rag_has_documents`), `rag/indexer.py` (`index_documents` and its CLI entry), `graph/graph.py:562`, `guardrails/backends.py` (`LocalClassifierRunnable._load_pipeline`)
+- Modify: `packages/ziro-core/src/ziro/rag/retriever.py` (`rag_has_documents`), `rag/indexer.py` (`index_documents` and its CLI entry), `graph/graph.py:562`
 - Modify: `.github/workflows/tests.yml` (job `lean-core`)
 - Test: `tests/test_lean_core.py`, `tests/test_wheel_metadata.py`
 
@@ -146,7 +151,7 @@ def test_store_opened_with_index_keeps_records_without_it(): ...  # save with a 
 def test_ziro_wheel_requires_standard(built_metadata): ...  # "ziro-core[standard]" in ziro's Requires-Dist
 def test_standard_plus_base_is_the_old_set(): ...           # names from pyproject base + standard == PRE_F52 (a literal set in the test, minus keyring)
 def test_guardrails_extra_carries_onnx(): ...               # onnxruntime, tokenizers, huggingface-hub in guardrails-local
-def test_search_rag_unbound_with_index_but_no_extra(tmp_path): ...  # faiss_docs dir exists, blocked -> search_rag not bound; one notice with the hint
+def test_search_rag_unbound_with_index_but_no_extra(tmp_path): ...  # faiss_docs dir exists, blocked -> search_rag not bound and load_tools cannot find it; one notice with the hint
 def test_indexer_without_rag_exits_with_hint(): ...         # returncode 1, hint in stderr, no traceback
 def test_deberta_without_onnx_blocks_even_fail_open(): ...  # LocalClassifierConfig(fail_open=True) -> allowed is False
 def test_skill_search_works_without_rag(): ...
@@ -154,7 +159,7 @@ def test_intel_mac_resolves(): ...                          # uv pip compile --p
 ```
 
 - [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement.** Move the five dependencies; give `onnxruntime` and `faiss-cpu` the marker `sys_platform != 'darwin' or platform_machine == 'arm64'`. `rag_has_documents` returns `False` without the extra. Leave `_load_pipeline` alone: its `ImportError` already blocks (`_is_missing_dep`). A `MissingExtra` raised there without that cause would let text through under `fail_open: true`. Add only the test.
+- [ ] **Step 3: Implement.** Move the five dependencies; give `onnxruntime` and `faiss-cpu` the marker `sys_platform != 'darwin' or platform_machine == 'arm64'`. `guardrails-local` gets the same marker for `onnxruntime`. `rag_has_documents` returns `False` without the extra, and `make_rag_tools()` returns nothing: `graph.py` only leaves `search_rag` out of the core tools, so `load_tools` could still activate it. Replace the two `print` calls in `rag/retriever.py` with `logger.warning`; they run on the graph thread. Leave `_load_pipeline` alone: its `ImportError` already blocks (`_is_missing_dep`). A `MissingExtra` raised there without that cause would let text through under `fail_open: true`. Add only the test.
 - [ ] **Step 4: Add the CI job** `lean-core` on `ubuntu-latest`: build wheels, create a fresh environment, install the `ziro-core` wheel alone, assert `importlib.util.find_spec("faiss") is None`, run the scripted turn and the memory save from Task 3 with that interpreter, and print the environment size to the job summary. Do not assert absence for groups that have not moved yet; Tasks 5 to 8 each add their module.
 - [ ] **Step 5: Run** the tests, `uv lock`, the full suite and mypy. Expected: PASS.
 - [ ] **Step 6: Commit** `build(core): FAISS and ONNX Runtime become the rag extra; ziro keeps them through standard`.
@@ -162,7 +167,7 @@ def test_intel_mac_resolves(): ...                          # uv pip compile --p
 ### Task 5: `postgres`
 
 **Files:**
-- Modify: `packages/ziro-core/pyproject.toml`, `uv.lock`, `memory/store.py` (`get_store`), `memory/checkpointer.py` (`_postgres_saver_class` and its callers), `subagents/records.py` (`_connect`)
+- Modify: `packages/ziro-core/pyproject.toml`, `uv.lock`, `memory/store.py` (`get_store`), `memory/checkpointer.py` (`_postgres_saver_class` and its callers), `subagents/records.py` (`_connect`), `rag/indexer.py:28,59`
 - Test: `tests/test_lean_core.py`
 
 - [ ] **Step 1: Write the failing tests**
@@ -173,7 +178,7 @@ def test_no_sqlite_file_is_created_when_postgres_is_missing(tmp_path): ...  # ZI
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL with a bare `ModuleNotFoundError`.
-- [ ] **Step 3: Implement** with `require_extra("postgres", "DATABASE_URL")` as the first line of each production branch. The best-effort audit writers (`tools/shell_audit.py`, `capabilities/audit.py`) and `state/threads_index.py` already swallow the failure and are only reached after the store has opened; leave them. Move the three packages, append `postgres` to `standard`, extend the CI absence check.
+- [ ] **Step 3: Implement** with `require_extra("postgres", "DATABASE_URL")` as the first line of each production branch, and in the indexer before `_load_sources`, or it embeds every document and then fails. The best-effort audit writers (`tools/shell_audit.py`, `capabilities/audit.py`) and `state/threads_index.py` already swallow the failure and are only reached after the store has opened; leave them. Move the three packages, append `postgres` to `standard`, extend the CI absence check.
 - [ ] **Step 4: Run** tests, suite, mypy. Expected: PASS.
 - [ ] **Step 5: Commit** `build(core): the postgres extra`.
 
@@ -189,7 +194,7 @@ def test_searxng_without_ddgs_is_registered(): ...
 ```
 
 - [ ] **Step 2: Run.** Expected: the first FAILS (the tool is registered and errors when called).
-- [ ] **Step 3: Implement**; replace the hand-written message in `_search_duckduckgo` with `require_extra("websearch", "DuckDuckGo search")`. Move `ddgs`, append to `standard`, extend the CI check. Note in the PR that `ddgs` is also what brings `lxml` in, which the bundled `docx` and `pptx` skill scripts import; `ziro` is unaffected because it keeps `standard`.
+- [ ] **Step 3: Implement**; replace the hand-written message in `_search_duckduckgo` with `require_extra("websearch", "DuckDuckGo search")`, and update `test_duckduckgo_missing_lib_is_actionable`, which looks for the word `ddgs`. A `web_search` replaced through SDK `ToolConfig(replace=...)` is registered without the extra. Move `ddgs`, append to `standard`, extend the CI check. Note in the PR that `ddgs` is also what brings `lxml` in, which the bundled `docx` and `pptx` skill scripts import; `ziro` is unaffected because it keeps `standard`.
 - [ ] **Step 4: Run** tests, suite, mypy. Expected: PASS.
 - [ ] **Step 5: Commit** `build(core): the websearch extra`.
 
@@ -211,17 +216,19 @@ def test_langfuse_notice_is_shown_once(): ...               # two handler builds
 
 ### Task 8: `anthropic`
 
-**Files:** Modify: `packages/ziro-core/pyproject.toml`, `uv.lock`, `llm/providers/anthropic/__init__.py` (`_load_adapter`). Test: `tests/test_lean_core.py`.
+**Files:** Modify: `packages/ziro-core/pyproject.toml`, `uv.lock`, `llm/providers/anthropic/adapter.py` (`AnthropicAdapter.build`), `subagents/orchestrator.py` (the build before the attempt loop, `:349`). Test: `tests/test_lean_core.py`.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
 def test_anthropic_without_package_names_the_extra(): ...  # build_adapter("anthropic", model=...) raises MissingExtra
+def test_custom_anthropic_provider_names_the_extra(): ...
+def test_spawn_without_the_package_returns_an_error_result(): ...
 def test_provider_list_loads_without_anthropic(): ...      # registry and catalog import and list the provider
 ```
 
 - [ ] **Step 2: Run.** Expected: the first FAILS with `ModuleNotFoundError`.
-- [ ] **Step 3: Implement** with `require_extra` inside `_load_adapter`. A failover list that contains an Anthropic model must move on to the next candidate as it does for any build error; add that case to the existing failover test. Move the package, append to `standard`, extend the CI check.
+- [ ] **Step 3: Implement** with `require_extra` at the start of `AnthropicAdapter.build`, before its import: custom providers import the adapter directly (`llm/custom.py:262`) and skip `_load_adapter`. There is no failover for this: a child's candidates share one provider, and its graph is built outside the `try`. A spawn on such a provider returns one `SubagentRunResult(status="error")` with the hint. Move the package, append to `standard`, extend the CI check.
 - [ ] **Step 4: Run** tests, suite, mypy. Expected: PASS.
 - [ ] **Step 5: Commit** `build(core): the anthropic extra`.
 

@@ -121,9 +121,9 @@ A keeps the store API small (4.2), so C can replace the file later.
   `created_by` (`agent` or `user`), `created_at`, `enabled`;
 - `next_run` (UTC, or none when finished), `due_at` (the due time of the run in
   progress), `last_run`, `last_status` (`done`, `error`, `blocked`, `timeout`),
-  `last_error`, `last_thread`, `job_id`, `limit_s` (the time limit of the run in
+  `last_error`, `last_thread`, `job_id`, `resumes`, `resume_after`, `limit_s` (the time limit of the run in
   progress);
-- `claim`: `{owner, token, at}` or none. `owner` is F45's `OwnerId`
+- `claim`: `{owner, token, at, begun}` or none. `owner` is F45's `OwnerId`
   (`ziro/subagents/leases.py`).
 
 `thread_id` is the root thread. Only the main agent can create schedules: a
@@ -138,8 +138,8 @@ removed at the next write.
 Every change happens inside the file lock.
 
 1. **Claim.** Takes records that are enabled, due, and unclaimed. A claim whose
-   owner is provably dead (`owner_is_dead`) counts as none, and so does one older
-   than an hour that its owner has not refreshed.
+   owner is provably dead (`owner_is_dead`) counts as none, and so does one that
+   has not begun, is older than an hour and was not refreshed.
 2. **Begin.** Called at the moment the turn or job starts. Checks the token, puts
    the due time in `due_at`, moves `next_run` to the next occurrence, and makes
    the calling process the owner.
@@ -172,7 +172,7 @@ own token is there.
 ### 4.4 Fire in session
 
 The TUI and the REPL check every 5 seconds for due records of the **open thread**
-in the current workspace. A poll survives suspend and clock changes; a sleep until
+in the current workspace, if they belong to the current agent and flavour. A poll survives suspend and clock changes; a sleep until
 the next due time does not.
 
 A due record becomes one `wake` item. Its message is a notice line and the prompt:
@@ -215,12 +215,14 @@ Check whether the nightly build passed and summarise the failures.
 - **A thread with a cut-off turn is not written to.** The schedule is `blocked`
   until the user has answered the resume offer.
 - **Jobs have owners.** `QueuedJob.owner` is set at submit; `recover` skips a job
-  whose owner is alive. Old rows without an owner behave as today. This also fixes
+  whose owner is alive. An owner on another host name, as after a container was
+  recreated, counts as dead when its 30 s heartbeat has expired. Old rows without an owner behave as today. This also fixes
   `chat_once --submit` stealing another process's job. A general recovery also
   skips scheduled jobs: only `fire --resume` may continue one, in its own folder.
 
-**After a crash** the runner starts `fire --resume`. It never sends the prompt a
-second time:
+**After a crash** the runner starts `fire --resume`, once per run: after a second
+crash the run ends as `error`, or a run that kills its process would cost money for
+ever. It never sends the prompt a second time:
 
 | What it finds | What it does |
 |---|---|
@@ -287,7 +289,8 @@ off. Three additions:
    on the host. The unit records the `PATH` seen at install time, because systemd's
    default would not find `srt`, `node` or `rg`.
 2. **Mode.** A thread left in a mode with preset `auto` or `accept_edits` runs in
-   the agent's start mode instead. Stricter modes are kept.
+   the agent's start mode instead, or in `normal` if that is one of the two as well.
+   Stricter modes are kept.
 3. **What the sandbox does not cover.** User-configured MCP servers and file writes
    the policy allows still run on the host (F53 phase 1 covers the shell only). The
    docs and the `install` output say so.
@@ -306,7 +309,8 @@ Tools in the deferred namespace `schedule`:
 policy `allow` rule matches them.
 
 - The rule is in `evaluate`, not only in shipped YAML, so an agent with
-  `default_action: allow` asks too, and `auto` mode does not lift it.
+  `default_action: allow` asks too, and no mode lifts it: not `auto`, and not a
+  mode's own `allow` list, because an untrusted project may define modes.
 - It comes after `deny` and **before remembered grants**, so a grant that already
   exists changes nothing.
 - The prompt offers only `allow` and `deny`. An approval covers that one call and is
@@ -345,7 +349,7 @@ occurrences), `catch_up` (`one` or `none`), `unattended_shell`, `max_run_s`
 |---|---|
 | Linux | systemd user **service** with `Restart=on-failure`. Logged-out runs need `loginctl enable-linger`, which is printed, not run. |
 | macOS | launchd agent with `KeepAlive` |
-| Windows | Task Scheduler entry every 5 minutes; while a runner lives the task does not start another |
+| Windows | Task Scheduler entry every 5 minutes; while a runner lives the task does not start another. Settings travel as arguments, the time limit is off, and it runs on battery |
 
 - The entry starts the PATH shim (`core/install_layout.shim_path`), so an upgrade
   needs no change to it. A source checkout without a shim uses `sys.executable -m`.

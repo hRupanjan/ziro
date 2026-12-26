@@ -92,7 +92,7 @@ def test_models_cache_valid_is_clean():   # {enabled: true, ttl: 1h, routing_hin
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_prompt_cache.py tests/test_config_doctor.py -q`. Expected: FAIL, no module `ziro.llm.cache`.
-- [ ] **Step 3: Implement.** `cache_ttl` follows `routing_hints_enabled` (`llm/adapter.py:133`): `cache.get("enabled", True) is True`. Warn once per bad `ttl` value. `rejects_marker`: status 400 and `"cache_control"` in the text; reuse the shape of `_rejects_cache_key` (`llm/providers/openai/adapter.py:37`). In `cache_usage`, never add `cache_creation` and `ephemeral_*` together when both are non-zero. `_check_cache` in the doctor returns warnings with effect `E.IGNORED` or `E.DEFAULT_USED`, whichever is true for the key.
+- [ ] **Step 3: Implement.** `cache_ttl` follows `routing_hints_enabled` (`llm/adapter.py:133`): `cache.get("enabled", True) is True`. Warn once per bad `ttl` value. `rejects_marker`: status 400 or 422, and the text names `cache_control` or says that content must be a string (marking turns a string into a block list, which a strict gateway may refuse without naming the field); reuse the shape of `_rejects_cache_key` (`llm/providers/openai/adapter.py:37`). In `cache_usage`, never add `cache_creation` and `ephemeral_*` together when both are non-zero. `_check_cache` in the doctor returns warnings with effect `E.IGNORED` or `E.DEFAULT_USED`, whichever is true for the key.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(llm): cache settings and breakpoint selection (#208)`
 
@@ -100,7 +100,7 @@ def test_models_cache_valid_is_clean():   # {enabled: true, ttl: 1h, routing_hin
 
 **Files:**
 - Modify: `llm/providers/anthropic/adapter.py`
-- Test: `tests/test_anthropic_adapter.py`
+- Test: `tests/test_anthropic_cache.py` (new: an autouse fixture in `tests/test_anthropic_adapter.py` replaces `ChatAnthropic` with a fake that has no `_get_request_payload`). Task 5's Anthropic payload test goes there too
 
 **Interfaces:**
 - Consumes: Task 1.
@@ -124,12 +124,14 @@ def test_input_messages_are_not_mutated():
 def test_rejected_marker_is_dropped_and_retried_once():
     # fake runnable: 400 "cache_control: Extra inputs are not permitted", then a reply
     # 2 calls, second unmarked; a third call on the same adapter and on a new bind copy is unmarked
+def test_422_and_content_must_be_a_string_are_retried():
+def test_non_claude_model_on_an_anthropic_endpoint_is_marked():   # R2's one exception
 def test_other_400_is_not_retried():  # 1 call, raises
 def test_stream_marks_and_retries_before_the_first_chunk():
     # same as above through stream() and astream()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_anthropic_adapter.py -q`. Expected: the new tests FAIL.
+- [ ] **Step 2: Run** `uv run pytest tests/test_anthropic_cache.py tests/test_anthropic_adapter.py -q`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement.** `mark_messages` copies only the messages `breakpoints` names (`model_copy(update={"content": ...})`); string content becomes `[{"type": "text", "text": s, "cache_control": marker}]`; list content gets a copied list with the last non-thinking, non-empty block copied and marked. One private `_prepare(messages)` is used by all four call methods. Non-list input (a prompt value or string) is passed through. Retry follows `OpenAIAdapter.invoke`/`stream` (`llm/providers/openai/adapter.py:143-193`), including "only before the first chunk". The "rejected" flag has to be shared between the adapter and its bind copies: hold it in a one-element object that `bind_tools` copies by reference, because the agent node binds afresh on every call.
 - [ ] **Step 4: Run.** Expected: PASS. Then `uv run pytest tests/test_llm_adapter.py tests/test_cache_routing.py -q`: PASS unedited.
 - [ ] **Step 5: Commit** `feat(anthropic): cache breakpoints on the system prompt and history (#208)`
@@ -184,10 +186,12 @@ def test_session_header_still_sent():              # x-session-id unchanged alon
 
 ```python
 def test_tail_note_is_tagged_and_not_persisted():
-    # with cfg["time_window"] set: last request message has the tag; no returned state message has it
+    # with ZIRO_TIME_BUDGET=3000 and cfg["time_window"] set (without the variable there is no note):
+    # last request message has the tag; no returned state message has it
 
 def test_marked_blocks_reappear_in_the_next_request():
-    # drive the agent node twice with a time window: human -> tool call -> tool result
+    # drive the agent node twice, same settings, clock moved by two minutes: human -> tool call -> tool result
+    # both requests end with a tagged note and the two texts differ
     # for i in breakpoints(request_1): request_2[i].content == request_1[i].content
 
 def test_cache_usage_is_logged():
@@ -200,7 +204,7 @@ def test_usage_logging_never_fails_a_turn():   # usage_metadata = "garbage" -> n
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.** Wrap the log in the same `try/except` style as the `bound_tools` metrics (`:632-646`). In the docs, rename the section to "Prompt caching", document the three keys, say Claude only, say the default is `5m` and that `1h` doubles the write price, and keep the untrusted-project sentence. Update any link to the old heading anchor (`grep -rn "prompt-cache-routing" apps`).
 - [ ] **Step 4: Run** the file and the full suite. Expected: PASS.
-- [ ] **Step 5: Live check** (needs keys; otherwise write "not run" in the PR). With a system prompt above the model's minimum: two turns on `anthropic:*`, two on OpenRouter `anthropic/*`, one child with a timeout and five tool rounds. Record the log lines in the PR. If OpenRouter rejects blocks on `role: tool`, apply the fallback in spec section 10, item 2, and add its test.
+- [ ] **Step 5: Live check** (needs keys; otherwise write "not run" in the PR). With a system prompt above the model's minimum: two turns on `anthropic:*`, two on OpenRouter `anthropic/*`, one child with a timeout and five tool rounds, started with `ZIRO_TIME_BUDGET` set. Record the log lines in the PR. If OpenRouter rejects blocks on `role: tool`, apply the fallback in spec section 10, item 2, and add its test.
 - [ ] **Step 6: Commit** `feat(graph): log cache reads and keep the tail note out of the cache (#208)`
 
 ### Task 5: `bind_tools_uncallable`
@@ -228,7 +232,10 @@ def test_unsupported_tool_choice_binds_nothing():    # supports("tool_choice") i
 def test_unknown_support_still_sends_it():           # supports(...) is None -> tool_choice sent
 def test_empty_tools_sends_no_tool_choice():
 def test_uncallable_copy_keeps_adapter_fields():
-    # retry config, session header or cache key, cache markers, _ziro_build
+    # retry config, session header or cache key, _ziro_build
+
+def test_uncallable_call_marks_only_the_system_block():   # both Claude adapters: one marker, on system
+def test_empty_bind_carries_no_marker():                  # bind_tools([]): its tool prefix differs too
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL.
@@ -240,6 +247,7 @@ def test_uncallable_copy_keeps_adapter_fields():
 
 **Files:**
 - Modify: `graph/nodes.py` (`render_system_prompt` `:369-424`; budgets `:590-630`; bind `:651`, `:699`, `:740`; tail `:661`; reply handling after `:709`)
+- Modify: `AGENTS.md:361` and `:847`, which describe the hard budget and `disallowed-tools` (the second with Task 7)
 - Modify tests that pin the old behaviour: `tests/test_tool_round_budget.py:127,137`, `tests/test_steer_graph.py:496`, `tests/test_subagent_structured.py:269`
 - Test: `tests/test_tool_round_budget.py`
 
@@ -271,6 +279,12 @@ def test_capped_reply_with_text_and_tool_calls_keeps_the_text():
 def test_capped_recall_that_still_calls_tools_ends_the_turn():
     # both replies are tool-call only -> the existing empty-reply fallback message, no tool_calls
 
+def test_rejected_tool_choice_falls_back_to_no_tools():
+    # uncallable call fails with 400 or 422 naming tool_choice -> one call through bind_tools([]), normal reply
+
+def test_capped_reply_with_a_malformed_call_is_cleaned():
+    # invalid_tool_calls set, tool_calls empty -> both cleared; ChatOpenAI would send it back unanswered
+
 def test_effort_retry_while_capped_stays_uncallable():
     # first invoke raises a 400 naming effort -> the rebuilt adapter is bound uncallable
 ```
@@ -278,7 +292,7 @@ def test_effort_retry_while_capped_stays_uncallable():
 Change the old tests to the new contract: `test_at_hard_binds_empty_tools` becomes `test_at_hard_binds_uncallable_tools`; the steer test looks for the note in the tail; `test_hard_budget_keeps_submit_result_only_until_accepted` keeps its first assertion, and after acceptance expects an uncallable bind.
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_tool_round_budget.py tests/test_steer_graph.py tests/test_subagent_structured.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Keep `_capped`. Do not empty `tools`, except when a `response_format` child still owes a result: there bind `[submit_result]` as today with plain `bind_tools`. `bind()` picks the method. Put the budget note first in `notes`. After `post_model`, if the reply came from an uncallable bind and has `tool_calls`, apply spec section 8.2; do the recall at most once, with no backoff pause, and run `pre_model`/`post_model` around it as the loop already does. Remove `budget_note` from `render_system_prompt` and its callers (`grep -rn "budget_note" packages`).
+- [ ] **Step 3: Implement.** Keep `_capped`. Do not empty `tools`, except when a `response_format` child still owes a result: there bind `[submit_result]` as today with plain `bind_tools`. `bind()` picks the method. Put the budget note first in `notes`. After `post_model`, if the reply came from an uncallable bind and has `tool_calls` or `invalid_tool_calls`, apply spec section 8.2; do the recall at most once, with no backoff pause, and run `pre_model`/`post_model` around it as the loop already does. Remove `budget_note` from `render_system_prompt` and its callers (`grep -rn "budget_note" packages`).
 - [ ] **Step 4: Run** the three files, then the full suite. Fakes that define only `bind_tools` and are driven past a hard budget need the new method: subclass `LLMAdapter` or add it. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(graph): tool budgets no longer change the cached prefix (#209)`
 

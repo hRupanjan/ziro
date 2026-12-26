@@ -57,7 +57,7 @@ a simple install, a usable day-to-day experience, cover for the other programs z
 | Escape suite, required in CI on Ubuntu and macOS | `tests/sandbox/`, `.github/workflows/tests.yml:115` |
 
 Unsandboxed spawn points: MCP `_build_connection` (`tools/mcp_client.py:271`) and its headers helper (`:233`), hooks `run_bounded`
-(`hooks/cc.py:865`), LSP `_spawn` (`lsp/server.py:194`), installers `_run_bounded` (`plugins/fetchers.py:337`)
+(`hooks/cc.py:865`, called from there and from `hooks/callables.py:101`), LSP `_spawn` (`lsp/server.py:194`), installers `_run_bounded` (`plugins/fetchers.py:337`)
 and `_run_manager` (`plugins/node_deps.py:738`).
 
 ### Corrections to the outline and to #202
@@ -103,7 +103,8 @@ shared `srt` lookup from stage 2.
 - **`/capability add sandbox`**. The capability model is pip-shaped, so `Capability` gains one optional field,
   `npm: NpmInstall | None`, and `Step.kind` gains `npm`. A general plugin mechanism is not needed for one user.
 - ziro does not install Node, `bubblewrap`, `socat` or `ripgrep`. It prints the command to run.
-- `shell.mode: sandbox` is written **only when the backend reports available**. Otherwise every shell command
+- `shell.mode: sandbox` is written **only when a real sandboxed command has worked** under this agent's policy, and the live
+  shell tool is replaced at once. Otherwise every shell command
   would fail closed right after an apparently successful install. `/capability remove sandbox` sets
   `mode: host` and says in words that commands now run on the host. It leaves the files in place.
 - **Both report the mode that is really in effect.** A `shell:` section in the same layer's `settings.yaml` hides the split file
@@ -124,13 +125,17 @@ shared `srt` lookup from stage 2.
 The shim (`sandbox/shim/ask.mjs`, about 60 lines) loads the settings file, starts the command through `srt`'s
 library, and writes one JSON line per question to an inherited file descriptor. It reads one line per answer from
 a second one. Measured: the shim accepts the settings shape phase 1 writes, keeps the exit code, and Node does not
-pass the extra descriptors to the sandboxed command, which is what keeps the command from answering for itself.
-CI must hold that last point with a test.
+pass the extra descriptors to the sandboxed command. A later review showed that this holds only for low descriptor numbers:
+with many files open the command did receive them, and could answer for itself through `/proc/self/fd`. So the shim puts
+`/dev/null` into both slots when it starts the command, as `srt` does for its own control descriptor. CI holds this with a test.
+The shim that runs is a copy under the user root, never the one in the package, which may lie in a writable project.
 
 - Asked only when all are true: `network: allowlist`, an interactive foreground `run_shell`, and the **private**
   `srt` at the tested version (the library interface is less stable than the command line). `network: off` never asks.
 - Questions go through `arequest_permission`, so they use the F45 approval queue, and a child's question names
   the child. Options: allow once, allow for this thread, always, deny.
+- Answers last for one command unless the user picks more, also in a persistent session. Between commands every question is refused.
+- "Always" is offered only for a host name that `srt` accepts in its settings.
 - Default is deny: no consumer, no answer in 60 s, end of turn, malformed line, or a dead shim.
 - One question per host at a time; a second connection to the same host shares the answer. At most 10 questions per command.
 - The command's timeout pauses while a question is open. Otherwise two unanswered questions would use up the default 120 s.
@@ -203,7 +208,7 @@ is still readable by the server and can be sent to any domain it is allowed to r
 |---|---|---|
 | MCP | its own caches (npx, uvx) | a private cache directory per server |
 | Hooks | plugin root (already readable), `CLAUDE_PLUGIN_DATA` | that one plugin's data directory becomes writable and readable |
-| LSP | caches under `~/.cache` | point `XDG_CACHE_HOME` at a private directory instead of guessing per server; anything else through `extra_write_roots` |
+| LSP | caches under `~/.cache`; a plugin's server also its data directory | that directory as for hooks; point `XDG_CACHE_HOME` at a private directory instead of guessing per server; anything else through `extra_write_roots` |
 | Installers | the staging directory, the registry | write access to staging only, **not** the workspace |
 
 Private caches live in `<scratch root>/surfaces/<surface>/<name>/`. `CLAUDE_PLUGIN_DATA` is under the user root, where
@@ -242,22 +247,22 @@ the doctor lists only the surfaces that are really on the host.
 fixed or accepted by name. Before it ships, the escape suite passes there.
 **Recommendation: document WSL2 as the Windows path now.** The alpha needs an elevated, machine-wide install, can
 make most of the user profile readable, breaks Schannel clients, and documents ways around its own network fence.
-`sandbox.windows_alpha: true` stays the planned opt-in.
+`sandbox.windows: true` is the planned opt-in.
 
 ### 8.2 Remote execution
 **Gate:** a user with a named provider and use case. `ExecBackend` is a separate protocol (`execute`,
 `upload_files`, `download_files`, `get_or_create`, `delete`), with providers outside this repo found by entry point.
 Two former open points now have a recommended answer: the workspace travels **by git** (a clone plus a patch
-back that the user reviews), and the file tools **must** act remotely, or are not offered.
+back that the user reviews; the sandbox is kept until then), and the file tools **must** act remotely, or are not offered.
 
 ### 8.3 `auto`
 **Gate:** at least two backends usable on one OS, and one recorded security review in `docs/security/` per eligible backend. Until then `auto` is a config
-error. It never resolves to "no sandbox". Order: native, `srt`, `template`.
+error. A review covers one backend, version and OS. It never resolves to "no sandbox", nor to `template`, which applies no policy. Order: native, `srt`.
 
 ### 8.4 Native backends
 **Gate:** the same escape suite passes on that OS in CI, plus a review. Linux: `bwrap` with seccomp. macOS: a
-Seatbelt profile. **Keep `srt proxy` as the one Node part at first.** Porting the proxy means owning DNS
-rebinding defence, for little gain until someone cannot have Node.
+Seatbelt profile. **Network `off` only at first.** `srt proxy` was the plan for `allowlist`, but it handles HTTPS only by
+decrypting it, and needs a decider and a namespace bridge of its own. Porting a proxy means owning DNS rebinding defence.
 
 ## 9. Tests
 

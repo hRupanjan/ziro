@@ -32,6 +32,7 @@
 6. **A host tool named like a built-in.** Today `custom:read_file` silently replaces `fs:read_file`, and a host `run_shell` is allowed where the built-in is denied. Expected: `ValueError`. Test: Task 1 `test_builtin_name_refused`.
 7. **A replacement that slips out of the built-in's rules.** Expected: same qualified name, so permissions, modes and hooks still apply. Test: Task 3 `test_rules_and_hooks_see_the_builtin_name`.
 8. **A path that still runs the built-in.** `@file` references build their own `read_file`. Test: Task 3 `test_file_reference_uses_the_replacement`.
+9. **Two agents in one process.** A child compiled for one tenant must never run with another's tools. Test: Task 3 `test_two_agents_do_not_share_a_child`.
 
 ---
 
@@ -46,13 +47,13 @@
 - Consumes: `is_builtin_namespace` from `ziro.tools.namespaces` (no imports of its own).
 - Produces, in `spec.py`: `ToolEntry = Union["BaseTool", tuple[str, "BaseTool"]]`; `core: tuple[Union[str, ToolEntry], ...]`; `deferred: tuple[ToolEntry, ...]`.
 - Produces: `ToolConfig.host_tools(self) -> tuple[list[tuple[BaseTool, str]], list[tuple[BaseTool, str]]]`, the core and deferred `(tool, namespace)` pairs in order, strings left out.
-- Produces, in `tools/namespaces.py`: `BUILTIN_TOOL_NAMES: frozenset[str]`, the bare name of every tool Ziro can register, whether or not it is enabled now, plus the discovery tools and `submit_result`. A test compares it with the real tools, as `tests/test_reserved_namespaces.py` does for namespaces.
+- Produces, in `tools/namespaces.py`: `BUILTIN_TOOL_NAMES: frozenset[str]`, the bare name of every tool Ziro can register, whether or not it is enabled now, plus the discovery tools and `submit_result`. A test builds a registry with every option on, adds the subagent, LSP and meta tools and `submit_result`, asserts that its namespaces equal `BUILTIN_NAMESPACES`, and then compares the names. A default registry omits several, so it would not do.
 - Produces: `ToolConfig.__post_init__` with the namespace and name checks, and `AgentSpec.__post_init__` with the MCP clash check.
 
 Rules:
 - The same tool object listed in both `core` and `deferred` stays legal (`tests/test_spec_profile.py:63` does it). A duplicate is an error only when the objects differ.
 - Two different bare tools with one name in `custom` overwrite silently today. That is now an error too; list it in the PR as the one behaviour change.
-- A core tool (any namespace) or a bare deferred tool named like a built-in is an error, even if that built-in is switched off, so enabling it later cannot cause a clash. A deferred tool in its own namespace may share the name: it is offered as `namespace_tool`.
+- A core tool (any namespace) or a bare deferred tool named like a built-in is an error, even if that built-in is switched off, so enabling it later cannot cause a clash. A deferred tool in its own namespace may share the name: it is offered as `namespace_tool` while the built-in is bound, else under its bare name. Two groups are refused in every namespace, because the engine finds them by bare name: `submit_result` and the discovery tools.
 - Two core tools with one bare name are an error, because core tools are bound by bare name and the later one would win.
 - Five tests in `tests/test_ask_in_place.py` pass host tools named `run_shell`, `ask_user_question` and `request_handoff` and will raise. Rename the tool, or name the built-in as a string. No other test in the files that build a `ToolConfig` or call `create_agent` is affected (tried 2026-12-26).
 - Messages:
@@ -107,12 +108,12 @@ Rules:
 ### Task 3: Replace a built-in on purpose
 
 **Files:**
-- Modify: `spec.py` (`ToolConfig.replace`), `tools/namespaces.py` (`REPLACEABLE`), `profiles/spec_profile.py`, `tools/bootstrap.py` (`build_local_registry`, `register_optional_tool`), `graph/refs_node.py:62-64` and its call in `graph/graph.py`
+- Modify: `spec.py` (`ToolConfig.replace`), `tools/namespaces.py` (`REPLACEABLE`), `profiles/spec_profile.py`, `tools/bootstrap.py` (`build_local_registry`, `register_optional_tool`), `graph/refs_node.py:62-64,103` and its call in `graph/graph.py`, `graph/graph.py:561`, `subagents/orchestrator.py:335-363` (cache key and value)
 - Test: `tests/test_sdk_tool_replace.py`
 
 **Interfaces:**
 - `ToolConfig.replace: Mapping[str, BaseTool]`, empty by default: built-in qualified name to the host's tool.
-- `REPLACEABLE: Mapping[str, frozenset[str]]`: qualified name to argument names.
+- `REPLACEABLE: Mapping[str, frozenset[str]]`: qualified name to argument names; a second set holds the required ones.
 
 | Built-in | Arguments |
 |---|---|
@@ -130,7 +131,11 @@ Rules:
 - The replacement is registered under the built-in's qualified name, so permission rules, modes, the spawn ceiling and hooks treat it as that tool. It must have the same bare name and the same argument names, which plugin hooks translate.
 - It changes what runs, not what is offered: a built-in the configuration switches off stays off, and `core` still decides what is bound every turn.
 - Not replaceable: discovery, subagent, mode, `ask_user_question` and `request_handoff` tools, because the engine depends on them; memory, which has `MemoryProvider`; `run_shell`, because a replacement would skip the command deny list and the sandbox.
-- A subagent builds its own registry. A child given as an `AgentSpec` uses its own `replace`; a child from a file uses the built-ins. The docs say so.
+- A subagent runs on a narrowed view of its parent's registry (`subagents/orchestrator.py:347`), so it uses the parent's replacements. A host that swaps `read_file` to isolate the agent isolates its children too. `replace` on an `AgentSpec` that is used as a child has no effect: `create_agent` raises for it, `replace: set it on the parent agent; subagents use the parent's tools`.
+- Compiled child graphs are cached per process, and the key has no registry in it (`:335-339`): two agents with different `read_file` tools share one child today. Add `id(registry)` to the key and keep the registry in the cached value, as is done for `secret_store`.
+- `graph/graph.py:561` drops `search_rag` when there is no local index. A replaced one stays, and the local reranker is not warmed.
+- A missing optional package (F52) does not switch off a replaced built-in; only the configuration does.
+- The replacement may not require an argument that is optional in the built-in: `@file` passes only `path`. `expand_refs` calls the tool with no `try` (`graph/refs_node.py:103`), so turn an exception into a redacted `Error: ...` result, as the tool node does.
 - Language server diagnostics stay attached to Ziro's own file tools only (`_is_builtin_fs_tool`), because a replacement may not edit local files.
 - Messages:
   - `replace: there is no built-in tool 'fs:reed_file'`
@@ -144,9 +149,11 @@ Rules:
   - `test_replaceable_table_matches_the_builtins`: the table equals the real tools' argument names.
   - `test_switched_off_builtin_stays_off`; `test_enabling_a_capability_keeps_the_replacement` (`register_optional_tool`).
   - `test_file_reference_uses_the_replacement`: `@notes.md` calls the host's `read_file`.
-  - `test_child_from_a_file_uses_the_builtin`; `test_empty_replace_changes_nothing`.
+  - `test_child_uses_the_parents_replacement`; `test_replace_on_a_child_spec_raises`; `test_two_agents_do_not_share_a_child` (the same child, two `read_file` tools, one process); `test_empty_replace_changes_nothing`.
+  - `test_replaced_search_rag_is_bound_without_an_index`; `test_replaced_web_search_needs_no_extra`.
+  - `test_replacement_with_an_extra_required_argument_refused`; `test_failing_replacement_does_not_end_the_turn_through_a_reference`.
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Apply the mapping in one helper that both `build_local_registry` and `register_optional_tool` use when they register a built-in, and hand the same mapping to `make_expand_refs_node`.
+- [ ] **Step 3: Implement.** One helper, `pick(tool, namespace)`, returns the replacement or the tool; both `build_local_registry` and `register_optional_tool` use it. The calls stay `registry.register(pick(t, "fs"), "fs")` with a literal namespace, because `tests/test_reserved_namespaces.py` scans the source for it, and hand the same mapping to `make_expand_refs_node`.
 - [ ] **Step 4: Run** the full suite and mypy. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(sdk): replace a built-in tool on purpose`.
 
@@ -156,7 +163,7 @@ Rules:
 - Modify: `apps/docs/reference/sdk.mdx:81-84`; the `ToolConfig` docstring in `spec.py`
 
 - [ ] **Step 1:** Replace the paragraph: a bare tool registers under `custom`; `("crm", lookup)` registers `crm:lookup`; permission rules, `load_tools` and hook matchers use that name. Show one six-line example. State which names are refused, and that a server clashing with an explicit namespace now raises while a server named `custom` is still skipped with a warning.
-  Then a section on replacing a built-in: the table, one example, that the host's tool takes over the built-in's own safety checks (staying inside the project folder, size limits, blocked addresses), and what a subagent uses.
+  Then a section on replacing a built-in: the table, one example, that the host's tool takes over the built-in's own safety checks (staying inside the project folder, size limits, blocked addresses), and that subagents use the same replacements. `@` references still look the path up on the local disk first, and `@image.png` never calls `read_file`.
 - [ ] **Step 2:** Run the example as a script with a fake model. Expected: it constructs and lists `crm:lookup`.
 - [ ] **Step 3: Commit** `docs(sdk): tool namespaces`.
 

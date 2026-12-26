@@ -161,15 +161,16 @@ Every use below goes through it, so the wording exists once.
 
 | Group | Behaviour without it |
 |---|---|
-| `rag` | `search_rag` is not bound, even when a `faiss_docs` index exists; one startup notice says so if one does. `python -m ziro.rag.indexer` exits 1 with the hint. Skill search and `load_skill` work (keyword index). Memory uses the documented substring dedup: `_build_index` returns `None` when `has_extra("rag")` is false or the embedder has failed, and a `put` that hits a late embedder failure is retried on a store without an index. |
+| `rag` | `search_rag` is not bound, even when a `faiss_docs` index exists; one startup notice says so if one does. `python -m ziro.rag.indexer` exits 1 with the hint. Skill search and `load_skill` work (keyword index). Memory uses the documented substring dedup: `_build_index` returns `None` when `has_extra("rag")` is false or the embedder has failed, and a `put` that hits a late embedder failure is repeated without indexing that record. Dedup also compares exact text, so such records are not doubled later. |
 | `postgres` | With `DATABASE_URL` set, the store and checkpointer raise `MissingExtra` when the session opens. Never SQLite. |
 | `websearch` | With `provider: duckduckgo`, `web_search` is not registered and one startup notice gives the hint. With `searxng` it works; that path uses `httpx`. |
 | `langfuse` | With keys set, one startup notice; no tracing. Turns run. |
 | `anthropic` | Building the adapter raises `MissingExtra`. The setup wizard and `/model` show that message. |
 | `guardrails-local` | Unchanged for Presidio and Llama Guard. `deberta` without `onnxruntime` already blocks whatever `fail_open` says: `_is_missing_dep` in `guardrails/backends.py` finds the `ImportError`. F52 keeps that error in the cause chain and adds the test. |
 
-Startup notices use the existing notices channel, never stdout or stderr from
-the graph thread.
+Startup notices are collected once per process and shown in the first turn's
+notices, so an SDK host sees them too. Nothing goes to stdout or stderr from the
+graph thread.
 
 ### 5.4 Pin the pair (#136)
 
@@ -202,7 +203,8 @@ lost the same way, so it is downloaded into the new environment when
 and prints the command.
 
 If the extras themselves fail to install, the build fails and the live install
-is untouched, as any other build failure is today.
+is untouched, as any other build failure is today. The message names
+`ziro upgrade --without-extras`, which leaves them out.
 
 ### 5.6 Proof in CI
 
@@ -218,8 +220,8 @@ import fails the build.
   extras-carry logic, and an Intel Mac resolve with `uv pip compile`.
 - Packaging: the built wheel's METADATA has the pin and `ziro-core[standard]`;
   `standard` equals the pre-F52 dependency set (a fixed list in the test).
-- Existing suites run unmodified: the dev environment installs `ziro`, so it
-  has everything.
+- Existing suites keep passing: the dev environment installs `ziro`, so it has
+  everything. One assertion on the old DuckDuckGo message changes.
 
 ## 7. Decisions for the owner
 

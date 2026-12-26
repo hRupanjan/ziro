@@ -51,7 +51,7 @@ Verdicts: **fixed**, **real**, **decision** (no bug, a choice), **unverified**.
 | #229 offered name changes with what is loaded | real | `graph/nodes.py:77-99`: the clash is computed over loaded tools only. |
 | #229 renamed tool dropped silently | real | `out.setdefault(...)` at `graph/nodes.py:98`. |
 | #229 "not found" for an ambiguous name | real | `tools/registry.py:155-160` returns `None` for both; `tools/meta_tools.py:111`. |
-| #229 `gh:*` never matches in `hooks.yaml` | real | `hooks/registry.py:41` and `hooks/events.py:138` match the raw name; `hooks/models.py:128` promises `namespace:*`. |
+| #229 `gh:*` never matches in `hooks.yaml` | real | `hooks/registry.py:41` matches the raw name (code subscribers already match the qualified one); `hooks/models.py:128` promises `namespace:*`. |
 | #230 plugin keyring shared across homes | fixed | #289 added a home id to the account; #292 moved it to the CLI store. |
 | #230 other `ZIRO_HOME` inside the workspace is readable | partly fixed | F57 denies the secret files by name, and homes named `.ziro-*`. Other files of a home with an arbitrary name stay readable. |
 | #231 grandchild pin; queued child after revoke | decision | Documented at `subagents/orchestrator.py:977-978` and `:1004`. |
@@ -116,7 +116,7 @@ This work has failed if:
 ### 5.2 CI
 
 - **Hermetic job (#176):** runs on PRs too. Install `tui-test` the way `.devcontainer/Dockerfile:14-30` does, a pinned release with a checked hash, so the 26 skipped TUI tests run. They have never run on a runner, so they get their own advisory step first.
-- **Windows job (#175):** `windows-latest`, `pytest tests -m "not e2e"`, without e2e, evals and coverage. Advisory (`continue-on-error`) until ten runs in a row are green, then required. Minutes cost more on Windows while the repo is private; #286 prepares it to go public.
+- **Windows job (#175):** `windows-latest`, `pytest tests -m "not e2e"`, without e2e, evals and coverage. Advisory (`continue-on-error`) until ten runs in a row are green, then required, once the repo is public or on a paid plan (GitHub offers no required checks here before that). Minutes cost more on Windows while the repo is private; #286 prepares it to go public.
 - **macOS:** the existing `sandbox` macOS leg also runs the env, scratch and media tests.
 
 ### 5.3 Tests (#181)
@@ -155,7 +155,7 @@ The issue measured 763 ms against 56 ms for a warm check. Two ways to cache were
 
 A bare tool stays in `custom`. A namespace must match `[A-Za-z0-9_-]+`, since a clashing tool is offered as `namespace_tool`. Built-in namespaces, a duplicate `(namespace, name)`, and a namespace that is also an `mcp_servers` key raise `ValueError`. So do two core tools with one bare name, and a host tool named like a built-in (a deferred tool in its own namespace may share the name). Today such a core tool silently replaces the built-in and escapes its rules: a host `run_shell` is allowed by default where the built-in is denied. All of this is raised when the agent is constructed. Trust is unchanged: host namespaces are treated as `custom` is now.
 
-**Replacing a built-in (owner decision, 2026-12-26).** `ToolConfig(replace={"fs:read_file": tool})` swaps the implementation of a file, web or `search_rag` tool. The replacement keeps the built-in's qualified name, bare name and argument names, so permissions, modes and hooks still apply. Discovery, subagent, mode, prompt, memory and shell tools cannot be replaced.
+**Replacing a built-in (owner decision, 2026-12-26).** `ToolConfig(replace={"fs:read_file": tool})` swaps the implementation of a file, web or `search_rag` tool. The replacement keeps the built-in's qualified name, bare name and argument names, so permissions, modes and hooks still apply. Subagents use their parent's replacements. Discovery, subagent, mode, prompt, memory and shell tools cannot be replaced.
 
 ### 5.8 Smaller fixes
 

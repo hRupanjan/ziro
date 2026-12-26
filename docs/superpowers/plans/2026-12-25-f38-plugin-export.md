@@ -37,7 +37,7 @@
 - Test: `tests/test_plugin_export_agent.py`
 
 **Interfaces, produced:**
-- `ziro_tools_to_cc(names: Iterable[str]) -> tuple[list[str], list[str]]` in `tool_map.py`: Claude Code names in order without duplicates, and the ziro names that were dropped. Accepts `ns`, `ns:*` and `ns:tool`. A built-in namespace expands to the counterparts of its own tools.
+- `ziro_tools_to_cc(names: Iterable[str]) -> tuple[list[str], list[str]]` in `tool_map.py`: Claude Code names in order without duplicates, and the ziro names that were dropped. Accepts `ns`, `ns:*` and `ns:tool`. A built-in namespace expands to the counterparts of its own tools. `subagent:*` tools are always dropped: `Agent` in a Claude Code subagent starts any agent type, with every tool, while a ziro child never exceeds its parent. `BashOutput` and `KillShell` are dropped too, since Claude Code's tool reference no longer has them.
 - `token_to_cc_model(value: str | None) -> str | None` in `model_map.py`: the inverse of `cc_model_to_token`; `planning` gives `opus`.
 - `class ExportError(ValueError)`
 - `convert_agent(agent_id: str, text: str) -> tuple[str, list[str]]`: file text and notes.
@@ -55,11 +55,15 @@ def test_reviewer_golden():
 
 def test_namespace_expands_without_widening(): ...        # fs:* -> Read, Grep, Glob; bare "fs" the same
 def test_namespaces_key_counts(): ...
-def test_denylist_is_subtracted(): ...
+def test_denylist_is_subtracted(): ...                    # also a plain string, which ziro reads as one entry
+def test_string_tools_is_an_error(): ...                 # ziro reads it as no tools; do not split it
+def test_spawn_tools_are_dropped(): ...
+def test_plan_mode_drops_write_and_shell(): ...           # permissionMode: plan
 def test_no_tools_left_is_an_error(): ...
 def test_agent_without_tools_is_an_error(): ...           # neither key present
 def test_mcp_tool_kept_with_note(): ...                   # "github:search" -> "mcp__github__search"
-def test_mcp_wildcard_keeps_server(): ...                 # "github:*" -> "mcp__github__*", as ziro_to_cc answers
+def test_mcp_wildcard_keeps_server(): ...                 # "github:*" -> "mcp__github__*", as ziro_to_cc answers; a bare "github" the same, where it answers None
+def test_only_mcp_tools_left_is_noted(): ...              # a typo in a namespace also looks like a server
 def test_concrete_or_missing_model_is_inherit(): ...
 def test_tiers_round_trip(): ...                          # cc_model_to_token(token_to_cc_model(t)) == t
 def test_round_budget_is_max_turns(): ...
@@ -73,7 +77,7 @@ def test_mapped_back_is_never_wider(agent): ...
   For the last test, "wider" is judged per Claude Code tool: every exported name is the counterpart of at least one tool the agent has. `Skill` maps back to two ziro tools, so comparing raw lists would fail.
 
 - [ ] **Step 2:** Run `uv run pytest tests/test_plugin_export_agent.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Build the namespace table from what `ziro_to_cc` answers for the names already in `tool_map.py`; do not start a tool registry. Every bundled subagent has at least one tool with a counterpart today, so none is an expected error.
+- [ ] **Step 3: Implement.** Build the namespace table from what `ziro_to_cc` answers for the names already in `tool_map.py`; do not start a tool registry. Read `tools`, `namespaces` and `denylist` as `AgentProfile.load_tool_policy` does (`_fm_list` plus the `ToolPolicy` model), and expand both sides to `ns:tool` before subtracting. Claude Code ignores `permissionMode` in a plugin's agents, so with `plan` also drop the counterparts of `fs_write` and `shell`. Every bundled subagent has at least one tool with a counterpart today, so none is an expected error.
 - [ ] **Step 4:** PASS, plus the existing tool-map and model-map tests. Full suite, mypy.
 - [ ] **Step 5:** Commit `feat(plugins): convert a subagent to a Claude Code agent`.
 
@@ -83,7 +87,7 @@ def test_mapped_back_is_never_wider(agent): ...
 - Modify: `packages/ziro-core/src/ziro/plugins/adapters/export_claude_code.py`
 - Test: `tests/test_plugin_export_tree.py`
 
-**Interfaces, consumed:** `list_skills` (`ziro/core/skills_catalog.py:25`), `_subagent_md_entries(plugins=False)` (`ziro/core/agent_profiles.py:967`), `check_name`, `validate_plugin_dir`, `import_claude_code`.
+**Interfaces, consumed:** `safe_id` and `paths.skill_roots()` to find a skill, `list_skills` (`ziro/core/skills_catalog.py:25`) only for the list of available ids and to recognise a plugin's skill (it leaves out skills with `disable-model-invocation`), `_subagent_md_entries(plugins=False)` (`ziro/core/agent_profiles.py:967`), `check_name`, `validate_plugin_dir`, `import_claude_code`.
 
 **Interfaces, produced:**
 - `@dataclass(frozen=True) class ExportResult: path: Path; files: list[str]; notes: list[str]; report: ValidationReport`
@@ -93,22 +97,25 @@ def test_mapped_back_is_never_wider(agent): ...
 
 ```python
 def test_tree_and_manifest(): ...                 # exact file list; plugin.json fields; no empty author
-def test_result_imports_with_same_ids(): ...
+def test_result_imports_with_same_ids(): ...     # skills by payload["skill_id"], agents by name
+def test_skill_name_differs_from_folder(): ...   # valid, with a note
+def test_model_hidden_skill_is_exported(): ...
 def test_every_bundled_subagent_validates(): ...
-def test_most_specific_layer_wins(): ...
+def test_most_specific_layer_wins(): ...         # project trusted; the source path of every item is noted
 def test_unknown_id_lists_available(): ...
 def test_plugin_owned_skill_refused(): ...
 def test_nothing_selected_refused(): ...
 def test_bad_name_refused(): ...                  # check_name errors; a warning becomes a note
 def test_existing_output_untouched(): ...         # non-empty dir and plain file; an empty dir is used
-def test_secrets_and_links_left_out(): ...        # .env, .env.local, key.pem, id_rsa, a file link, a dir link; each noted
+def test_secrets_and_links_left_out(): ...        # .env.local, .npmrc, .aws/credentials, key.pem, id_ed25519, ID_RSA, secrets.enc, a file link, a dir link; each noted
+def test_output_mode_is_normal(): ...            # not mkdtemp's 0700
 def test_failure_leaves_nothing(monkeypatch): ... # the validator reports an error: no out, no temporary dir
 def test_ziro_tool_names_in_skill_noted(): ...
 def test_bundled_content_noted(): ...
 ```
 
 - [ ] **Step 2:** Run. Expected: FAIL.
-- [ ] **Step 3: Implement.** Build in `tempfile.mkdtemp(dir=out.parent)`, check, then rename onto `out` (remove an empty `out` first, which Windows needs). Walk with `os.walk(followlinks=False)`.
+- [ ] **Step 3: Implement.** Build in `<tmp>/<name>`, made with `mkdir` inside `tempfile.mkdtemp(dir=out.parent)`, check, then rename that onto `out` (remove an empty `out` first, which Windows needs) and remove `<tmp>`. Copy regular files only. Walk with `os.walk(followlinks=False)`.
 - [ ] **Step 4:** PASS, full suite, mypy.
 - [ ] **Step 5:** Commit `feat(plugins): write and check an exported plugin`.
 

@@ -105,10 +105,11 @@ Each function has the name the tool is bound under this turn, with characters Py
 Arguments are keyword-only, with types from the tool's schema. Every function returns the same shape:
 
 ```python
-{"ok": bool, "text": str, "data": Any}   # data: the result parsed as JSON when it is JSON, else None
+{"ok": bool, "text": str, "data": Any}   # data: the result parsed when it is JSON of at most 100 KB, else None
 ```
 
-A refusal or an error is `ok: False` with the reason in `text`. It is a value, not an exception, because the runtime
+A refusal or an error is `ok: False` with the reason in `text`. That includes failures that ziro's tools report as text
+(`[error: ...]`, `[refused: ...]`), a shell exit code other than 0 and an MCP error. It is a value, not an exception, because the runtime
 cannot return exceptions from `gather`, so one failure would end the whole script. Code can also catch an exception and
 carry on (measured), so nothing that must stop the script relies on one: the bridge records a stop and refuses every
 later call. Three things stop it: `/stop`, a child that lost its lease (raised again once the script has ended, so the
@@ -126,7 +127,8 @@ child stops as today), and the denial limit.
 A tool outside this list that returns a state update still works. Its message becomes the function's `text`, never a
 message of its own, since no model call has its id. Its state change, and every grant given to nested calls, travels in
 `run_code`'s own result, so a crash after the script loses neither.
-Images and other media are not passed to code; `text` says so.
+Images and other media are not passed to code; `text` says so, and the model sees them after the script, as it does after a direct
+call. Without that, `only` mode could not look at an image.
 
 ### 5.3 The three settings
 
@@ -160,7 +162,7 @@ The user sets how often a script may stop to ask: `approvals: call` or `approval
 | | `call` (default) | `script` |
 |---|---|---|
 | Prompts | one per tool that needs approval | one per script, at the first call that needs approval |
-| The prompt shows | that call's real arguments | the whole code, and the call that triggered it |
+| The prompt shows | that call's real arguments | the whole code, uncut, the call that triggered it, and any secrets the shell is granted |
 | "Allow" covers | that tool for the rest of the thread, as today | every call in **this script** that a rule would ask about; nothing after it |
 | "Deny" | that call returns `ok: False` | the script ends |
 | Best for | seeing each action | fewer interruptions |
@@ -210,7 +212,7 @@ One tool message, under the usual size cap:
    the code did with it. Successful calls past 20 are counted instead;
 4. text that hooks and language servers attached to calls, so the model still sees it.
 
-Results passed to code are not cut to the message cap, only to 1 MB each. That is the point of the feature. Each tool's
+Results passed to code are not cut to the message cap, only to 1 MB each and 16 MB per script, because the script has 64 MB of memory. That is the point of the feature. Each tool's
 own limits still apply.
 
 Secrets are redacted **before** a result reaches the code (F57). Otherwise code could encode a key and the filter on the
@@ -238,7 +240,7 @@ not repeated.
 
 | Limit | Value | Set by |
 |---|---|---|
-| Tool calls per script | `max_calls`, default 50, at most 200 (the journal reads 1,000 rows) | policy |
+| Tool calls per script | `max_calls`, default 50, at most 200 | policy |
 | Denials per script | 3 | constant |
 | Running time, waiting excluded | 10 s | constant |
 | Memory | 64 MB | constant |

@@ -2,7 +2,8 @@
 
 Status: draft for approval (2026-12-25), checked again on 2026-12-26 against master
 at `e936a1db`, the open PRs and every open issue. Specs and plans were compared
-with the code and with each other.
+with the code and with each other. On the same day every plan had a review by an
+independent reader, and its findings are worked in.
 
 This is the index for the remaining roadmap. Each row links a spec and a plan;
 those hold the detail. `ROADMAP.md` gains only a short F60 entry here. #286
@@ -82,8 +83,8 @@ Work in one lane lands one PR at a time, in this order. The rest can overlap.
 | File | Order |
 |---|---|
 | `graph/nodes.py`, later `graph/tool_call.py` | correctness Task 4, prompt caching, guardrails, F47, F60, F55 Task 3, F51, F46, F49 |
-| `subagents/orchestrator.py` | correctness Task 8, guardrails, F47, F53 stage 3, F60, F51, F56, F59 |
-| `runtime/runner.py` | guardrails, F60, F53 stage 1, F49, F56, F59 |
+| `subagents/orchestrator.py` | correctness Task 8, guardrails, F47, F53 stage 3, F60, SDK `replace`, F51, F52 Task 8, F46, F56, F50 if built, F59 |
+| `runtime/runner.py` | guardrails, F60, F53 stage 1, F49, F56, F50 if built, F59 |
 | `graph/graph.py` | correctness Task 9, guardrails, F60, SDK `replace`, F51, F52, F46, F59 |
 | `graph/interrupts.py` | guardrails, F53 stage 3, F60 |
 | `tui/app.py`, `ziro_cli/main.py` | guardrails, F47, F60, F37, F55, F49, F59 |
@@ -124,6 +125,14 @@ regenerate; they need no lane.
   redactor the tool node already holds.
 - **F52 with F60 and F56.** Each adds its extra to F52's probe table, or
   `ziro upgrade` drops it.
+- **F52 and SDK `replace`.** A built-in that the host replaced stays available when
+  the package behind the original is not installed.
+- **F60 and F51.** Approval per script does not cover what the classifier wants to
+  ask about: F51 judges those calls too.
+- **F55 and modes.** No mode lifts the question before a schedule is made, since an
+  untrusted project can define modes. Only `permissions.allow` does.
+- **F56 and F59.** Both end their children before the session does, within a time
+  limit, in the same teardown.
 - **F53 stage 1 and F56.** Stage 1 adds a test that classifies every place that
   starts a process. F56 adds its own.
 - **F49 and F60.** F60 moves the permission code that F49's `allow_once` changes.
@@ -150,6 +159,8 @@ are the ones that change what gets built or when:
 | 9 | Keys for ACP users? | **Decided 2026-12-26:** through core's `SecretStore` protocol; the store never moves to core |
 | 10 | SDK tool named like a built-in? | **Decided 2026-12-26:** an error when the agent is constructed. `replace=` swaps a file, web or `search_rag` tool on purpose |
 | 11 | Another ziro as a child? | **Decided 2026-12-26:** not in F56; #299 |
+| 12 | F56: does each harness get its own home directory instead of the user's? | Yes, where the harness supports it. A file the deny list misses then does no harm. The user signs in once more |
+| 13 | F49: an editor opens a subfolder of a project. Which workspace? | The subfolder, with its own data (ACP spec, decision 8) |
 
 ## 6. Before building any item
 

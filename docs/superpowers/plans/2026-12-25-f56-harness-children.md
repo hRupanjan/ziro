@@ -33,7 +33,7 @@
 4. **A permission approved without a human.** Test: Task 6 `test_never_approved_without_human`.
 5. **A key leaks into the child.** Test: Task 5 `test_environment_is_scrubbed`.
 
-6. **The child plants code that the user's own harness runs later, outside the sandbox.** Test: Task 4 `test_harness_config_not_writable`.
+6. **The child plants code that the user's own harness runs later, outside the sandbox.** Test: Task 4 `test_harness_config_not_writable`, `test_deny_survives_other_sandbox_exit`, `test_symlink_in_state_dir_refused`.
 
 ### Task 1: Feasibility gate
 
@@ -45,7 +45,7 @@ No product code. Settles the unknowns that could change the design.
 - Create: `docs/superpowers/specs/<date>-harness-srt-findings.md`
 
 - [ ] **Step 1: Long-lived stdio through `srt`.** Run the fake agent under `srt --settings ... --` with the settings `render_srt_settings` gives for a normal policy. Send `initialize`, `session/new` and two prompts. Record: do both directions stream without buffering; does closing stdin end it; does killing the process group leave anything.
-- [ ] **Step 2: Real harnesses.** For each one installed on the machine: version, program name, whether it starts under `srt`, the domains it needs, the narrowest directories it must write, every path in them that can run code or change its behaviour (settings, hooks, plugins, skills, commands, agents, MCP servers, instruction files) and its workspace equivalents, whether it still works with those read-only, and whether its own command sandbox works inside `srt`. Also check that `srt` on Linux blocks creating a denied path that does not exist yet; if it does not, stop and report, because the preset denies would not hold. Use a throwaway repository and one small prompt. Ask the owner before spending on a paid account.
+- [ ] **Step 2: Real harnesses.** For each one installed on the machine: version, program name, whether it starts under `srt`, the domains it needs, the narrowest directories it must write, every path in them that can run code or change its behaviour (settings, hooks, plugins, skills, commands, agents, MCP servers, instruction files) and its workspace equivalents, whether it still works with those read-only, and whether its own command sandbox works inside `srt`. Also check that `srt` on Linux blocks creating a denied path that does not exist yet; if it does not, stop and report, because the preset denies would not hold. Run that check with **two sandboxes that overlap** as well: `srt` puts a stub on the host for an absent denied path and deletes it on exit, and its source says that this detaches the mount in any other sandbox that still runs. For each harness find the variable that moves its home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, ...) and check that sign-in works there. Use a machine where `srt` starts: Ubuntu's AppArmor rule on user namespaces blocks it. Use a throwaway repository and one small prompt. Ask the owner before spending on a paid account.
 - [ ] **Step 3: SDK check.** Against the installed 1.1 wheel, confirm the signatures of `connect_to_agent`, `initialize`, `new_session`, `prompt`, `cancel` and the `Client` protocol, and what happens to a pending `prompt` when the stream closes. Set the stream limit explicitly; asyncio's default is 64 KB.
 - [ ] **Step 4: Decide.** Step 1 failing stops the plan: report to the owner. A harness failing in Step 2 is left out of the presets (spec decision 7).
 - [ ] **Step 5: Commit** `docs(f56): harness and srt findings` with the fake agent.
@@ -64,10 +64,11 @@ No product code. Settles the unknowns that could change the design.
 ```python
 class HarnessSpec(BaseModel):
     command: list[str] = Field(min_length=1)
+    env: dict[str, str] = {}            # fixed values, e.g. the variable that moves the harness's home; no secrets
     env_passthrough: list[str] = []
     allowed_domains: list[str] = []
     state_dirs: list[str] = []          # absolute or ~
-    deny_write: list[str] = []          # absolute, ~ or workspace-relative; no globs (Linux drops them)
+    deny_write: list[str] = []          # a name ending in "/" is a directory; absolute, ~ or workspace-relative; no globs (Linux drops them)
     install_hint: str = ""
 
 # SpawnPolicy
@@ -126,7 +127,7 @@ def note_progress(thread_id: str, run_id: str, line: str) -> None: ...
 - [ ] **Step 1: Failing tests**
   - `test_gated_parent_refused`, parametrized as in Review Focus 1: status `denied`, `withheld` lists the missing tools, `backend.open` never called.
   - `test_ungated_parent_runs`: result `completed`, summary is the reply text, one `ToolMessage`.
-  - `test_untrusted_file_refused`, `test_plugin_agent_refused`, `test_harness_error_refused`, `test_flag_off_refused`, `test_headless_refused`.
+  - `test_untrusted_file_refused`, `test_plugin_agent_refused`, `test_harness_error_refused`, `test_flag_off_refused`, `test_headless_refused` (through `print_once` too, which sets `tui_parity=True`, so `_plugins_headless()` is false there).
   - `test_route_effort_and_format_refused`: from the tool and from a direct `run_subagent` call; an inherited `cfg["route"]` is ignored.
   - `test_counts_against_caps`: depth, spawn budget, `max_background`.
   - `test_stop_hook_sends_again`: a denying `SubagentStop` hook causes a second `send` on the same session, bounded by `MAX_SUBAGENT_STOP_CONTINUATIONS`.
@@ -142,6 +143,10 @@ def note_progress(thread_id: str, run_id: str, line: str) -> None: ...
   - The last two belong to whichever feature lands second. If F47 or F59 is not merged yet, leave its test out, say so in the PR, and that feature adds the check and the test.
 - [ ] **Step 2: Run, expect FAIL.**
 - [ ] **Step 3: Implement.**
+  - "A human is there" is a new `attended` key in `configurable`: true only when the TUI or the REPL sets it, and missing means no.
+  - Session end: `runtime/runner.py:959` only cancels background children. Await the cancelled backend children, at most `CLOSE_GRACE_S` plus 5 s, then `kill_tree` what is left. Test through `TurnRunner.session()`: `test_session_end_waits_for_cleanup`.
+  - `ChildJob.scratch` is `resolve_scratch_dir` of the parent's thread and workspace.
+  - The refusal for missing rights says `load it with load_tools` for a tool the parent may use but has not loaded: `default` does not list `shell:run_shell` in its core tools.
   - Treat a harness like `compiled` where the model is resolved (`:1009`): one candidate, no model, no `requires`.
   - Branch after the `SubagentStart` hook and before the attempt loop.
   - Pull the hook-running part of `_stop_continuations` into a helper both paths call; the graph path's behaviour does not change.
@@ -183,13 +188,18 @@ class HarnessProcess:
   - `test_parent_denies_kept`: the parent's `deny_read` and `deny_write` are in the policy with the harness's; the parent's `allowed_domains` and `extra_write_roots` are not.
   - `test_template_backend_refused`: a `ShellConfig` with `sandbox_launcher`, and one with `backend: template`, give the text of spec 4.6 and start nothing.
   - `test_argv_is_not_a_shell_string`: an argument holding `; touch x` stays one argument.
-  - `test_exit_kills_grandchildren`, on normal exit, exception and cancellation.
+  - `test_exit_kills_grandchildren`, on normal exit, exception and cancellation, with a grandchild in its **own session**, and also when the leader exits by itself in time.
+  - `test_deny_survives_other_sandbox_exit`: A and B run, A exits, B still cannot create a denied path that was absent at the start.
+  - `test_symlink_in_state_dir_refused`: a `deny_write` path, or a directory above it inside the state directory, is a symlink.
+  - `test_kill_leaves_no_invalid_config`: after SIGKILL no empty `settings.local.json` is left.
+  - `test_program_in_a_write_root_refused`: also when only the resolved target lies there.
+  - `test_relocated_harness_home`: the user has `CLAUDE_CONFIG_DIR` set and the spec does not cover it: refused.
   - `test_stderr_is_bounded`: 10 MB on stderr does not block the child or grow the file past the cap.
   - `test_missing_program`: the refusal holds the install hint.
   - Linux with `srt`: `test_write_outside_roots_fails`.
   - Linux and macOS with `srt`: `test_harness_config_not_writable`, per preset with `HOME` pointing at a temporary directory: a write to each `deny_write` path fails when the path exists and when it does not, including by renaming its parent directory; a write elsewhere in the state directory succeeds.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Build the policy with `build_policy(harness_sandbox(spec, shell_cfg.sandbox), root=workspace, scratch=scratch, data_dir=resolve_workspace_data_dir(), user_root=resolve_user_root(), home=Path.home())`, as `tools/shell.py:1038` does. Take the backend from `resolve_backend(shell_cfg)` and refuse it when `applies_policy` is false, before `ready()`. The parent's `mode: host` does not matter: `require_sandbox` decides. Resolve the program with `shutil.which` on the scrubbed PATH and refuse a result inside the workspace. Use `asyncio.create_subprocess_exec` in a new session or process group. The exit path is shielded from a second cancel and limited to 5 s before `kill_tree`. F53 stage 1 may have landed: its `wrap_spawn` applies the shell's own policy, and a harness needs a different one (its domains and state directories), so do not route through it. Add `subagents/backends/process.py` to the table of `test_every_spawn_site_is_classified` as `wrapped`.
+- [ ] **Step 3: Implement.** Build the policy with `build_policy(harness_sandbox(spec, shell_cfg.sandbox), root=workspace, scratch=scratch, data_dir=resolve_workspace_data_dir(), user_root=resolve_user_root(), home=Path.home())`, as `tools/shell.py:1038` does. Take the backend from `resolve_backend(shell_cfg)` and refuse it when `applies_policy` is false, before `ready()`. The parent's `mode: host` does not matter: `require_sandbox` decides. Resolve the program with `shutil.which` on the scrubbed PATH and refuse a result, or its resolved target, inside any write root: the child could replace a program the user runs later. Before wrapping, create every absent `deny_write` path as an empty directory or a valid empty file, and refuse if that fails; `srt` then makes no stubs that another sandbox's exit can remove. Refuse symlinks there: the policy denies only the link's target, so the link itself could be replaced. Use `asyncio.create_subprocess_exec` in a new session or process group. The exit path is shielded from a second cancel. It records `tree_pids` before it closes stdin, waits up to 5 s, sends SIGTERM so that `srt` can clean up, then calls `kill_tree` and kills every recorded process that is still alive: on POSIX `kill_tree` reaches one group only. F53 stage 1 may have landed: its `wrap_spawn` applies the shell's own policy, and a harness needs a different one (its domains and state directories), so do not route through it. Add `subagents/backends/process.py` to the table of `test_every_spawn_site_is_classified` as `wrapped`.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(subagents): sandboxed harness process with tree cleanup (F56)`
 
@@ -212,6 +222,7 @@ class AcpBackend:                      # satisfies ChildBackend
 INITIALIZE_TIMEOUT_S = 60.0
 CLOSE_GRACE_S = 5.0
 MAX_REPLY_CHARS = 200_000
+MAX_LINE_BYTES = 8 * 1024 * 1024
 ```
 
 - [ ] **Step 1: Failing tests**
@@ -227,7 +238,7 @@ MAX_REPLY_CHARS = 200_000
   - `test_extra_missing`: with `acp` not importable, the refusal is `Harness children need an extra. Run: pip install "ziro[harness]"`.
   - `test_core_import_does_not_load_acp`.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement** spec 4.5. Until Task 6, every permission request is rejected. Replies over `MAX_REPLY_CHARS` keep the end, with a note.
+- [ ] **Step 3: Implement** spec 4.5. Put a reader that fails above `MAX_LINE_BYTES` between the process and the SDK. The SDK joins the pieces of a line that is over its stream limit, so a 50 MB message arrives whole. Until Task 6, every permission request is rejected. Replies over `MAX_REPLY_CHARS` keep the end, with a note.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(subagents): ACP harness backend (F56)`
 

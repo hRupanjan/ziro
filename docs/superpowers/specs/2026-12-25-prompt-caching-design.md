@@ -20,8 +20,11 @@ and history once, not on every model call. Two changes are needed:
 
 - R1. An agent call to a Claude model, native or through OpenRouter, marks at most
   two breakpoints: the last system block and the last message that will still be
-  there, unchanged, on the next call.
-- R2. A request to any other model carries no `cache_control`.
+  there, unchanged, on the next call. A call at the hard budget marks only the
+  system block (8.2).
+- R2. A request to any other model carries no `cache_control`. The one exception is
+  a custom endpoint with `style: anthropic`: its model names say nothing reliable,
+  so the marker is sent, and dropped if it is refused.
 - R3. `cache.enabled: false` in `models.yaml` sends none. `cache.ttl` is `5m`
   (default) or `1h`.
 - R4. Reaching the soft or hard tool-round budget leaves the system prompt
@@ -70,7 +73,7 @@ and history once, not on every model call. Two changes are needed:
 
 The last-but-one row decides the design. `time_left_note`
 (`graph/time_budget.py:54`) is present on **every** call of a run with a time
-budget and of every child with a timeout. Its text differs each time. An
+budget, children included (it needs `ZIRO_TIME_BUDGET`). Its text differs each time. An
 "automatic" breakpoint sits on the last block of the request, which is that note.
 The next request does not contain it, so its cache entry can never be read.
 
@@ -105,7 +108,8 @@ Read on 2026-12-25; sources at the end.
   silently not cached. The top-level form returns 400 on the older Bedrock
   endpoint; the block form works everywhere.
 - **OpenRouter.** Accepts `cache_control` on content blocks for every
-  Anthropic-compatible upstream, `ttl: 1h` included. Reports
+  Anthropic-compatible upstream. `ttl: 1h` is documented for Anthropic, Bedrock and
+  Vertex, not Azure. Reports
   `prompt_tokens_details.cached_tokens` and `cache_write_tokens`. Its schema allows
   content blocks on `role: tool`; an older overview page shows a string only.
 - **OpenAI, DeepSeek, Grok, Gemini 2.5+.** Automatic. OpenAI advises stable tools
@@ -160,7 +164,8 @@ tools and the only one that repeats a prefix.
   (checked). The adapter passes the TTL as a call argument, which the override
   removes before calling the parent. This was run locally for `invoke` and `stream`.
 
-**Rejection.** If a request fails with a 400 whose text names `cache_control`, the
+**Rejection.** If a marked request fails with a 400 or 422 whose text names
+`cache_control`, or says that content must be a string, the
 adapter drops the marker, retries once, and stays unmarked for its lifetime and for
 copies made from it. This is the pattern `OpenAIAdapter._drop_cache_key` uses. It
 covers custom `style: anthropic` endpoints.
@@ -178,10 +183,17 @@ third marker would help only when the system prompt changes and the tools do not
   adapters are unaffected. Built-in adapters bind the tools with `tool_choice`
   none, unless `supports("tool_choice")` is `False`, and then use the default.
 - `OpenAI` native: its catalog says `False` for every parameter it does not list, so
-  `tool_choice` is added there (`llm/providers/openai/catalog.py`).
+  `tool_choice` is added there (`llm/providers/openai/catalog.py`). That set also
+  covers every custom OpenAI-style gateway, and some refuse the field. So if an
+  uncallable call fails with a 400 or 422 naming `tool_choice`, the agent node calls
+  once with `bind_tools([])`, and the turn ends normally as it does today.
+- An uncallable call marks only the system block. The changed `tool_choice` misses
+  the cached history, and the next turn goes back to the old value, so a marker on
+  the last message would pay for a write that nobody reads.
 
 **Termination.** `tool_choice: none` is a request, and a provider behind a gateway
-may ignore it. If a capped reply contains tool calls:
+may ignore it. If a capped reply contains tool calls, malformed ones
+(`invalid_tool_calls`) included:
 
 - with visible text: keep the text and remove the tool calls, including `tool_use`
   content blocks;
@@ -273,7 +285,7 @@ Live acceptance needs keys and is run by hand:
    technical question.** If it does not, the subclass sends the top-level field when
    the request has no tail note, and otherwise marks the last stable user or
    assistant message that has text. History then caches less well in long child runs.
-3. A child with a timeout and at least five tool rounds: cache reads grow per call.
+3. With `ZIRO_TIME_BUDGET` set, a child with a timeout and at least five tool rounds: cache reads grow per call.
 
 ## 11. Decisions for the owner
 
@@ -281,7 +293,7 @@ Live acceptance needs keys and is run by hand:
 |---|---|---|
 | 1 | On by default? | Yes, `5m`. A second call within five minutes pays back the write; every agent turn with a tool call makes one |
 | 2 | Explicit breakpoints rather than the issue's top-level field on OpenRouter? | Yes (section 5) |
-| 3 | Which models get markers? | Claude only. Qwen needs them too, but only some of its endpoints do; add on request |
+| 3 | Which models get markers? | Claude, and whatever a `style: anthropic` endpoint serves (R2). Qwen needs them too, but only some of its endpoints do; add on request |
 | 4 | Let the model see tools excluded for the turn? | Yes, with the tail note. The alternative rebills the thread twice per `#` run |
 | 5 | Show cache reads in the turn usage line? | Not yet. Log first; the line is covered by Linux-only snapshots |
 | 6 | Fix `/side`'s prefix here? | No, separate issue |

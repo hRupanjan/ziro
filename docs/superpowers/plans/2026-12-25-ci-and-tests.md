@@ -41,6 +41,7 @@
 **Interfaces:**
 - Produces: `alive(pid: int) -> bool` (False for a missing process or a zombie; True when it exists but may not be signalled) and `wait_gone(pid: int, seconds: float = 10.0) -> bool` (polls every 50 ms, returns as soon as it is gone).
 - Use `psutil.Process(pid).status()`, already a dependency of `core/proctree.py`, so one path covers all three systems.
+- More copies to move: `tests/test_lsp_wiring.py:55`, `tests/test_lsp_proc.py:11`, `tests/test_lsp_server.py:35`, `tests/test_lsp_manager.py:43`. `psutil.pid_exists` has the same zombie fault: `tests/test_plugin_monitors.py:1105,1108`, `tests/test_windows_compat.py:219-224,304-307`; add it to the grep in Step 4. `tests/test_plugin_audit_fixes_b.py:139` and `tests/test_plugin_pr6_fb12_review.py:177` import `_alive` through `test_plugin_monitors`: point them at the new module.
 
 - [ ] **Step 1: Write the failing tests** `test_alive_live_child`, `test_alive_false_for_zombie` (POSIX: a child that exited and was not waited for), `test_alive_false_for_missing`, `test_wait_gone_returns_early`.
 - [ ] **Step 2: Run** `uv run pytest tests/test_proc_support.py -q`. Expected: FAIL.
@@ -60,6 +61,9 @@
 - For a regex guard there is no operation to count. Compare two sizes instead: the best of three runs at `4n` takes less than 10 times the best of three at `n`. Quadratic work gives about 16.
 - If a file in the list turns out to test a bounded wait, move it to Task 3.
 
+- Three guards need another method, because their patterns backtrack exponentially and `hooks/cc.py:160` remembers a slow matcher, so a repeat measures the cache. Regex timeouts (`tests/test_hooks_cc_match.py:63`): assert that the search is called with `timeout=_REGEX_TIMEOUT`, and that a `TimeoutError` means no match. Literal grammar (`tests/test_plugin_cc_marketplace_policy.py:194`): assert that `_regex_matches` is never called. Glob (`tests/test_fs_tools.py:682`): run it in a child process that is killed after 20 s.
+- Also here, since the bug takes only 10 to 20 s: `tests/test_plugin_pr7_fixbatch2.py:195`, and `tests/test_plugin_pr7_fixbatch3.py:245` (assert `_archive_sha256` is not called).
+
 - [ ] **Step 1:** For each guard, read the commit that added it (`git log -S`) and note the bug in one line of the PR.
 - [ ] **Step 2: Rewrite** the assertion. Keep the test name.
 - [ ] **Step 3: Prove it:** put the old bug back locally. Expected: FAIL. Restore. Expected: PASS.
@@ -69,15 +73,17 @@
 ### Task 3: Bounded waits get room
 
 **Files:**
-- Modify: `tests/test_lsp_server.py:108,171`, `tests/test_lsp_node_seam.py:148,240,252,298,320`, `tests/test_lsp_manager.py:116,131,303,586`, `tests/test_tui_session_queue.py:404`, `tests/test_hooks_parallel.py:170,213`, `tests/test_plugin_downloads_hardening.py:104,114,131`, `tests/test_hooks_cc_handlers.py:114,125,170,520`, `tests/test_hooks_cc_command.py:108`, `tests/test_plugin_pr7_fixbatch2.py:195`, `tests/test_plugin_pr7_fixbatch3.py:245`, `tests/test_integration_fix_processes.py:170,188`, `tests/test_sandbox_srt.py:981`
+- Modify: `tests/test_lsp_server.py:108,171`, `tests/test_lsp_node_seam.py:148,240,252,298,320`, `tests/test_lsp_manager.py:116,131,303,586`, `tests/test_tui_session_queue.py:404`, `tests/test_hooks_parallel.py:170,213`, `tests/test_plugin_downloads_hardening.py:104,114,131`, `tests/test_hooks_cc_handlers.py:114,125,170,520`, `tests/test_hooks_cc_command.py:108`, `tests/test_integration_fix_processes.py:170,188`, `tests/test_sandbox_srt.py:981`, and `tests/test_hooks_runner_pr3.py:290`, `tests/test_clear_compact.py:254`, `tests/test_lsp_manager.py:575`, `tests/test_plugin_validate_messages.py:179`, `tests/test_plugin_hooks.py:165`, `tests/test_hooks_cc_command.py:325`
 
 **Interfaces:**
 - Rule: injected hang at least 60 s, bound at most 20 s and at least ten times the configured timeout. The hang must be interruptible (an `Event`, or a child that the code kills), so a pass never waits for it.
+- The bound must also be shorter than the test takes with the bug present. Where the bug costs only a few seconds, count instead: `tests/test_lsp_node_seam.py:298` ("one budget, not four") and `:320` count server calls, and their servers keep a short start-up delay. `tests/test_lsp_manager.py:586` sets `shutdownTimeout` to 60 s.
 - Where the test sleeps before checking a state, wait on the event or poll the state up to the bound.
 - A test that asserts something did NOT happen may keep a short sleep. It gives a false pass on a slow runner, never a false failure. Add a one-line comment.
 
 - [ ] **Step 1: Rewrite** each site by the rule.
-- [ ] **Step 2: Prove it** for one test per file: disable the timeout under test. Expected: FAIL in about 20 s.
+- [ ] **Step 2: Prove it** for every rewritten test: disable the timeout under test. Expected: FAIL in about 20 s.
+- [ ] **Step 2b:** List short sleeps that come before a positive assertion (`grep -rnE "sleep\(0?\.[0-9]+\)" tests`, about 240 hits outside e2e and evals) and turn those into polls. #181 asks for this sweep.
 - [ ] **Step 3: Run** the files under load, as in Task 2. Expected: PASS five times, with no growth in total time.
 - [ ] **Step 4: Commit** `test: bounded-wait tests tolerate a slow runner`.
 
@@ -89,6 +95,7 @@
 
 **Interfaces:**
 - At import, before anything reads the temp root: keep pytest's own folder in place with `os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", <original temp dir>)`, make a short `mkdtemp(prefix="zt-")`, set `TMPDIR`, `TEMP` and `TMP` to it, and set `tempfile.tempdir`. Remove it in `pytest_sessionfinish`. Keep the prefix short: macOS limits a Unix socket path to 104 bytes.
+- tiktoken keeps its vocabulary in `<temp>/data-gym-cache`, and the hermetic harness seeds from there (`tests/e2e/hermetic/harness.py:135`). Before the redirect, unless `TIKTOKEN_CACHE_DIR` or `DATA_GYM_CACHE_DIR` is set, set `TIKTOKEN_CACHE_DIR` to that folder under the original temp root. Otherwise every session downloads it again, or fails offline. Test: `test_tiktoken_cache_survives_the_redirect`.
 - Child processes inherit it, so scratch roots and `ziro-git-home-*` go with it even when an `atexit` hook never ran.
 
 - [ ] **Step 1: Write the failing tests** `test_scratch_root_is_isolated` (`scratch_root()` is under the session folder, and `tmp_path` is not) and `test_child_process_inherits_temp_root`.
@@ -109,6 +116,8 @@
 - Two steps. First the 68 tests that run today, required, before `tui-test` is installed. Then the install and the TUI tests, with `continue-on-error: true` and their own junit file.
 - The TUI step fails if any TUI test is skipped: check `skipped` in the junit file.
 
+- `continue-on-error` does not cover the job's own `timeout-minutes: 30`. Give the TUI step `timeout-minutes: 12`, or a hung TUI run turns the job red.
+
 - [ ] **Step 1:** Remove the `xfail`. It xpassed in all 15 sampled nightly runs. Run `uv run pytest tests/e2e/hermetic/test_g5_lifecycle.py -n 4` ten times. Expected: PASS.
 - [ ] **Step 2:** Find how the TUI tests are selected. If only `requires_tui_test` marks them, let that decorator also apply a marker, `e2e_tui`, and register it.
 - [ ] **Step 3:** Edit the workflow and rewrite the job comment, which says it never gates a PR.
@@ -122,7 +131,7 @@
 
 **Interfaces:**
 - `windows`: `runs-on: windows-latest`, `continue-on-error: true`, `timeout-minutes: 45`, `if: github.event_name != 'schedule'`, Python 3.12, `uv sync --all-packages`, then `uv run pytest tests -n logical -m "not e2e and not e2e_hermetic" --ignore=tests/e2e --ignore=tests/evals --junitxml=junit-windows.xml`, and upload the junit file. No coverage.
-- `sandbox`, macOS only, before the escape suite: `uv run pytest tests/test_context_env.py` plus the scratch and media test files. List them by name; find them with `ls tests | grep -E "scratch|media"`.
+- `sandbox`, macOS only, after the escape suite, with `if: ${{ !cancelled() }}` and `continue-on-error: true` until Task 7 (these tests have never run there, and a failure must not skip the security suite): `uv run pytest tests/test_context_env.py` plus the scratch and media test files. List them by name; find them with `ls tests | grep -E "scratch|media"`.
 - The last local Windows run used Python 3.11. A failure that appears only on 3.12 is a real finding.
 
 - [ ] **Step 1:** Add the job and dispatch it on the branch.
@@ -139,8 +148,8 @@
 This task waits for evidence: ten green runs in a row on different commits.
 
 - [ ] **Step 1:** List the runs in the PR.
-- [ ] **Step 2:** Remove `continue-on-error` from the TUI step, and separately from the Windows job.
-- [ ] **Step 3:** Ask the owner to mark the checks required in branch protection. Warn them first: a PR that touches only docs does not start this workflow, so a required check would wait for ever. Either leave the checks unrequired, or add a small always-running job that reports the result, and require that one.
+- [ ] **Step 2:** Remove `continue-on-error` from the TUI step, the macOS step, and separately from the Windows job.
+- [ ] **Step 3 (after #286 makes the repo public, or on a paid plan):** GitHub offers no rulesets for this private repo. Until then the jobs only show red. Ask the owner to mark the checks required in branch protection. Warn them first: a PR that touches only docs does not start this workflow, so a required check would wait for ever. Either leave the checks unrequired, or add a small always-running job that reports the result, and require that one.
 - [ ] **Step 4: Commit** `ci: Windows and TUI e2e now gate pull requests`.
 
 ### Task 8: A real language server, and the remaining live gaps (#185, #137)
@@ -150,7 +159,8 @@ This task waits for evidence: ten green runs in a row on different commits.
 
 **Interfaces:**
 - LSP: `skipif(shutil.which("pyright-langserver") is None)`. Start the real server through the same manager the LSP tests use, open a file with a type error, and assert that one diagnostic names the right line. Wait up to 60 s, by polling.
-- MCP: a stdio server of about ten lines written to `tmp_path`, run with `sys.executable` and the installed `mcp` package. Connect through `tools/mcp_client.py`, list one tool, call it, close, and assert `wait_gone(pid)`. No network and no key, so it always runs. If an existing test already does this, drop this half and cite it on the issue.
+- MCP: a stdio server of about ten lines written to `tmp_path`, run with `sys.executable` and the installed `mcp` package. Connect with `McpManager.connect` (`tools/mcp_manager.py:123`), list one tool, call it, `aclose()`, and assert `wait_gone(pid)`; `tools/mcp_client.py` alone has no close. No network and no key, so it always runs. `tests/e2e/hermetic/test_g2_hooks_mcp.py` drives a real stdio server too, but checks the stop only under `tui-test`.
+- No CI job has pyright, so the LSP test always skips there. Install a pinned `pyright` in the `test` job.
 
 - [ ] **Step 1: Write both tests.** Expected: PASS at once, since they cover existing behaviour. A failure is a finding: file it.
 - [ ] **Step 2:** Change the expected line, or the tool result. Expected: FAIL. Restore.

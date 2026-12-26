@@ -50,7 +50,7 @@
   - `GatingConfig(mode: Literal["off","log","on"] = "off", provider: str | None = None, model: str = "${EXECUTION_MODEL}", threshold: float = 0.5, timeout_ms: int = 5000, breaker: BreakerConfig)`; threshold in 0..1, timeout in 100..60000
   - `RoutingObserverConfig(mode: Literal["off","log"] = "off", timeout_ms: int = 2000)`
   - `ClassifierConfig(gating, routing)`
-  - `resolve_classifier(cfg: ClassifierConfig, provider: str) -> ClassifierConfig`: applies `ZIRO_CLASSIFIER_GATING` and `ZIRO_CLASSIFIER_ROUTING`, then fills `provider` and a literal `model` together
+  - `resolve_classifier(cfg: ClassifierConfig, provider: str) -> ClassifierConfig`: called once, by `build_graph` for the root (Task 4); applies `ZIRO_CLASSIFIER_GATING` and `ZIRO_CLASSIFIER_ROUTING`, then fills `provider` and a literal `model` together
 - Produces: `core.config.load_classifier_config(path=None, *, data=None) -> ClassifierConfig`; `load_classifier_config()` on both profile classes.
 
 - [ ] **Step 1: Write the failing tests**
@@ -83,7 +83,7 @@ def test_untrusted_project_section_is_ignored():        # in settings.yaml and i
 **Interfaces:**
 - Produces:
   - `build_classifier_input(name: str, args: Mapping[str, object], user_text: str, *, from_parent: bool = False) -> str`
-  - `latest_user_text(messages: Sequence[BaseMessage]) -> str`: the last `is_turn_boundary_human` message and later `is_steer` ones (`graph/state.py:127,138`), at most 2000 characters
+  - `latest_user_text(messages: Sequence[BaseMessage]) -> str`: the last `is_turn_boundary_human` message and later `is_steer` ones (`graph/state.py:127,138`), at most 2000 characters, first and last halves with a cut marker
   - `in_scope(name: str, source: str, mutating_globs: Sequence[str]) -> bool`
   - `class Scorer(Protocol)` with `async def score(self, text: str) -> float | None`
   - `class LlmScorer`, built from a resolved `GatingConfig`; the adapter is built on first use
@@ -107,6 +107,9 @@ def test_nested_values_are_masked_and_cut():     # {"headers": {"token": "abc123
 def test_child_text_is_labelled_as_the_parents():
 def test_latest_user_text_includes_steers_and_no_tool_result():
 def test_media_content_gives_text_only():        # list content with an image block
+def test_long_child_task_keeps_its_end():        # a preloaded skill's text comes before the task (orchestrator.py:441)
+def test_known_secret_inside_a_command_is_masked():  # {"command": "curl -H 'Authorization: Bearer <stored key>'"}
+def test_langsmith_tracing_sees_nothing(monkeypatch):  # LANGSMITH_TRACING=true adds a tracer even for an empty callback list
 
 @pytest.mark.parametrize("reply, want", [
     ('{"score": 0.8}', 0.8), ('```json\n{"score": 0.8}\n```', 0.8), ('{"score": 1}', 1.0),
@@ -124,7 +127,7 @@ async def test_scorer_emits_no_callback_events():
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Mask with the key pattern `redact_args` uses (`_SECRET_KEY_RE`, `permissions/gate.py:23`), recursively. The adapter comes from `build_adapter(provider, model=model, max_tokens=1024, temperature=0.0, secret_store=secret_store)` (`llm/registry.py:109`) and is called with `config={"callbacks": []}`. Reasoning models spend output tokens before they answer, hence 1024 for a one-number reply. Build it in `asyncio.to_thread`: the first build imports an SDK. The deadline covers building and retries. Put the prompt in `scorer.py` as a constant with the wording of spec 7.2.
+- [ ] **Step 3: Implement.** Mask with the key pattern `redact_args` uses (`_SECRET_KEY_RE`, `permissions/gate.py:23`), recursively. Key names do not catch a token inside a shell command, so the finished text also goes through the agent's `redactor` before it leaves; `LlmScorer` gets it as an argument. The adapter comes from `build_adapter(provider, model=model, max_tokens=1024, temperature=0.0, secret_store=secret_store)` (`llm/registry.py:109`) and is called with `config={"callbacks": []}`, inside `langsmith.run_helpers.tracing_context(enabled=False)`. Reasoning models spend output tokens before they answer, hence 1024 for a one-number reply. Build it in `asyncio.to_thread`: the first build imports an SDK. The deadline covers building and retries. Put the prompt in `scorer.py` as a constant with the wording of spec 7.2.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(classifier): score one call with a model (F51)`
 
@@ -144,6 +147,7 @@ async def test_scorer_emits_no_callback_events():
 
 ```python
 def test_record_shape():                 # one line, "v" == 1, ts, kind, fields; under resolve_project_dir()
+def test_nested_secret_is_not_written():  # {"headers": {"token": "abc123"}}
 def test_file_is_owner_only():           # mode & 0o077 == 0 (skip on Windows)
 def test_line_stays_under_4_kb():        # still valid JSON after the cut
 def test_old_files_are_removed():        # 31 days old gone, 29 kept, an unrelated file untouched
@@ -158,7 +162,7 @@ def test_report_table():
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Append with one `os.write` on a descriptor opened `O_APPEND | O_CREAT` with mode `0o600`, under a module lock. Clean up once per process per directory, matching only `samples-*.jsonl`. Pass `args` through `redact_args` and every string through the tool node's `redactor`, which knows this agent's store. The module-level `redact()` reads the process default store and would miss an SDK host's keys. The report keeps the last line per `call_id` and kind, and prints a plain table.
+- [ ] **Step 3: Implement.** Append with one `os.write` on a descriptor opened `O_APPEND | O_CREAT` with mode `0o600`, under a module lock. Clean up once per process per directory, matching only `samples-*.jsonl`. Mask `args` with Task 2's recursive masker (`redact_args` looks at top-level keys only), cut to 120 characters, then pass every string through the tool node's `redactor`, which knows this agent's store. The module-level `redact()` reads the process default store and would miss an SDK host's keys. The report keeps the last line per `call_id` and kind, and prints a plain table.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(classifier): local sample file and report (F51)`
 
@@ -166,7 +170,7 @@ def test_report_table():
 
 **Files:**
 - Create: `classifier/gating.py`
-- Modify: `graph/nodes.py` (`_Gate` `:1160`; `_f06_verdict` `:1170`; `make_dynamic_tool_node` `:1243`; gate calls `:1541`, `:1582`; after an answer arrives), `graph/graph.py` (`:622`), `subagents/ceiling.py` (`SpawnCeiling`), `subagents/orchestrator.py` (child config, `:1189`)
+- Modify, all three tasks from here on: `graph/tool_call.py`, where F60 moved the gate. Then: `graph/nodes.py` (`_Gate` `:1160`; `_f06_verdict` `:1170`; `make_dynamic_tool_node` `:1243`; gate calls `:1541`, `:1582`; after an answer arrives), `graph/graph.py` (`:622`), `subagents/ceiling.py` (`SpawnCeiling`), `subagents/orchestrator.py` (child config, `:1189`)
 - Test: `tests/test_classifier_gate.py`
 
 **Interfaces:**
@@ -174,15 +178,16 @@ def test_report_table():
 - Produces:
   - `_Gate` gains `granted: bool = False`, `preset: str = "passthrough"`, `ask_denies: bool = False`. `one_shot` exists from F55 Task 3 and is already true for destructive git and `ALWAYS_ASK` names; keep both.
   - `CLASSIFIER_KEY = "classifier"` in the run config: `ClassifierConfig.model_dump(mode="json")`
-  - `class GatingClassifier` with `__init__(self, own: ClassifierConfig, make_scorer: Callable[[GatingConfig, SecretStore | None], Scorer] = LlmScorer, secret_store: SecretStore | None = None)`, passed by `build_graph`, and `observe(self, call: ScoredCall, active: ClassifierConfig) -> None`. `own` is the profile's config and serves only as `active_config`'s second argument. Scorers are created on first use and cached by the active `(provider, model)`; mode, threshold, timeout and breaker limits are read from `active` on every call
+  - `class GatingClassifier` with `__init__(self, own: ClassifierConfig, make_scorer: Callable[[GatingConfig, SecretStore | None], Scorer] = LlmScorer, secret_store: SecretStore | None = None, redactor: Callable[[str], str] = str)`, passed by `build_graph`, and `observe(self, call: ScoredCall, active: ClassifierConfig) -> None`. `own` is the profile's config and serves only as `active_config`'s second argument. Scorers are created on first use and cached by the active `(provider, model)`; mode, threshold, timeout and breaker limits are read from `active` on every call
   - `ScoredCall`, a frozen dataclass: `call_id, name, source, args, user_text, from_parent, session, static_action, granted, preset, workspace`
-  - `active_config(configurable: Mapping[str, object], own: ClassifierConfig) -> ClassifierConfig`: a child (`"scoped_skills" in configurable`, the test `resolve_spec` uses) reads only the run-config key, and is `off` when it is missing; the root uses its own
+  - `active_config(configurable: Mapping[str, object], own: ClassifierConfig) -> ClassifierConfig`: a child (`"scoped_skills" in configurable`, the test `resolve_spec` uses) reads only the run-config key, and is `off` when it is missing; the root uses its own. `build_graph` passes `resolve_classifier(profile.load_classifier_config(), _prov)` as `own` (`_prov`, `graph/graph.py:583`); the raw file would leave `provider` empty and `model` as the literal `${EXECUTION_MODEL}`, and every score would fail
   - `make_dynamic_tool_node(..., classifier: GatingClassifier | None = None)`. `build_graph` always passes one, also when the profile says `off`: child graphs are cached (`_GRAPH_CACHE`, `subagents/orchestrator.py`) and built from the child's own file, while the root's settings arrive with each run
 
 - [ ] **Step 1: Write the failing tests** (reuse `_setup` and `_drive` from `tests/test_permission_round_asks.py`; `FakeScorer` returns a value, raises or hangs, and records its inputs)
 
 ```python
 async def test_scorer_uses_the_agents_secret_store():          # a store passed to create_agent; the process default is empty
+async def test_root_env_override_and_model_token_reach_the_scorer():
 async def test_off_never_builds_a_scorer():
 @pytest.mark.parametrize("score", [0.0, 1.0, None, RuntimeError("x")])
 @pytest.mark.parametrize("static", ["allow", "ask", "deny"])
@@ -207,7 +212,7 @@ def test_destructive_git_is_one_shot():
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** F55 already replaced the four `git_kind == "destructive"` checks with `gate.one_shot`; run the git permission tests first to confirm. Read `active = active_config(cfg, classifier.own)` once per node run. Then add `async def _scored_verdict(args, call_id, *, recheck: bool = False) -> _Gate` beside `judge`: the existing `asyncio.to_thread(_f06_verdict, ..., recheck=recheck)`, then `observe(call, active)` when in scope. Use it at the two first-gate sites only, with `recheck` left false as today. Copy `args` before handing them to a background task. `SpawnCeiling` gets `classifier: ClassifierConfig` (default: off), filled in `build_spawn_ceiling` the way `modes_config` is; the child config takes the parent's run-config key if there is one, else the ceiling's through `resolve_classifier` with the parent's own `cfg["provider"]`, not the child's routed one.
+- [ ] **Step 3: Implement.** F55 already replaced the four `git_kind == "destructive"` checks with `gate.one_shot`; run the git permission tests first to confirm. Read `active = active_config(cfg, classifier.own)` once per node run. Then add `async def _scored_verdict(args, call_id, *, recheck: bool = False) -> _Gate` beside `judge`: the existing `asyncio.to_thread(_f06_verdict, ..., recheck=recheck)`, then `observe(call, active)` when in scope. Use it at the two first-gate sites only, and pass on whatever `recheck` value `judge` uses there: F60 needs `True` for calls from code, or twenty parallel calls would ask twenty times. Copy `args` before handing them to a background task. `SpawnCeiling` gets `classifier: ClassifierConfig` (default: off), filled in `build_spawn_ceiling` the way `modes_config` is; the child config takes the result of the parent's `active_config`, already resolved. Never fall back to the ceiling when the parent is itself a child without the key: that would pass a child file's settings to a grandchild.
 - [ ] **Step 4: Run** the file, the five unedited permission files, `tests/test_subagents.py`, and the full suite. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(classifier): record scores in log mode (F51)`
 
@@ -247,12 +252,16 @@ async def test_denied_escalation_stays_denied_on_replay():
     # answer deny, journal kept, node run again with a scorer that now says 0.0 -> tool not run
 async def test_saved_answer_for_an_allowed_call_creates_no_grant():
     # saved answer "allow_always", static verdict allow -> no durable grant
+async def test_hook_approved_ask_is_scored():
+    # static ask, a permission_request hook answers allow, score .9 -> the person is asked once
+async def test_script_approval_still_asks_for():               # F60's shared test: add the row "escalation"
+async def test_script_approved_ask_is_scored():                # approvals: script
 async def test_without_the_queue_on_acts_as_log():
 async def test_auto_mode_is_not_blocked():
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** `_scored_verdict` waits for `check` only when the active mode is `on`, the static action is `allow`, the preset is not `auto`, the call is in scope and `queue_path` is true. Every other in-scope call goes to `observe`. In the saved-answer branch, treat a static `allow` like `one_shot`: nothing static asked, so there is nothing to grant.
+- [ ] **Step 3: Implement.** `_scored_verdict` waits for `check` only when the active mode is `on`, the static action is `allow`, the preset is not `auto`, the call is in scope and `queue_path` is true. The same check runs when a static `ask` was answered by a hook or by F60's script approval and not by a person, before that answer is accepted; if flagged or unscored, the person is asked once. Otherwise `ask` plus an auto-approving hook would be checked less than `allow`. Every other in-scope call goes to `observe`. In the saved-answer branch, treat a static `allow` like `one_shot`: nothing static asked, so there is nothing to grant. Do this only when the `asked` row in the journal says that it was an escalation (store a flag there). A thread grant restored earlier in the same replay also gives a static `allow`, and that answer must still be saved, as today.
 - [ ] **Step 4: Run** with the five unedited files. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(classifier): ask once when a call is flagged (F51)`
 
@@ -283,6 +292,8 @@ async def test_outage_prompts_three_times_then_stops():
     # scorer always None, five granted calls, user allows -> 3 prompts, 5 runs, one notice in turn_notices
 async def test_a_missed_score_the_user_allows_counts_once():
 async def test_child_and_root_share_the_breaker():
+async def test_trip_in_a_child_shows_the_notice_at_the_root():
+async def test_outage_in_dont_ask_mode_pauses():             # denied without an answer, still counted
 async def test_hook_changed_args_are_scored_again():
     # pre_tool hook rewrites the command; scorer flags the new one -> refused with the existing text
 async def test_hook_that_keeps_the_args_costs_no_second_score():
@@ -295,7 +306,7 @@ async def test_child_file_cannot_turn_it_off():
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** An escalation moves the breaker once: `missed` when there was no score, else `overruled` or `confirmed` from the answer. Only a human answer counts there; check `resp.source`. The notice goes through `notices` in the tool node (`:1339`), so it reaches `turn_notices`. For hooks, only when the active mode is `on` and `queue_path` is true: compare the arguments after `pre_tool` with those that were judged; when they differ, run `_scored_verdict(..., recheck=True)` on the new ones and refuse on anything but `allow`. `recheck=True` is required: a plain "allow" is stored as a thread grant in this round's `state_update`, which `_f06_verdict` counts only then (`graph/nodes.py:1179`). Without it the call the user just approved would be refused. In `off` and `log` this step does not run at all. `_recheck(True)` has already refused a changed call that is statically `ask` or `deny`. Do it in the node: `_recheck` runs in a worker thread and cannot await.
+- [ ] **Step 3: Implement.** An escalation moves the breaker once: `missed` when there was no score, counted before any answer (`dontAsk` denies without one), else `overruled` or `confirmed` from the answer. Only a human answer counts there; check `resp.source`. The notice goes through `notices` in the tool node (`:1339`), so it reaches `turn_notices`. Nothing reads a child's `turn_notices`, so the breaker keeps "notice pending" for the session, and the root's next tool-node run, or the end of its spawn call, shows it. For hooks, only when the active mode is `on` and `queue_path` is true: compare the arguments after `pre_tool` with those that were judged; when they differ, run `_scored_verdict(..., recheck=True)` on the new ones and refuse on anything but `allow`. `recheck=True` is required: a plain "allow" is stored as a thread grant in this round's `state_update`, which `_f06_verdict` counts only then (`graph/nodes.py:1179`). Without it the call the user just approved would be refused. In `off` and `log` this step does not run at all. `_recheck(True)` has already refused a changed call that is statically `ask` or `deny`. Do it in the node: `_recheck` runs in a worker thread and cannot await.
 - [ ] **Step 4: Run** both files and the full suite. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(classifier): breaker, hook changes and children (F51)`
 
@@ -333,7 +344,7 @@ def test_flagged_call_asks_and_allow_runs_it():
 
 **Interfaces:**
 - Consumes: `active_config`, `Observer`, `record`; `enumerate_routes`, `legal_routes` (`subagents/routes.py`); `_get_reranker` (`rag/retriever.py:41`).
-- Produces: `TIER_TEXT: dict[str, str]`, one entry per `MODEL_TIERS`; `observe_route(task: str, agent_id: str, instance: str, chosen_tier: str | None, policy: SpawnPolicy, requires: Sequence[str], timeout_ms: int, session: str) -> None`
+- Produces: `TIER_TEXT: dict[str, str]`, one entry per `MODEL_TIERS`; `observe_route(task: str, agent_id: str, instance: str, chosen_tier: str | None, policy: SpawnPolicy, requires: Sequence[str], timeout_ms: int, session: str, secret_store: SecretStore | None) -> None`; the store also gives `enumerate_routes` the host's keys and builds the redactor for the task text
 
 - [ ] **Step 1: Write the failing tests** (fake reranker, no model download)
 

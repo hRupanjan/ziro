@@ -175,9 +175,16 @@ Logs go to stderr at `WARNING`, or to `ZIRO_ACP_LOG_FILE`.
 `initialize` is answered without importing the engine, so the editor sees an
 agent at once. The first `session/new`, `session/load` or `session/resume`
 **binds** the process: it checks that `cwd` is an absolute existing directory,
-sets `ZIRO_WORKSPACE`, changes directory, then imports the engine off the event
-loop. Order matters because `WORKSPACE_ROOT` and `ziro.core.config` freeze at
-import.
+changes directory, then imports the engine off the event loop. Order matters
+because `WORKSPACE_ROOT` and `ziro.core.config` freeze at import. For the same
+reason the path stays fixed once that import has begun, even if the session then
+fails, for example on an unknown flavour.
+
+The workspace is found as the CLI finds it, so both see the same threads. Only
+when that would give another folder than `cwd` does binding set `ZIRO_WORKSPACE`.
+That happens in a subfolder of a project: the session then stays in the
+subfolder, keeps its data in `<cwd>/.ziro/data`, and does not see the project's
+configuration or its CLI threads. `docs/acp.md` says so.
 
 A later session with another `cwd` is refused with `-32602` and
 `This ziro-acp process already serves <path>. Start another one for <other>.`
@@ -219,7 +226,8 @@ A later session with another `cwd` is refused with `-32602` and
   another runner is open in the process, and everything when the last one
   closes. A CLI process has one runner, so nothing changes there.
 - `session/list` needs a workspace per thread. `record_turn` gains a
-  `workspace` field. An entry without one is listed only when the data
+  `workspace` field, and the entry is written when a turn starts, so a thread whose
+  first turn was cut off can still be loaded. An entry without one is listed only when the data
   directory is inside the bound workspace, where every thread belongs to it.
   Before binding, the list needs a `cwd` and binds to it; without one it is
   empty.
@@ -289,6 +297,9 @@ and saves no grant.
 Ziro's thread-wide `allow` is not shown: an ACP session is one thread, so the
 session option already covers it. The CLI's own prompts do not change.
 
+- The editor is asked for the whole session, not only during a turn, because a
+  background child may ask between turns. If it cannot be reached, the answer is
+  deny.
 - An `optionId` that was not offered counts as deny.
 - A child's prompt has the child's name in the title.
 - Arguments are redacted with `redact_args` (`permissions/gate.py:39`).
@@ -374,7 +385,9 @@ is installed beside them.
 
 #206 routes file reads and writes and shell output through the editor. ACP v2
 removes all of those methods. Whatever we build on them works only with v1
-clients that advertise them, and is thrown away when clients move.
+clients that advertise them, and is thrown away when clients move. For unsaved
+text the v2 guide names a replacement: the client exposes it through an MCP server
+in `mcpServers`, which F49 accepts.
 
 | Approach | Trade-off |
 | --- | --- |
@@ -405,15 +418,18 @@ Task 1 of the F50 plan.
    it is on disk today. The client runs as the same user, so nothing new is
    reachable, except that a sandboxed ziro process could read through an
    unsandboxed editor. So delegation is off when the process itself is
-   sandboxed.
+   sandboxed. Nothing tells ziro that today, so the review defines a signal or
+   accepts the risk.
 5. **What if the call fails or times out?** Read the disk after 2 seconds, and
    say so in the tool result. A read is never retried through the client in the
    same turn after a timeout.
 6. **Does an edit see the buffer?** `edit_file` reads and writes the disk. It asks
    the editor at edit time, also after an earlier read timed out. If the buffer
-   differs from the disk, the edit is refused with `the editor has unsaved changes in this file; save it
-   first`. Otherwise the edit would silently lose one side. If the
-   editor does not answer, the disk is edited and the result says so.
+   differs from the disk, the edit is refused with `the editor's copy differs from the saved file; save
+   or reload it first`. Otherwise the edit would silently lose one side. A buffer
+   equal to the text ziro itself last replaced is out of date, not unsaved, so the
+   disk counts. If the editor does not answer, the disk is edited and the result
+   says so. If the user cancelled meanwhile, nothing is written.
 7. **Do grep, glob and git diff see the buffer?** No. They read the disk, and
    the read result says when a buffer differs.
 8. **Who turns it on?** The user, in their own config or in a project they have
@@ -471,3 +487,4 @@ One optional callable in `configurable`, `read_text_override`, set by
 | 5 | Untrusted project | Limited run plus a notice; no trust prompt in the editor |
 | 6 | F50 | Do not build; close #206 with a link here. If unsaved buffers matter, build reads only |
 | 7 | ACP v2 | Wait until it is stable |
+| 8 | An editor opens a subfolder of a ziro project | The session stays in the subfolder, with its own data (4.4). The alternative, using the project root as the CLI does, gives the agent more files than the editor opened |

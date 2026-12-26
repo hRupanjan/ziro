@@ -15,8 +15,8 @@
 - Paths are under `packages/ziro-core/src/ziro/` unless they start with `packages/` or `tests/`.
 - `mode: off`, or a missing extra, leaves bound tools and prompt byte-identical to today.
 - No nested call runs except through `judge` and `execute`.
-- `pydantic_monty` is imported lazily, only in `code/runtime.py`, and always gets a `print_callback`: its default writes to stdout, which breaks the TUI.
-- Constants: `MAX_CODE_BYTES = 32_768`, `MAX_RUN_S = 10.0`, `MAX_MEMORY = 64_000_000`, `MAX_RESULT_BYTES = 1_000_000`, `MAX_DENIALS = 3`, `MAX_PARALLEL_READS = 8`, `MAX_PRINTED_BYTES = 100_000`, `MAX_CALLS_CEILING = 200`, `MAX_LISTED_CALLS = 20`.
+- `pydantic_monty` is imported lazily, only in `code/runtime.py`, and always gets a `print_callback`: its default writes to stdout, which breaks the TUI. That is not enough: when the worker hits its hard memory limit, it writes to the parent's stderr itself (seen with 1.7.0). See C8.
+- Constants: `MAX_CODE_BYTES = 32_768`, `MAX_RUN_S = 10.0`, `MAX_MEMORY = 64_000_000`, `MAX_RESULT_BYTES = 1_000_000`, `MAX_DATA_BYTES = 100_000`, `MAX_TOTAL_RESULT_BYTES = 16_000_000`, `MAX_DENIALS = 3`, `MAX_PARALLEL_READS = 8`, `MAX_PRINTED_BYTES = 100_000`, `MAX_CALLS_CEILING = 200`, `MAX_LISTED_CALLS = 20`.
 - `RunnableConfig` is annotated exactly `RunnableConfig`. `uv run mypy .` stays green with and without the extra. No em-dashes in user-facing text.
 - Every task: `uv run pytest tests -q -n 8 --ignore=tests/e2e --ignore=tests/evals`.
 - Lane: after correctness Task 4, prompt caching, local guardrails and F47, and **before** F55 Task 3, F51, F46 and F49 in `graph/nodes.py`. F55 and F51 then add their checks once, in `judge`. Never build Task 2 in parallel with another plan that edits that file.
@@ -45,12 +45,15 @@ This is F46's spike table (F46 plan, Task 1, checks S1 to S11) plus the rows bel
 | C2 | Three parallel keyword-only async functions of 0.3 s | under 0.5 s | 0.31 s |
 | C3 | `json`, `re`, `sorted`, f-strings | work | worked |
 | C4 | Fix the clock and the random seed from the host | two runs give equal values | not run; both are live by default |
-| C5 | A function result of 1 MB, fifty times | under 2 s and under the memory limit, or a clear error | not run |
+| C5 | Fifty results in one `gather`, 16 MB together, all kept | works, under 2 s | five 1 MB results sent as `text` and parsed `data` hit the 64 MB limit; fifty in sequence, not kept, passed |
 | C6 | Signatures of 40 real tools as stubs | type check under 300 ms | not run |
 | C7 | Four models each write 10 scripts from the draft description, three of them using `task()` | at least 32 of 40 run on the first try, 38 after one retry | not run |
 
+| C8 | Hard memory kill of the worker, watched at file-descriptor level | nothing on ziro's stdout or stderr | fails: `monty worker: allocation of ...` on stderr. Try a wrapper through `binary_path` |
+| C9 | A script waits on a function that runs another script, on a machine with one CPU | both end | hangs with `max_processes=1` and the default `checkout_timeout` |
+
 - [ ] Run everything; record versions, numbers and scripts.
-- [ ] **Decision rule.** F46's rule for S1 to S11. C1 and C2 must pass everywhere. If C4 fails, remove `datetime` and `random` from the code's reach and say so in the description. If C7 fails, improve the description and repeat once, then report to the owner.
+- [ ] **Decision rule.** F46's rule for S1 to S11. C1, C2, C5, C8 and C9 must pass everywhere; tune the size constants for C5. If C4 fails, remove `datetime` and `random` from the code's reach and say so in the description. If C7 fails, improve the description and repeat once, then report to the owner.
 - [ ] Commit `docs(research): code runtime spike`. **Stop and show the owner the table.**
 
 ### Task 2: One path for every call
@@ -76,8 +79,10 @@ async def execute(ctx: RoundContext, plan: Planned) -> CallOutcome              
 
 `text` is the tool's own text; `extra` is what hooks and the language server attached. The node joins and caps them as today.
 
-- [ ] **Step 1: failing tests** `test_judge_refuses_a_denied_call`, `test_judge_applies_hook_changed_args`, `test_execute_reports_a_tool_error_as_not_ok`, `test_state_update_from_a_command_is_merged`, `test_lost_lease_propagates_through_execute`, `test_round_grants_count_for_code_calls_only` (five parallel direct calls still raise five prompts). Run; expect FAIL (module missing).
-- [ ] **Step 2: move the code.** Move, do not rewrite: same order of checks, same messages, same journal keys. `GraphBubbleUp` and `LeaseLost` still propagate; today `LeaseLost` is raised outside the tool's `try` (`graph/nodes.py:1783`), so `execute` must not catch it either. The node keeps the round-level parts: two passes, grant saving, `PostToolBatch`, media follow-up, notices. The path without an approval queue keeps working for direct calls.
+`ok` is false for an exception, a `ToolMessage` with `status="error"`, an MCP tool that reports an error, a built-in result that starts with `[error:` or `[refused:`, and a shell exit code other than 0. Ziro's own tools return failures as text (`fs/tools.py:674,706,747`), so without this a failed edit would count as a success. The MCP error flag is lost before the node sees the result (`tools/mcp_manager.py:362`): carry it through.
+
+- [ ] **Step 1: failing tests** `test_judge_refuses_a_denied_call`, `test_judge_applies_hook_changed_args`, `test_execute_reports_a_tool_error_as_not_ok` (an exception, and through the real tools: `edit_file` with no match, `write_file` refused, `run_shell` exit 1, an MCP error), `test_state_update_from_a_command_is_merged`, `test_lost_lease_propagates_through_execute`, `test_round_grants_count_for_code_calls_only` (five parallel direct calls still raise five prompts). Run; expect FAIL (module missing).
+- [ ] **Step 2: move the code.** Move, do not rewrite: same order of checks, same messages, same journal keys. `GraphBubbleUp` and `LeaseLost` still propagate; today `LeaseLost` is raised outside the tool's `try` (`graph/nodes.py:1783`), so `execute` must not catch it either. `run_code` itself runs inside that `try` and raises `LeaseLost` for a child: put `except LeaseLost: raise` before its `except Exception`, and test it through the node. The node keeps the round-level parts: two passes, grant saving, `PostToolBatch`, media follow-up, notices. The path without an approval queue keeps working for direct calls.
 - [ ] **Step 3:** the full suite passes **with no existing test edited**. `uv run mypy .`.
 - [ ] **Step 4: commit** `refactor(graph): one path to judge and run a tool call`. Ship as its own PR.
 
@@ -100,9 +105,9 @@ def stub_for(py_name: str, tool: BaseTool) -> str                     # "async d
 ```
 
 - [ ] **Step 1: failing tests**
-  - Runtime: `test_last_expression_is_the_value`; `test_wrong_argument_name_is_an_error_before_any_call` (the function's call count is 0); `test_no_files_env_network_or_imports`; `test_endless_loop_ends_and_the_event_loop_stays_responsive`; `test_memory_bomb_is_an_error`; `test_nothing_reaches_stdout` (`capfd`); `test_printed_output_stops_at_the_limit`; `test_clock_and_random_repeat_for_the_same_start_and_seed`; `test_worker_crash_is_an_error_and_the_next_script_works`; `test_cancel_cancels_the_waiting_function`.
+  - Runtime: `test_last_expression_is_the_value`; `test_wrong_argument_name_is_an_error_before_any_call` (the function's call count is 0); `test_no_files_env_network_or_imports`; `test_endless_loop_ends_and_the_event_loop_stays_responsive`; `test_memory_bomb_is_an_error`; `test_nothing_reaches_stdout_or_stderr` (`capfd`, including a hard memory kill); `test_nested_scripts_do_not_deadlock`; `test_no_free_worker_is_a_script_error`; `test_printed_output_stops_at_the_limit`; `test_clock_and_random_repeat_for_the_same_start_and_seed`; `test_worker_crash_is_an_error_and_the_next_script_works`; `test_cancel_cancels_the_waiting_function`.
   - Stubs: `test_required_optional_enum_list_and_nested_arguments`; `test_injected_arguments_are_hidden` (`state`, `tool_call_id`, `config`); `test_name_that_is_not_an_identifier`; `test_two_names_that_become_equal_get_a_stable_suffix`; `test_argument_named_like_a_keyword` (an MCP argument `from` is accepted as `from_` and sent as `from`); `test_unknown_schema_falls_back_to_any`; `test_order_is_stable`.
-- [ ] **Step 2:** run, expect FAIL. **Step 3: implement.** One lazy pool per event loop, `min_processes=0`; close it where subagents are closed at shutdown.
+- [ ] **Step 2:** run, expect FAIL. **Step 3: implement.** One lazy pool per event loop, `min_processes=0`. A script keeps its worker while it waits for an approval or a child, and the defaults (`max_processes` = CPU count, `checkout_timeout=None`) would let waiting scripts block all others for ever. Set `max_processes` to the most scripts that can be live at once (root, plus `max_parallel` children per depth) and `checkout_timeout` to 60 s, returned as a script error. `run_script` cancels its own waiting functions when it is cancelled; close it where subagents are closed at shutdown.
 - [ ] **Step 4:** PASS with and without the extra. **Step 5:** commit `feat(code): script runtime and tool signatures (F60)`.
 
 ### Task 4: The bridge
@@ -117,7 +122,7 @@ def stub_for(py_name: str, tool: BaseTool) -> str                     # "async d
 DIRECT_ONLY: frozenset[str]          # qualified names from spec 5.2
 PARALLEL_NAMESPACES = frozenset({"fs", "rag", "webfetch", "websearch", "lsp", "system"})
 @dataclass(frozen=True)
-class CallRecord: name: str; args: str; ok: bool; reason: str
+class CallRecord: name: str; args: str; ok: bool; reason: str; result: str   # shell calls: full command, and the exit line with the failure text
 class CodeBridge:
     def __init__(self, ctx: RoundContext, parent_call_id: str, *, max_calls: int,
                  approvals: Literal["call", "script"], code: str) -> None: ...
@@ -138,7 +143,7 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
   - `test_grant_from_code_reaches_the_thread`: a direct call in the next round does not ask. `test_grant_survives_a_crash_after_the_script`.
   - `test_nested_command_message_becomes_text`: no `ToolMessage` with an unknown id reaches the thread.
   - `test_prompt_shows_real_arguments_and_origin`.
-  - With `approvals="script"`: `test_one_prompt_covers_the_script` (calls to three different `ask` tools, one prompt, all run); `test_script_prompt_shows_the_code_and_the_first_call` (arguments and code pass through `redact_args`; options are `allow` and `deny` only); `test_script_denied_ends_the_script`; `test_script_without_asks_raises_no_prompt`.
+  - With `approvals="script"`: `test_one_prompt_covers_the_script` (calls to three different `ask` tools, one prompt, all run); `test_script_prompt_shows_the_code_and_the_first_call` (the code has its own payload field, whole, passed through the node's `redactor`; `redact_args` would cut it at 120 characters, `permissions/gate.py`; the call's arguments use `redact_args` as today; options are `allow` and `deny` only); `test_script_prompt_shows_a_call_after_character_120`, in the TUI, the REPL and the headless renderer; `test_script_prompt_lists_granted_secrets` (what a shell prompt adds today, `graph/nodes.py:1609`); `test_script_denied_ends_the_script`; `test_script_without_asks_raises_no_prompt`.
   - `test_script_approval_ends_with_the_script`: the next script and the next direct call ask again; no thread, session or durable grant is written.
   - `test_script_approval_still_asks_for`: parametrized over destructive git and a hook's `ask`; F55 and F51 add their own row when they land. `test_script_approval_never_passes_a_deny`: deny rule, `readonly` mode, hook deny.
   - `test_restart_after_script_approval_does_not_ask_again`.
@@ -148,9 +153,10 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
   - `test_finished_call_is_not_repeated_after_a_restart`; `test_cut_off_call_reports_partial`; `test_restart_with_clock_in_arguments_does_not_repeat_a_write`; `test_saved_results_do_not_depend_on_completion_order`; `test_unsaved_parent_result_does_not_repeat_writes` (saving `run_code`'s result fails, then a restart). All with the real journal.
   - `test_result_is_redacted_before_code_sees_it`: a granted secret in the text, in hook text (`extra`), in an error, and inside JSON that becomes `data`. `execute` uses the `redactor` the tool node already holds (`make_dynamic_tool_node`), in a thread, before `data` is parsed.
   - `test_nested_arguments_pass_the_output_guard`: with an active output rule, a blocked string built inside the script and passed to `write_file` is refused and nothing is written; the same under `check_tool_calls: all` for a read tool, and not checked under `writes`.
-  - `test_large_result_is_not_cut_to_the_message_cap`; `test_result_over_one_megabyte_is_marked`; `test_media_result_is_text_only`; `test_json_text_is_parsed_into_data`.
+  - `test_large_result_is_not_cut_to_the_message_cap`; `test_result_over_one_megabyte_is_marked`; `test_gathered_results_stay_under_the_total`: past `MAX_TOTAL_RESULT_BYTES` a result is cut and says so, and the script goes on; `test_media_result_is_text_only_for_code`; `test_json_text_is_parsed_into_data`, up to `MAX_DATA_BYTES`; above it `data` is `None` and code can call `json.loads`.
+  - `test_restart_with_more_than_a_thousand_journal_rows`: three scripts of 200 calls in one round, then a crash; no finished write runs again.
 - [ ] **Step 2:** run, expect FAIL.
-- [ ] **Step 3: implement.** The guardrails plan (Task 16b) checks tool arguments in the agent node, where nested calls never appear. Move its per-call rule into one helper and call it from the bridge before `judge`; a block is a `Refused` with kind `policy`. Script approval lives in `RoundContext` keyed by the parent call id and is journaled as that call's `asked` row; `judge` consults it only where a permission rule returned `ask`. One lock around `judge`; one lock around `execute` for everything outside `PARALLEL_NAMESPACES`; a semaphore for the rest. Reserve the call count before the first `await`. The nested id is a hash of canonical JSON, so journal and approval keys follow from it. Nested rows are never deleted early; `CallJournal.open` drops them at the next round. A function may bring its own lock and runner, which F46's `task()` needs to run children side by side and to reattach them.
+- [ ] **Step 3: implement.** The guardrails plan (Task 16b) checks tool arguments in the agent node, where nested calls never appear. Move its per-call rule into one helper and call it from the bridge before `judge`; a block is a `Refused` with kind `policy`. Script approval lives in `RoundContext` keyed by the parent call id and is journaled as that call's `asked` row; `judge` consults it only where a permission rule returned `ask`. One lock around `judge`; one lock around `execute` for everything outside `PARALLEL_NAMESPACES`; a semaphore for the rest. Reserve the call count before the first `await`. The nested id is a hash of canonical JSON, so journal and approval keys follow from it. Each call writes two rows, and `CallJournal.open` reads 1,000 per round, so page its search until it is empty. `close_round` turns a finished `Command` into text and drops its grants: handle `run_code`'s there. Nested rows are never deleted early; `CallJournal.open` drops them at the next round. A function may bring its own lock and runner, which F46's `task()` needs to run children side by side and to reattach them.
 - [ ] **Step 4:** PASS, and mypy. **Step 5:** commit `feat(code): call ziro's tools from code (F60)`.
 
 ### Task 5: The tool, the setting and `only`
@@ -167,6 +173,7 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
   - `test_every_failure_is_listed`: 40 good calls and 2 refused; both refusals are in the message, 20 successes are listed, the rest counted.
   - `test_script_error_after_two_calls_reports_the_calls`.
   - `test_hook_text_and_diagnostics_reach_the_message`.
+  - `test_image_read_from_code_reaches_the_model` in `only` mode: the bridge keeps each `CallOutcome.artifact`, and the node adds its usual media follow-up after `run_code`.
   - `test_code_counts_as_one_round`; `test_hard_budget_makes_run_code_uncallable`: the bound list is unchanged (`bind_tools_uncallable`, prompt caching Tasks 5 and 6).
   - `test_untrusted_project_can_only_narrow`: order is `off < mixed < only`; `script` becomes `call`, never the reverse; `max_calls` takes the lower value.
   - `test_child_code_reaches_only_the_childs_tools`; `test_child_with_code_under_a_parent_without_it`; `test_no_queue_no_tool`.
@@ -175,7 +182,7 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
   - `test_shell_loop_guard_counts_nested_calls`, within one script and across rounds; the same for `verification_loop_guard`.
   - `test_compaction_budget_uses_the_bound_tools_of_only_mode`; `test_max_calls_above_200_is_a_config_error`.
   - `test_stop_ends_code_and_running_tools`: a shell started by the code is gone.
-- [ ] **Step 2:** run, expect FAIL. **Step 3: implement.** Run `ziro schema --write`. The description states: when to prefer code, that calls need `await`, the result shape, the unsupported features found in Task 1, and one example.
+- [ ] **Step 2:** run, expect FAIL. **Step 3: implement.** The call records are stored in one place, `additional_kwargs["ziro_code_calls"]` on the `run_code` message. `hooks/guards.py` reads commands and their output from messages, so it reads these too, and `judge` hands hooks the records of the script that is still running. `narrow_untrusted` knows only the fields of `SpawnPolicy` and compares only numbers (`core/trust.py`): give `NARROW_KEYS` a model per section and an order for named values. Run `ziro schema --write`. The description states: when to prefer code, that calls need `await`, the result shape, the unsupported features found in Task 1, and one example.
 - [ ] **Step 4:** PASS. **Step 5:** commit `feat(code): run_code and the code setting (F60)`.
 
 ### Task 6: On the screen

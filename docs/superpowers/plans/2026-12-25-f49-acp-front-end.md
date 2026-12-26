@@ -20,7 +20,7 @@
 - `RunnableConfig` parameters are annotated exactly `RunnableConfig`.
 - Provider and model resolve as one pair.
 - Fail closed: any path that cannot produce a human's explicit allow is a deny. Never route a `tool_permission` through `render_non_interactive`, which honours `CHAT_ONCE_INTERRUPT_DEFAULT`.
-- Check every SDK signature against the installed 1.1 wheel before use.
+- Check every SDK signature against the installed 1.1 wheel before use. Known traps: `RequestError.invalid_params()` has a fixed text, so use `RequestError(-32602, message)`; `RequestPermissionOutcome`, `ContentBlock` and `SessionConfigOption` are not SDK names, so define local aliases; `run_agent(input_stream=)` takes the writer and `output_stream=` the reader.
 - Every task: `uv run pytest tests -q -n 8 --ignore=tests/e2e --ignore=tests/evals` and `uv run mypy .` clean.
 - Branch `feat/f49-acp-front-end` off master. Before any push, map `git config user.email` to its gh account (hRupanjan or Nature-RupanjanHari), `gh auth switch -u <that account>`, confirm with `gh api user -q .login`.
 - Do not merge before the owner has registered the PyPI and TestPyPI trusted publisher for `ziro-acp` (spec 4.11): the next tag would fail to publish.
@@ -28,7 +28,7 @@
 ## Review Focus
 
 1. **A stray byte on the protocol pipe** from a print, a warning or a child process. Expected: it lands on stderr. Test: Task 2 `test_stray_writes_never_reach_protocol`, Task 8 `test_every_stdout_line_is_jsonrpc`.
-2. **A permission granted without an explicit allow** (cancelled, unknown option, client error, disconnect, `CHAT_ONCE_INTERRUPT_DEFAULT=allow`). Expected: deny. Test: Task 6 `test_permission_fails_closed`.
+2. **A permission granted without an explicit allow** (cancelled, unknown option, client error, disconnect, `CHAT_ONCE_INTERRUPT_DEFAULT=allow`). Expected: deny, also for a child's prompt that arrives between turns, when no turn has a consumer attached. Test: Task 6 `test_permission_fails_closed`, `test_child_prompt_between_turns_is_never_auto_answered`.
 3. **The engine imported before the workspace is bound**, so files resolve against the launch directory. Expected: no engine module in `sys.modules` before the first session. Test: Task 4 `test_engine_not_imported_before_bind`.
 4. **Closing one session kills another's shell or subagent.** Test: Task 1 `test_teardown_leaves_other_runner_processes`.
 5. **A cancel that hangs or leaves a tool process**, with a prompt open or a tool running. Expected: `cancelled`, no process left, the next prompt works. Test: Task 5 `test_cancel_with_prompt_open`, Task 8 `test_cancel_kills_running_tool`.
@@ -38,7 +38,7 @@
 
 ### Task 1: Core changes the front-end needs
 
-Five small seams in `ziro-core`. Each leaves the CLI unchanged.
+Small seams in `ziro-core`. Each leaves the CLI unchanged.
 
 **Files:**
 - Modify: `packages/ziro-core/src/ziro/runtime/runner.py` (`__init__`, `session()`, `_rebuild`)
@@ -55,6 +55,14 @@ Five small seams in `ziro-core`. Each leaves the CLI unchanged.
 # TurnRunner.__init__ gains
 extra_mcp_servers: Mapping[str, dict[str, object]] | None = None
 self.dropped_mcp_servers: list[str]   # client names that clashed with a configured one
+
+# TurnRunner.switch_model gains `provider: str | None = None`; given, both change together.
+# Today it sets only the model, and a stored provider_override wins (runner.py:657).
+
+# io/turn_stream.py: StreamEvent gains optional fields
+tool: str = ""                          # qualified name, from the runner's registry
+raw_args: Mapping[str, object] | None   # redacted, full values; `args` stays the 40 to 60 character display text
+result: str = ""                        # redacted result text, longer than the 80 character preview
 
 # threads_index
 def record_turn(thread_id, user_id, agent_id, content, flavour=None, *, workspace: str | None = None) -> None
@@ -73,9 +81,12 @@ def resolve_headless_flavour(flag: str | None, user_id: str) -> str | None: ...
   - `test_allow_once_saves_no_grant`: a scripted turn calls `shell:run_shell` twice; both answers are `allow_once` with source `human`. Two prompts are raised, both commands run, and `tool_permissions`, the session grants and the durable store are empty.
   - `test_allow_once_replayed_from_journal`: the same through the `saved_answer` path after a restart; the call runs and no grant is saved.
   - `test_allow_still_grants_thread`: a plain `allow` asks once for two calls (today's behaviour).
+  - `test_switch_model_with_provider_changes_the_pair`; `test_stream_event_carries_full_redacted_args`.
+  - `test_teardown_leaves_other_runners_memory_extraction`: today `drain_extractions()` waits for, then cancels, every task on the loop (`memory/extract.py:115`).
+  - `test_thread_is_indexed_when_a_turn_starts`: cancel the first turn; the entry has user, agent, flavour and workspace. Today `record_turn` runs only after a finished turn, so such a thread could never be loaded.
   - `test_headless_flavour_rule`: flag, last used, only one configured, none; both CLI entry points use the core function.
 - [ ] **Step 2: Run, expect FAIL** (`unexpected keyword argument`, and the second runner's shell closed).
-- [ ] **Step 3: Implement.** A module set of open runners, added after `_rebuild` succeeds and removed in the `finally`. If others remain: `close_bash_session(self.thread_id)` and `close_subagent_bg(self.thread_id)`. If none: the two `close_all_*` calls as today. Leave a comment: `shortcut: a closed session's CHILD shells live until the last runner closes; key shells by root thread if that leaks`. The merge happens after `merge_plugin_mcp_servers`. In both answer blocks add `allow_once` to the approved set and a branch that saves nothing, before the `decision.scope == "thread"` branch. Do not add it to any request's `options`, so the CLI prompts stay as they are. Both callers (`runner.py:1687`, `ziro_cli/main.py:774`) pass `workspace=str(resolve_workspace_root())`.
+- [ ] **Step 3: Implement.** A module set of open runners, added after `_rebuild` succeeds and removed in the `finally`. If others remain: `close_bash_session(self.thread_id)`, `close_subagent_bg(self.thread_id)` and `drain_extractions` for this thread only. If none: the two `close_all_*` calls as today. Leave a comment: `shortcut: a closed session's CHILD shells live until the last runner closes; key shells by root thread if that leaks`. The merge happens after `merge_plugin_mcp_servers`. In both answer blocks add `allow_once` to the approved set and a branch that saves nothing, before the `decision.scope == "thread"` branch. Do not add it to any request's `options`, so the CLI prompts stay as they are. Both callers (`runner.py:1687`, `ziro_cli/main.py:774`) pass `workspace=str(resolve_workspace_root())`.
 - [ ] **Step 4: Run, expect PASS**, with the whole suite.
 - [ ] **Step 5: Commit** `feat(runtime): scoped teardown, extra MCP servers, thread workspace, allow_once (F49)`
 
@@ -140,12 +151,15 @@ def prompt_text(blocks: Sequence[ContentBlock], *, workspace: Path) -> PromptInp
 
 @dataclass(frozen=True)
 class PromptInput:
-    text: str
+    text: str                    # what the user typed, plus links; `@path` is parsed here only
+    embedded: str                # quoted resources, added after the references are parsed
     images: tuple[ImageContentBlock, ...]
     notices: tuple[str, ...]
 ```
 
 - [ ] **Step 1: Failing tests**, table-driven:
+  - tool status: ziro's `StreamEvent` says `success`, not `ok`; only `error` becomes `failed`;
+  - an `@path` inside an embedded resource is not read: `parse_refs` scans plain text and does not skip fences (`io/references.py:27`). References come only from text blocks and links, so `PromptInput` keeps the embedded text apart;
   - each row of spec 4.6, asserting the serialized `sessionUpdate` value and the id pairing of start and end;
   - `args` already redacted by `TurnStream` pass through unchanged, and unparsable `args` become a string `rawInput`;
   - `history_updates`: human, AI with two tool calls, two tool results, AI, with one synthetic human between; the order is kept, the synthetic one is absent, every tool call ends `completed` or `failed`; a tool call with no result ends `failed`;
@@ -194,15 +208,16 @@ class AcpSession:
   - `test_initialize_shape`: protocol version 1, `agentInfo.name == "ziro"`, `loadSession` true, prompt capabilities image and embeddedContext, MCP http and sse, session capabilities `list`, `resume`, `close`. A client asking for version 2 gets 1.
   - `test_engine_not_imported_before_bind`: subprocess; after `initialize`, `ziro.core.paths` is not in `sys.modules`; after `session/new`, `WORKSPACE_ROOT == cwd`.
   - `test_bind_rejects`: relative, missing and file `cwd` give `-32602`; the process stays unbound and a later valid `cwd` works.
+  - `test_threads_are_shared_with_the_cli`: a folder with no `.ziro` gets none, and both use the same data directory; a subfolder of a project is bound as itself.
   - `test_second_workspace_refused`: message exactly as spec 4.4; the first session still works.
   - `test_two_names_for_one_workspace_accepted`: a symlink to the bound directory is the same workspace.
   - `test_concurrent_first_sessions_bind_once`: two `session/new` at once with different `cwd`; one succeeds, one is refused.
   - `test_flavour_fixed_at_bind`: with `--flavour a`, two sessions both build their runner with `flavour="a"` and `active_flavour()` is `a` after each; changing the user's last flavour between them changes nothing.
-  - `test_flavour_default_rule` (via `resolve_headless_flavour`) and `test_unknown_flavour_refused`: the error lists the names and the process stays unbound.
+  - `test_flavour_default_rule` (via `resolve_headless_flavour`) and `test_unknown_flavour_refused`: the error lists the names. The process stays on that path: finding the flavours imports the engine, which freezes `WORKSPACE_ROOT`. `test_failed_flavour_keeps_the_path`: afterwards the same `cwd` may be tried again and another one is refused.
   - `test_session_cap_closes_oldest_idle` and `test_session_cap_refused_when_all_busy`; `ZIRO_ACP_MAX_SESSIONS` changes the cap, and a value that is not a positive number stops the start with a message.
   - `test_missing_key_names_variable_only`: the error names the environment variable and holds no value.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** `bind` holds an `asyncio.Lock`, sets `ZIRO_WORKSPACE`, `os.chdir`, then imports the engine in `asyncio.to_thread` and resolves the flavour. `AcpSession` always passes that flavour to `TurnRunner`, never `None` by omission. A failed engine import is fatal for the process and reported as `-32603`. `AcpSession` runs one worker task that enters `TurnRunner(..., interactive=True, monitors=False).session()`, signals ready, waits for turns, and leaves the context in the same task. `open()` re-raises a startup failure to the caller.
+- [ ] **Step 3: Implement.** `bind` holds an `asyncio.Lock`, does `os.chdir`, imports `ziro.core.paths` alone, and compares `WORKSPACE_ROOT` with `cwd`. If they differ (a subfolder of a project, a source checkout) it sets `ZIRO_WORKSPACE` and reloads that one module, before any other engine module is imported. Then it imports the engine in `asyncio.to_thread` and resolves the flavour. From the start of that import `path` is fixed for the life of the process, also when a later step fails. `AcpSession` always passes that flavour to `TurnRunner`, never `None` by omission. A failed engine import is fatal for the process and reported as `-32603`. `AcpSession` runs one worker task that enters `TurnRunner(..., interactive=True, monitors=False).session()`, signals ready, waits for turns, and leaves the context in the same task. `open()` re-raises a startup failure to the caller.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(acp): initialize, workspace binding and session lifecycle (F49)`
 
@@ -228,10 +243,12 @@ def cancel(self) -> None: ...
   - `test_second_prompt_refused_while_busy`: `-32600`; the first is unaffected.
   - `test_cancel_mid_stream`, `test_cancel_with_prompt_open`: stop reason `cancelled`, the approval queue is empty, and a following prompt succeeds.
   - `test_cancel_when_idle_is_noop`.
+  - `test_second_turn_sends_no_old_tool_calls`.
+  - `test_cancelled_request_stops_the_turn`: `$/cancel_request` cancels only the SDK's handler task, so `prompt` must cancel the turn on `CancelledError`; the session is free afterwards.
   - `test_plan_update_only_on_change`: two identical `state` events give one `plan`.
   - `test_plugin_command_prompt`: `/plugin:cmd args` runs the rendered invocable; an unknown `/x` is sent as plain text.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** `on_event` is a sync callback, so it feeds one `TurnStream` and puts updates on an `asyncio.Queue`; one sender task awaits `conn.session_update` in order and is drained before the response. The turn is a child task of the worker, so the interrupt hook runner's context variable is visible. Build the message with `make_human(text, attach=None)`; do not set `outside_media`. Images are written to the thread scratch and attached through the existing path. Invocables go through `render_invocable`, `fill_shell_outputs` and `turn_overrides`; follow how `ziro_cli` runs them, and put anything needed from `ziro_cli` into core rather than copying it.
+- [ ] **Step 3: Implement.** `on_event` is a sync callback, so it feeds one `TurnStream(baseline=await runner.get_state_messages())` per turn (without the baseline the old tool calls are sent again, as `tui/app.py:3890` shows) and puts updates on an `asyncio.Queue`; one sender task awaits `conn.session_update` in order and is drained before the response. The turn is a child task of the worker, so the interrupt hook runner's context variable is visible. Build the message with `make_human(text, attach=<image files>)`; do not set `outside_media`. Images are written to the thread scratch first. Invocables go through `render_invocable`, `fill_shell_outputs` and `turn_overrides`; follow how `ziro_cli` runs them, and put anything needed from `ziro_cli` into core rather than copying it.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(acp): prompt turns with ordered streaming and cancel (F49)`
 
@@ -257,6 +274,7 @@ def make_renderer(conn: Client, session_id: str, *, elicitation: bool) -> Render
   - `test_permission_options_match_request`: the table of spec 4.7 for the ordinary gate, a destructive git command and a plugin hook question; names state the scope and the tool.
   - `test_allow_once_answer`: `allow_once` for the ordinary gate, `allow` for a request without `allow_session`; ziro's thread-wide `allow` is never sent for the ordinary gate.
   - `test_permission_fails_closed`, parametrized over cancelled, unknown `optionId`, `RequestError`, connection closed, and `CHAT_ONCE_INTERRUPT_DEFAULT=allow` set: action `deny`, and the source is never `human`.
+  - `test_child_prompt_between_turns_is_never_auto_answered`: a background child asks while no turn runs, and again just as a turn ends, with `CHAT_ONCE_INTERRUPT_DEFAULT=allow`. The first reaches the editor; with the connection closed both are denied.
   - `test_plan_approval_round_trip`: approve and reject; the plan text is in the content; after approve a `current_mode_update` is sent.
   - `test_child_prompt_is_labelled`.
   - `test_args_redacted`: an argument named `api_key` shows no value.
@@ -264,7 +282,7 @@ def make_renderer(conn: Client, session_id: str, *, elicitation: bool) -> Render
   - `test_resume_turn_default_is_leave`.
   - `test_handoff_and_validation_with_and_without_elicitation`: one text field when advertised; otherwise the `render_non_interactive` answer.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** The renderer is async and catches every exception except `CancelledError`, logs its type, and returns the row's "no usable answer". The elicitation call is one function, since the SDK marks it unstable.
+- [ ] **Step 3: Implement.** `run_turn` attaches a consumer only for its own turn (`runner.py:1587`); without one the `ApprovalQueue` answers from `render_non_interactive`, which honours the variable. So the worker calls `runner.open_session(renderer)` for the whole session, and sets `runner.queue.default` to a function that denies every `tool_permission`. The renderer is async and catches every exception except `CancelledError`, logs its type, and returns the row's "no usable answer". The elicitation call is one function, since the SDK marks it unstable.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(acp): permission prompts and questions in the editor (F49)`
 
@@ -293,8 +311,11 @@ def config_options(runner: TurnRunner) -> list[SessionConfigOption]: ...   # mod
   - `test_set_mode_unknown_is_invalid_params`; `test_set_model_changes_pair`: provider and model change together; `test_config_change_refused_while_busy`.
   - `test_client_mcp_server_used_and_clash_reported`.
   - `test_untrusted_project_notice_once`.
+  - `test_title_and_commands_updates_are_sent`: `session_info_update` when the title is set, `available_commands_update` after opening and after a plugin change.
+  - `test_load_after_a_cancelled_first_turn`.
+  - `test_cut_off_turn_continues_after_the_load_answer`: the load response arrives first, the continued turn makes the session busy, and `session/cancel` stops it. The same for `session/resume`.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Compare flavours yourself: `threads_for(user, None)` returns every flavour. Check user, workspace, flavour and agent before a runner is built. Model values are `provider/model`, split on the first `/`. The model list is the current one plus the tier models of the active provider; do not fetch a catalog. After a load with a pending approval, call `resume_pending` with the renderer once the replay is sent.
+- [ ] **Step 3: Implement.** Compare flavours yourself: `threads_for(user, None)` returns every flavour. Check user, workspace, flavour and agent before a runner is built. Model values are `provider/model`, split on the first `/`. The model list is the current one plus the tier models of the active provider; do not fetch a catalog. After a load or resume, answer the request first, then run `resume_pending` on the worker as an ordinary busy, cancellable turn; waiting for it inside the load would block the answer. Model changes go through `switch_model(..., provider=...)` on the worker task; `switch_provider` would write the user's global setting.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(acp): load, resume, list, close and config options (F49)`
 
@@ -302,7 +323,7 @@ def config_options(runner: TurnRunner) -> list[SessionConfigOption]: ...   # mod
 
 **Files:**
 - Create: `tests/e2e/hermetic/test_acp.py`, `docs/acp.md`
-- Modify: `packages/ziro-cli/src/ziro_cli/cli/upgrade.py` (`OWN_DISTS`) and its tests, `AGENTS.md` (package map, dependency rule), `README.md`, `ROADMAP.md` (F49 row; the file moves in #286, so edit whichever path exists), `.github/workflows/tests.yml` only if the new package needs a job entry
+- Modify: `packages/ziro-cli/src/ziro_cli/cli/upgrade.py` (`OWN_DISTS`) and its tests, `core/install_layout.py:38` (`SHIMS`) and both install scripts (a `ziro-acp` shim and an option to install it; without the shim an editor would name a versioned path that a later upgrade deletes), `AGENTS.md` (package map, dependency rule), `README.md`, `ROADMAP.md` (F49 row; the file moves in #286, so edit whichever path exists), `.github/workflows/tests.yml` only if the new package needs a job entry
 
 - [ ] **Step 1: Failing tests**, driving the real `ziro-acp` process with the hermetic `ScriptedModel` and `Sandbox` environment:
   - `test_every_stdout_line_is_jsonrpc`: a turn with a shell call, a skill load and a RAG warning; every line parses with `jsonrpc == "2.0"`.

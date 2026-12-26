@@ -176,6 +176,10 @@ waiting and the child goes on, or the inbox is shut and the sender is told.
   not do: `input_guard` reads the last message.) Stop hooks run after the steer
   continuations; if a hook sends the child back and a steer arrives meanwhile,
   the check repeats within the same bound.
+- The parent gets the corrected answer only: the summary is built from what follows
+  the last steer continuation that produced a reply.
+- A steer continuation gets a fresh step budget, at most twice per run. The
+  Stop-hook limit is shared across the whole run.
 - Each continuation calls `durable.step()` first, as Stop-hook continuations
   do, so a crash resumes with the right step budget.
 - **A child killed during a continuation is settled like one killed in its first

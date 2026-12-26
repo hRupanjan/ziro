@@ -281,7 +281,8 @@ agent node keeps today's path unchanged.
   - Reasoning, both separate reasoning blocks and inline `<think>` text in
     content, is hidden from the UI rather than checked. It stays in the
     checkpoint for the provider, and is excluded from memory extraction and
-    from a child's report to its parent.
+    from a child's report to its parent. The reply text that `-p`, the REPL,
+    voice and background jobs return has it removed too.
 - On a block (text or a tool argument):
   - stop the model stream and discard the unreleased buffer;
   - strip every tool call from the message, so nothing runs and no blocked
@@ -301,13 +302,15 @@ agent node keeps today's path unchanged.
 - `/side`: its question goes through input rules, its answer through output
   rules (as `final`).
 - Interrupt answers: free text in an `InterruptResponse` (action or payload)
-  goes through input rules in the runner, where the resume map is built
-  (`runtime/runner.py`, near `:1604`), before `Command(resume=...)`. On a
+  goes through input rules where the answer arrives: in `ask()` and `aask()`
+  when a host answers through the approval queue, which is the normal case,
+  and where the resume map is built otherwise. On a
   block, the interrupt is answered as a denial (permission) or a cancel
   (`ask_user`), the rule's refusal is shown, and the blocked text is not
   saved.
 - Subagents run the stricter merge of their own policy and their parent's:
-  - Rule lists: union; on a name clash the parent's rule wins.
+  - Rule lists: union of the rules that are enabled on an active side; on a
+    name clash among those the parent's rule wins.
   - Backends: on a name clash the parent's backend wins (so a child cannot
     swap in a `fail_open: true` backend).
   - Scalars, stricter wins: `enable_*_guard` true over false; `fail_open`
@@ -360,7 +363,8 @@ active output guard will see, which `ziro check` (config doctor) states once:
 replies no longer stream; checks run per message with text instead of once per
 turn, so a judge rule on a long multi-step turn costs more calls; write-capable
 tool arguments are checked; reasoning is hidden. Moving to `stream` is an
-explicit opt-in via `version: "2"`. `ziro check` learns the new keys.
+explicit opt-in via `version: "2"`. The shipped policy file stays at version 1,
+because user settings are merged over it. `ziro check` learns the new keys.
 
 ### 5.8 Backends
 

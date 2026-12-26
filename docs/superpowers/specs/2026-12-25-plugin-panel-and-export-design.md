@@ -56,7 +56,7 @@ Checked at `45dd7e01`.
 | Its trust column already shows "update pending trust", with no way to answer it there | `plugin_panel.py:144` |
 | `installer` splits fetch from consent: `stage_listing`, `stage_from_arg`, `stage_update`, then `commit(staged, "install" / "safe_only" / "cancel")`; plus `next_dependency_stage`, `retrust(expected_hash=)`, `remove(keep_data=)`. None of them raises | `ziro/plugins/installer.py:784, 824, 1461, 892, 1242, 1579, 1866` |
 | A source that runs a command returns `needs_approval` with the exact text, and only that text may be approved | `ziro_cli/commands/builtins.py:1656-1679` |
-| A new staging wipes the shared staging directory, so the waiting one is cancelled first | `_discard_pending_install`, `builtins.py:1762` |
+| Every staging has its own directory, so two surfaces cannot wipe each other's. A slash command still cancels its own waiting install first | `installer.py:592-621`; `_discard_pending_install`, `builtins.py:1762` |
 | The waiting install is on the runner, shared by all slash commands | `ziro/runtime/runner.py:454` |
 | `marketplace.list_plugins` may clone, and skips a broken marketplace silently | `ziro/plugins/marketplace.py:1866-1876` |
 | `remove` deletes the plugin's data and stored options unless `keep_data` | `installer.py:1866` |
@@ -116,21 +116,19 @@ Checked at `45dd7e01`.
 
 `PluginFlow` (`ziro_cli/plugin_flow.py`) runs one operation:
 
-1. Cancel an install that is waiting on the runner, and say so.
-2. Stage in a thread.
-3. `needs_approval`: a modal shows the exact command. Yes stages again and
+1. Stage in a thread.
+2. `needs_approval`: a modal shows the exact command. Yes stages again and
    approves only that text; there is no "safe parts only" here.
-4. Consent modal: `render_consent_manifest`, the same text as the command, with
+3. Consent modal: the staging notes (a downgrade, a rename), then
+   `render_consent_manifest`, the same text as the command, with
    **Trust and install**, **Safe parts only** (only when there are dangerous
    grants) and **Cancel**. Cancel has the focus.
-5. Commit in a thread. Then hot-load, then the options modal when options are
-   missing.
-6. The next dependency, if any, starts again at step 3 with its own consent.
+4. Commit in a thread. Then hot-load on the graph loop, then the options modal when
+   options are missing.
+5. The next dependency, if any, starts again at step 2 with its own consent.
 
-- `Esc` in any modal, closing the panel, or quitting cancels the staged tree. A
-  commit that has started is not interrupted.
-- The staged install is also set on the runner, so a slash command cannot wipe it
-  unseen.
+- `Esc` in any modal, closing the panel, or quitting cancels the staged tree, also
+  when the fetch is still running. A commit that has started is not interrupted.
 - Update refreshes the plugin's marketplace first, as the command does. Retrust
   passes the hash of the tree that was shown.
 - **Uninstall** asks first and names what goes: files, stored options and secrets.
@@ -172,9 +170,11 @@ ziro plugin package <name> [--skill ID]... [--agent ID]... [--out DIR]
 <name>/agents/<id>.md               the converted subagent
 ```
 
-**Skills** are copied as they are. Links are not followed. Files that look like
-secrets (`.env*`, `*.pem`, `*.key`, `id_rsa*`) and `.git`, `__pycache__`,
-`node_modules` are left out with a note. A skill whose text names ziro tools
+**Skills** are copied as they are. Links are not followed. Left out, each with a
+note: every name that starts with a dot (ziro hides those at runtime too),
+`__pycache__`, `node_modules` and the like (`SKIP_DIRS`), and, in any case,
+`*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*` and
+`secrets.enc`. A skill whose text names ziro tools
 (`shell:run_shell`) gets a note, not a rewrite.
 
 **Agents** are converted:
@@ -200,6 +200,10 @@ when `tools` is missing, and its documentation says so. So:
   tools, never a wildcard;
 - when nothing is left, the agent is an error. An empty list would not launch, and
   a missing one would grant everything;
+- the tools that start subagents are dropped: Claude Code's `Agent` can start any
+  agent type, with tools the exported agent does not have;
+- with `permissionMode: plan` the write and shell tools are dropped as well, because
+  Claude Code would ignore the mode;
 - a tool of an MCP server keeps its name, with a note that the reader needs that
   server.
 

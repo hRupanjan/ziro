@@ -125,8 +125,9 @@ fallback if PyApp becomes unmaintained: the embedded archive is the same.
   line: set `PYAPP_INSTALL_DIR_ZIRO` to `versions/<current>/env`. PyApp reads
   that variable at run time. A venv version ignores it.
 - Because `env/` is inside `versions/`, `sys.prefix` is too, and
-  `_is_managed()` is true without a change. Pruning a version removes
-  everything it unpacked.
+  `_is_managed()` is true without a change. PyApp also leaves a copy of its
+  archive in its own cache, outside `versions/`; the installer and the upgrade delete
+  it after the first start, so pruning a version then removes everything.
 - `is_usable(v)` accepts a version that has the `ziro` executable and either a
   Python (venv) or the `binary` marker.
 - Both kinds can sit side by side, so rolling back from a binary to a venv
@@ -141,10 +142,11 @@ fallback if PyApp becomes unmaintained: the embedded archive is the same.
    exists.
 2. Stream `ziro-<v>-<target>` into `versions/.staging-<v>/`, compare with
    `SHA256SUMS`, make it executable.
-3. Move the directory to `versions/<v>/`, start it once with `--help` so the slow
-   unpack happens now, and re-install carried extras into `env/` (F52 5.5).
-4. Write the marker, flip `current`, prune. Any failure before the marker
-   removes the new directory and leaves the live version alone.
+3. Still in staging, start it once with `--help` so the slow unpack happens now,
+   re-install carried extras into `env/` (F52 5.5), and write the marker.
+4. Rename the directory to `versions/<v>/`, replacing a leftover one, flip
+   `current`, prune. A failure or a kill before the rename leaves the live version
+   alone, and a retry works.
 
 A binary run outside the layout (PyApp sets `PYAPP`, and the prefix is not under
 `versions/`) prints the download URL and exits 2. It never runs pip on itself.
@@ -162,8 +164,8 @@ a binary version has no target for.
 A `binaries` job in `release.yml` runs on each published Release after the
 `build` job, on native runners for the four targets. It builds from the `dist`
 artifact, smoke-tests, and uploads the files and `SHA256SUMS` to the Release. It
-also creates a GitHub build attestation. A failed binary does not hold back
-PyPI.
+also creates a GitHub build attestation. A failed binary holds back neither PyPI
+nor the other platforms.
 
 ### 5.6 Limits, stated in the docs
 
@@ -173,6 +175,8 @@ PyPI.
 - `SHA256SUMS` comes from the same place as the file. It catches a broken
   download, not a compromised release; the attestation covers that and is
   checked by hand with `gh attestation verify`.
+- PyApp puts its own Python first on `PATH`. Ziro removes it again at start, so shell
+  commands see the user's Python.
 - PyApp runs Python in isolated mode, so `PYTHONPATH` is ignored. A hook in
   `hooks.yaml` that names a Python callable reachable only through `PYTHONPATH`
   does not load.

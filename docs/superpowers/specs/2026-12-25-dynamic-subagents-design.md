@@ -138,7 +138,8 @@ r["status"]   # "completed", "denied", "cap", "timeout", "error", "depth_blocked
 
 **Parallelism.** F60 runs every call outside its read-only namespaces one at a time. `task()` is the exception: it is limited by
 `max_parallel`, or to one child at a time with `enable_parallel: false`. Only the judging step is serial, so that one
-prompt can cover a batch. Children that write at the same time are the same risk as `dispatch_subagents` today.
+prompt can cover a batch. Children that write at the same time are the same risk as `dispatch_subagents` today. Slots
+are the thread's own, shared with background children, and a child's timeout starts when it gets one.
 
 A script always blocks its tool call. A child at the maximum depth has no `task()`, though it may have `run_code`.
 

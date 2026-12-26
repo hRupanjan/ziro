@@ -77,14 +77,17 @@
 
 ### Task 3: The `sandbox` capability
 
-**Files:** Modify `capabilities/models.py`, `capabilities/manager.py`, `capabilities/builtins.py`, `sandbox/backends/srt.py` (install text), `config_doctor/checks.py`. Test `tests/test_capability_sandbox.py`.
+**Files:** Modify `capabilities/models.py`, `capabilities/manager.py`, `capabilities/builtins.py`, `sandbox/backends/srt.py` (install text), `config_doctor/checks.py`, `packages/ziro-cli/src/ziro_cli/commands/builtins.py:239-256` (`_fmt_steps` prints only the step's kind; print its text too, and guided steps also when nothing is pending). Test `tests/test_capability_sandbox.py`.
 
 **Interfaces:**
-- Produces: `NpmInstall(package: str, version: str, install: Callable[[Path], Path], present: Callable[[Path], bool])`, frozen; `Capability.npm: NpmInstall | None = None`; `Capability.ready_check: Callable[[], str | None] | None = None` (a reason means do not flip the policy); `Step.kind` gains `"npm"`; `PolicyPatch.effective: Callable[[AgentProfile], object] | None = None` (reads the value the runtime will use; `None` keeps today's behaviour); `deciding_file(profile, section: str, key: str) -> Path | None` in `capabilities/manager.py`; `SANDBOX` with policy target `PolicyPatch("shell_policy.yaml", "mode", "sandbox", "host", effective=lambda p: p.load_shell_config().mode)`.
+- Produces: `NpmInstall(package: str, version: str, install: Callable[[Path], Path], present: Callable[[Path], bool])`, frozen; `Capability.npm: NpmInstall | None = None`; `Capability.ready_check: Callable[[CapabilityContext], str | None] | None = None` (a reason means do not flip the policy). For `SANDBOX` it runs the live `ready()` probe with this agent's real policy: `available()` only looks for programs, and on Ubuntu 24.04 it passes while every command fails; `Step.kind` gains `"npm"`; `PolicyPatch.effective: Callable[[AgentProfile], object] | None = None` (reads the value the runtime will use; `None` keeps today's behaviour); `deciding_file(profile, section: str, key: str) -> Path | None` in `capabilities/manager.py`; `SANDBOX` with policy target `PolicyPatch("shell_policy.yaml", "mode", "sandbox", "host", effective=lambda p: p.load_shell_config().mode)`.
 
 - [ ] **Step 1: failing tests**
   - `test_add_installs_then_flips_the_mode`: steps are `npm`, `policy`, `hotload` in that order; `shell.mode` is `sandbox`.
   - `test_mode_is_not_flipped_when_unavailable`: `ready_check` returns "bwrap is not installed"; no `policy` step; one `guided` step with the OS command; `shell.mode` unchanged.
+  - `test_static_check_passes_but_the_probe_fails`: no flip, and the reason is shown.
+  - `test_add_and_remove_change_the_live_shell`: on one live registry, the next command after `add` runs under `srt` and the next one after `remove` on the host.
+  - `test_command_output_shows_step_texts`.
   - `test_missing_node_is_guided_not_an_exception`.
   - `test_install_failure_is_a_failed_step_and_no_flip`.
   - `test_remove_sets_host_and_says_so`: mode is `host`; a step text contains `commands now run on the host`; the files remain.
@@ -95,7 +98,7 @@
   - `test_other_capabilities_are_unchanged`: existing capability tests pass unedited.
   - `test_unavailable_message_names_the_capability`: the "not installed" reason says `run /capability add sandbox`.
 - [ ] **Step 2:** run. Expect FAIL.
-- [ ] **Step 3: implement.** `detect()` counts npm presence in `deps_present`. `_apply_policy` with `effective` set writes, re-reads, and compares. On a mismatch it restores the file, so a hidden value cannot take effect later, and returns a failed step: `shell.mode is still <mode>: <file> decides it. Change it there.` The "now run on the host" text is added only after a match. #255 (merged) changed only the environment gate in `capabilities/manager.py`; keep it.
+- [ ] **Step 3: implement.** `detect()` counts npm presence in `deps_present`. `_apply_policy` with `effective` set writes, re-reads, and compares. On a mismatch it restores the file, so a hidden value cannot take effect later, and returns a failed step: `shell.mode is still <mode>: <file> decides it. Change it there.` The "now run on the host" text is added only after a match. The live `run_shell` keeps the config it was made with (`tools/shell.py:1086`), and `register_optional_tool` skips a namespace that is present. So `SANDBOX` has `_on_enable` and `_on_disable`: each unregisters `shell`, registers it again and closes the thread's bash session. Without that the footer would say `srt` while commands still run on the host. #255 (merged) changed only the environment gate in `capabilities/manager.py`; keep it.
 - [ ] **Step 4:** PASS, plus the capability and doctor suites. `uv run mypy .`.
 - [ ] **Step 5:** commit `feat(capabilities): add the sandbox capability (F53)`.
 
@@ -104,7 +107,7 @@
 **Files:** Modify `tools/shell.py`, `sandbox/select.py`, `plugins/monitors.py`. Test `tests/test_shell_sandbox_session.py`, `tests/test_sandbox_fail_closed.py`, `tests/sandbox/test_escape.py`.
 
 **Interfaces:**
-- Produces: `PreparedSpawn(argv: list[str], env: dict[str, str], policy_key: str)`; `async prepare_sandboxed(cfg: ShellConfig, argv: list[str], *, root: Path, cwd: str | None, scratch: str, env: dict[str, str]) -> PreparedSpawn` in `tools/shell.py`, holding what is now lines 1022 to 1069; `host_paths_visible(cfg: ShellConfig) -> bool` in `sandbox/select.py` (host mode, or backend `srt`); `PersistentBashSession(..., prepared: PreparedSpawn | None = None)`; `matches(env, policy_key: str = "")`.
+- Produces: `PreparedSpawn(argv: list[str], env: dict[str, str], policy_key: str, pass_fds: tuple[int, ...] = ())`; `async prepare_sandboxed(cfg: ShellConfig, argv: list[str], *, root: Path, cwd: str | None, scratch: str, env: dict[str, str]) -> PreparedSpawn` in `tools/shell.py`, holding what is now lines 1022 to 1069; `host_paths_visible(cfg: ShellConfig) -> bool` in `sandbox/select.py` (host mode, or backend `srt`); `PersistentBashSession(..., prepared: PreparedSpawn | None = None)`; `matches(env, policy_key: str = "")`.
 
 - [ ] **Step 1: failing tests**
   - `test_one_shot_argv_is_unchanged`: the argv for a sandboxed one-shot command equals the phase 1 argv, byte for byte.
@@ -114,9 +117,9 @@
   - `test_template_backend_keeps_one_shot`: with `backend: template`, no persistent session.
   - `test_unavailable_backend_never_starts_a_session`: raises `SandboxUnavailable`; no process; no entry in `_SESSIONS`.
   - `test_session_cannot_write_outside` and `test_session_cannot_read_ssh` (escape suite).
-  - `test_plugin_bin_on_path_under_srt`, `test_plugin_bin_skipped_under_template`, and both again for monitors.
+  - `test_plugin_bin_on_path_under_srt` (also with a login profile that resets `PATH`), `test_plugin_bin_skipped_under_template`, and both again for monitors.
 - [ ] **Step 2:** run. Expect FAIL.
-- [ ] **Step 3: implement.** Extract first and run the phase 1 tests before adding anything. Then replace the four `mode == "sandbox"` path checks with `host_paths_visible`. `policy_key` is the settings file hash.
+- [ ] **Step 3: implement.** Extract first and run the phase 1 tests before adding anything. Then replace the four `mode == "sandbox"` path checks with `host_paths_visible`, and a fifth in `_path_export` (`tools/shell.py:161`); the sandbox branch must also wrap the command with `_plugin_path_command`, as the host branch does. `policy_key` is the settings file hash.
 - [ ] **Step 4:** PASS.
 - [ ] **Step 5:** commit `feat(sandbox): persistent session and plugin bin under srt (F53)`.
 
@@ -129,20 +132,22 @@ The `paths` filters in `.github/workflows/tests.yml` list no `.json` or `.mjs`. 
 **Interfaces:**
 - Shim command line: `node ask.mjs <srt dist/index.js> <settings.json> <question fd> <answer fd> -- <argv...>`.
 - Question line: `{"id": int, "host": str, "port": int}`. Answer line: `{"id": int, "allow": bool}`.
-- Produces: `Decider = Callable[[str, int], Awaitable[bool]]`; `class AskChannel` with `argv(srt_root: Path, settings: Path, inner: list[str]) -> list[str]`, `pass_fds: tuple[int, int]`, `async serve(decide: Decider) -> None`, `close() -> None` (denies what is pending and everything later; safe to call twice); `denied: list[str]` of refused hosts.
+- Produces: `Decider = Callable[[str, int], Awaitable[bool]]`; `class AskChannel` with `argv(srt_root: Path, settings: Path, inner: list[str]) -> list[str]`, `begin(decide: Decider) -> None` and `end() -> None` around each command (`begin` clears the answers, the count and `denied`; between them every question is denied), `pass_fds: tuple[int, int]`, `async serve(decide: Decider) -> None`, `close() -> None` (denies what is pending and everything later; safe to call twice); `denied: list[str]` of refused hosts.
 - `ask_supported(user_root: Path) -> bool`: true only for the private copy at `TESTED_SRT`, on POSIX.
 
 - [ ] **Step 1: failing tests**
   - `test_answer_reaches_the_matching_question`: two ids answered in reverse order.
   - `test_malformed_question_is_ignored_and_the_channel_survives`; `test_oversized_line_closes_the_channel` (64 KiB).
+  - `test_shim_outside_every_write_root`: ziro installed inside the workspace (a project `.venv`); the shim that runs is the copy under the user root, and it is replaced when it differs from the packaged one.
+  - `test_background_leftover_cannot_ask_between_commands`; `test_allow_once_ends_with_its_command`: both on a persistent session.
   - `test_decider_exception_is_a_deny`.
   - `test_same_host_asked_twice_calls_the_decider_once`.
   - `test_closing_the_channel_denies_what_is_pending`.
   - `test_questions_after_close_are_denied_and_the_command_lives` (real shim): close the channel while the command runs; its next request is refused at once, and the command still exits normally.
   - `test_not_supported_with_a_path_copy`.
-  - Escape suite: `test_command_cannot_reach_the_ask_channel` (the command lists its open descriptors, and tries to write an allow line to every number from 3 to 64; the request stays refused); `test_allow_lets_the_same_request_through` (a local HTTP server behind an allowed test name, or skip with a reason); `test_shim_applies_the_same_filesystem_rules` (one phase 1 write escape and one read escape, run through the shim); `test_exit_code_and_signals_pass_through` (exit 7 gives 7; killing the group leaves no child).
+  - Escape suite: `test_command_cannot_reach_the_ask_channel` (with 30 descriptors already open in the parent, so the channel gets high numbers; the command lists its descriptors and tries to write an allow line to each number from 3 to 64 and to `/proc/self/fd/<n>`; the request stays refused); `test_allow_lets_the_same_request_through` (a local HTTP server, `curl --noproxy '' http://localhost:<port>`; no skip in CI); `test_shim_applies_the_same_filesystem_rules` (one phase 1 write escape and one read escape, run through the shim); `test_exit_code_and_signals_pass_through` (exit 7 gives 7; killing the group leaves no child).
 - [ ] **Step 2:** run. Expect FAIL.
-- [ ] **Step 3: implement.** The shim calls `SandboxManager.initialize(settings, callback)`, `wrapWithSandboxArgv(quoted command)`, spawns with stdio inherited for 0 to 2 only, then `reset()`. End of file on the answer descriptor, or a failed write to the question descriptor, resolves every pending and every later question to `false`; it never ends the command. It prints nothing itself. Quote argv with `srt`'s own quoting module as its CLI does.
+- [ ] **Step 3: implement.** The shim calls `SandboxManager.initialize(settings, callback)`, `wrapWithSandboxArgv(quoted command)`, spawns the command, then calls `reset()`. **The spawn's `stdio` array puts a `/dev/null` descriptor into both channel slots**, as `srt`'s own `sandboxedStdio` does. Leaving them out is not enough: Node stops closing descriptors at the first gap above 15, so a command in a busy process inherits the channel and can approve itself through `/proc/self/fd`. The shim checks the settings with `SandboxRuntimeConfigSchema.parse`, as the command line does. `install_srt` copies the shim to `<user root>/srt/<version>/`, and `argv` uses only that copy: the packaged file can lie in a write root, where one command could rewrite what the next one runs on the host. End of file on the answer descriptor, or a failed write to the question descriptor, resolves every pending and every later question to `false`; it never ends the command. It prints nothing itself. Quote argv with `srt`'s own quoting module as its CLI does.
 - [ ] **Step 4:** PASS. State in the PR which escape tests ran only in CI.
 - [ ] **Step 5:** commit `feat(sandbox): ask shim over the srt library (F53)`.
 
@@ -173,9 +178,13 @@ The `paths` filters in `.github/workflows/tests.yml` list no `.json` or `.mjs`. 
   - `test_killed_command_closes_its_channel`: no descriptor and no pending question is left.
   - `test_child_question_names_the_child`: the queue item has `depth == 1`.
   - `test_denied_host_is_named_in_the_result`: contains `[sandbox: network access to example.com was denied]`.
+  - `test_cancelled_persistent_command_starts_a_fresh_session`: cancel a sandboxed command; the next one starts with new descriptors.
+  - `test_only_a_human_answer_allows`: no consumer and `CHAT_ONCE_INTERRUPT_DEFAULT=allow` gives a deny.
+  - `test_always_not_offered_for_a_host_srt_rejects`: `intranet`, `2852039166`; `Example.com.` is stored as `example.com`. One bad entry makes `srt` refuse the whole file, and every later command with it.
+  - `test_first_always_does_not_restart_the_session`.
   - `test_persistent_session_uses_the_current_calls_decider`: a question in the second command goes to the second call's config.
 - [ ] **Step 2:** run. Expect FAIL.
-- [ ] **Step 3: implement.** Tool name in the request is `shell:network`, with args `{host, port, command}`. Validate the host with one strict pattern before it is shown or stored. 
+- [ ] **Step 3: implement.** Tool name in the request is `shell:network`, with args `{host, port, command}`. Normalise the host (lower case, no trailing dot) and validate it with one strict pattern before it is shown or stored; offer `allow_always` only for a host that `srt`'s own `isValidAllowedDomainEntry` accepts. Accept an answer only when its `source` is `human`. A sandboxed session leaves `_SESSIONS` on any `BaseException`: after a cancel it would restart with closed descriptors. Add `locks` to `USER_ROOT_DENY`, or the first write of a setting changes the policy hash.
   - `persist_allowed_domain`: merge the `sandbox` lists of the layers below the project (bundled and user), add the host, and write to the user file in effect: `settings_io.write_section` when the user's agent `settings.yaml` has a `sandbox` section (it keeps values but drops comments, like every config writer here), else the split file. Then load a fresh profile; if the host is missing from the merged list, a higher layer replaces it, and the result text names that.
   - "Always" also adds the host to `thread_domains`. That is what makes it work now: `run_shell` closes over its config, and no cache clearing would change that. The decider checks `thread_domains` first.
   - `run_shell` creates one `WaitClock` per command. The decider opens it when a question goes out and closes it in `finally`. `wait_active` replaces `asyncio.wait_for` for the one-shot wait (`tools/shell.py`, after `_register`) and in `PersistentBashSession._run_locked`; both cancel their reader on timeout as today.
