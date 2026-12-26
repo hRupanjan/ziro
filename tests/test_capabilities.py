@@ -267,6 +267,18 @@ def test_can_pip_truth_table() -> None:
     assert InstallEnv(False, True, True, True, None).can_pip is False    # no installer
 
 
+def test_pyapp_private_python_counts_as_an_own_environment(monkeypatch) -> None:
+    # PyApp's unpacked Python has sys.prefix == sys.base_prefix, but it belongs to ziro.
+    monkeypatch.setattr(mgr.sys, "prefix", mgr.sys.base_prefix)
+    monkeypatch.delenv("PIPX_HOME", raising=False)
+    monkeypatch.delenv("PYAPP", raising=False)
+    monkeypatch.setattr(mgr, "_network_reachable", lambda: True)
+    m = mgr.CapabilityManager.__new__(mgr.CapabilityManager)
+    assert m._detect_env().in_venv is ("pipx" in mgr.sys.prefix.lower())
+    monkeypatch.setenv("PYAPP", "1")
+    assert m._detect_env().in_venv is True
+
+
 def test_installer_probe_prefers_pip_then_uv(monkeypatch) -> None:
     monkeypatch.setattr(mgr.importlib.util, "find_spec", lambda n: object())
     assert mgr._detect_installer() == "pip"
