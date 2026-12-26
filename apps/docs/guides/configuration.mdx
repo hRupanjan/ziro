@@ -35,19 +35,19 @@ agents/
 # agents/default/settings.yaml  (sections are all optional)
 meta:                       # name, description, enabled, model, provider, retry
   name: Generalist
-  model: minimax/minimax-m3
+  model: ${PLANNING_MODEL}  # a model tier, see Providers
 persona:                    # was agent_config.yaml
   system_prompt: |
     You are a capable, autonomous generalist agent...
 tools:                      # was tool_policy.yaml
-  core_tools: [web_search, fs_write]
+  core_tools: [websearch:web_search, fs_write:write_file]
 permissions:                # was permissions.yaml
   default_action: allow
 shell:                      # was shell_policy.yaml (default OFF unless present)
   enabled: true
 ```
 
-Each section key is the old file name minus its `_policy` / `_servers` / `_config`
+The sample shows the shape, not the shipped file. Each section key is the old file name minus its `_policy` / `_servers` / `_config`
 suffix: `shell_policy.yaml` → `shell`, `mcp_servers.yaml` → `mcp`,
 `agent_config.yaml` → `persona`, `plugin_config.yaml` → `plugins`.
 
@@ -55,8 +55,8 @@ suffix: `shell_policy.yaml` → `shell`, `mcp_servers.yaml` → `mcp`,
 Whether an agent is selectable is its own `meta.enabled` flag, not a central list.
 
 <Tip>
-  Every config file has a published JSON Schema, so your editor can flag a typo as
-  you type, and `ziro config doctor` checks every file at once. See
+  Agent, layer, flavour and theme files have a published JSON Schema, so your editor can
+  flag a typo as you type, and `ziro config doctor` checks every config file at once. See
   [Validating config](/guides/config-validation).
 </Tip>
 
@@ -69,8 +69,8 @@ Config resolves across three layers, most specific first:
     `<project>/.ziro/agents/<id>/`: this repo, this agent.
   </Step>
   <Step title="User layer">
-    `~/.ziro/agents/<id>/`: this machine, this agent. How you configure a
-    pip-installed Ziro without editing the package.
+    `~/.ziro/agents/<id>/`: this machine, this agent. This is where you change a
+    built-in agent. Upgrades leave it alone.
   </Step>
   <Step title="Bundled package">
     The `settings.yaml` shipped inside the `ziro` package.
@@ -100,25 +100,38 @@ Two consequences worth internalising:
 
 ### Trust gate
 
-The `permissions`, `mcp`, `hooks`, and `plugins` sections can widen authority or
-launch a subprocess, so they are ignored from an **untrusted** project layer (they
-fall through to the user / bundled layers). In `subagents`, an untrusted project's
-`routing` and `model_defaults` are ignored, and `enabled`, `max_depth`,
-`max_spawns_per_thread`, `enable_parallel`, `max_parallel`, `max_background`,
-`timeout_s`, `auto_reinvoke`, `child_recursion_count_default`,
-`allowed_children` and `denylist` can only tighten the lower layers (lower
-limits, a switch turned off, a subset of the allowed children, more denied ones).
-Every number in its `resources` section can likewise only lower the limit (never
-below 1) and
-`resources.background_shells.persist_default` can only turn off, while
-`resources.scratch.ttl_days` and `clear_on_resume` are ignored (they decide when
-scratch files are deleted). A subagent in the project's `.subagents/` cannot replace a user or
-bundled subagent of the same name, and its `model`, `provider` and
-`reasoning_effort` are ignored until the project is trusted. In its
-`models.yaml`, the `tiers:` and `cache:` sections are ignored, capability
-overrides can only turn a capability off, and `long_context_tokens` can only rise.
-The first interactive run in a new project prompts to trust it. See
-[Permissions](/guides/permissions).
+The first interactive run in a folder with project config (`.ziro/`, `.env`, or
+`.claude/settings.json`) asks whether you trust it. Headless runs never ask: a folder you
+have not trusted stays untrusted. Changing any file in the project's `.ziro/`, apart from
+`data/`, ends the trust until you confirm it again.
+
+Until you trust a project, Ziro ignores these parts of it, and your own or the built-in
+values apply:
+
+| From an untrusted project | What is ignored |
+| --- | --- |
+| Agent `settings.yaml` | The `permissions`, `mcp`, `hooks`, `plugins`, and `sandbox` sections |
+| `shell` section | `sandbox_launcher`, `sandbox_image`, `workdir`, `env_passthrough`, `secrets`, and any `mode` except `sandbox` |
+| `subagents` section | `routing` and `model_defaults` |
+| `.ziro/settings.yaml` | The `mcp` catalog, `skills`, `resources.scratch.ttl_days`, and `resources.scratch.clear_on_resume` |
+| `.ziro/models.yaml` | `tiers` and `cache` |
+| `.ziro/.subagents/` | A subagent with the same name as one of yours or a built-in one, and `model`, `provider`, and `reasoning_effort` in any other |
+| Project `.env` | The whole file |
+
+Other limits it may only tighten:
+
+- In `subagents`: `enabled`, `max_depth`, `max_spawns_per_thread`, `enable_parallel`,
+  `max_parallel`, `max_background`, `timeout_s`, `auto_reinvoke`,
+  `child_recursion_count_default`, `allowed_children`, and `denylist`. That means lower
+  numbers, switches turned off, fewer allowed children, and more denied ones.
+- In `resources`: it can lower a number, never below 1, and turn
+  `background_shells.persist_default` off.
+- In `models.yaml`: it can turn a model capability off and raise `long_context_tokens`.
+
+Everything else in the project's config still applies, including personas, tool lists, and
+the `fs`, `webfetch`, and `modes` sections. A project can therefore start new threads in the
+`auto` mode, which runs tools without asking, before you trust it. In a project you do not
+know, read its `.ziro/` folder first. See [Permissions](/guides/permissions#execution-modes).
 
 ## The top-level resource tier
 
@@ -147,13 +160,13 @@ security:                   # instance-wide floor: agents extend, never shrink
   fs_deny_paths: []         # ADDED to the shipped secret denials, never subtractable
 ```
 
-`resources` values are **ceilings**: a project layer may lower them but never
-raise them above the user layer, and the whole block is ignored from an untrusted
-project. `security.fs_deny_paths` is the symmetric **floor**: it only ever adds to
-the non-removable shipped secret list, so a project (or an agent's own `fs`
-section) can never open a hole in the shipped denials. Like any list, a higher
-layer's `fs_deny_paths` replaces a lower layer's, so put entries you rely on in
-the layer you control.
+For `resources`, a project you trust overrides your own values, up or down. A project you
+have not trusted can only lower them.
+
+`security.fs_deny_paths` adds to the shipped list of files the agent may never read or
+write, such as `.env` files and private keys. Nothing can remove a shipped entry. Like any
+list, though, the project's `fs_deny_paths` replaces yours, even in a project you have not
+trusted, so do not count on your own extra entries there.
 
 Where the top-level tier is unset, each knob falls back to the per-agent value
 (`subagents`, `queue`, `fs` sections), so existing configs keep working.
@@ -169,6 +182,9 @@ onto its member agents, merged **in memory, before the config object is built**:
 | `shared_policies[<file>]` | Every agent in the flavour |
 | `policies["<agent>/<file>"]` | One named agent (wins on a clash) |
 
+`<file>` is one of `shell_policy.yaml`, `guardrails_policy.yaml`, `websearch_policy.yaml`,
+`webfetch_policy.yaml`, or `voice_policy.yaml`. Other names have no effect.
+
 So the full order for any one config value is:
 
 ```text
@@ -178,9 +194,8 @@ flavour per-agent overlay
       → built-in default
 ```
 
-With no active flavour the overlay is empty and behaviour is byte-identical to
-having no flavours at all. `ziro init --flavour <name>` writes a flavour's
-overrides into the scaffolded project agent's `settings.yaml` sections.
+With no active flavour there is no overlay. `ziro init --flavour <name>` writes the
+flavour's `policies` for that agent into the new project agent's `settings.yaml`.
 
 ## Registration gates
 
@@ -197,18 +212,47 @@ ziro migrate-config               # fold each agent's split files into settings.
 ziro migrate-config --path <dir>  # a single agent dir
 ```
 
-Folding is safe: an agent resolves identically before and after. Originals are
-kept as `*.migrated` backups (use `--delete` to remove them).
+Folding is safe: an agent resolves identically before and after. The original files are
+renamed to `*.migrated` as backups; `--delete` deletes them instead.
 
-## The three state files
+## API keys
+
+`ziro setup` and `/settings` save provider API keys in an encrypted file,
+`~/.ziro/secrets.enc`. The key that opens it lives in your operating system's credential
+store (Windows Credential Manager, macOS Keychain, or a Linux keyring). When there is no
+credential store, Ziro falls back to plain text in `~/.ziro/.env`.
+
+```bash
+ziro secrets list                      # names only, never values
+ziro secrets set OPENROUTER_API_KEY    # asks for the value, or reads it from stdin
+ziro secrets delete OPENROUTER_API_KEY
+ziro secrets migrate                   # move provider keys out of an older ~/.ziro/.env
+```
+
+`migrate` leaves the old file as `.env.bak`. Delete it once Ziro works.
+
+An environment variable of the same name wins over the stored key. Langfuse keys and
+`DATABASE_URL` stay in `.env`. You can store other keys too, for example
+`ziro secrets set GITHUB_TOKEN`, and hand them to an [MCP server](/guides/mcp) or to
+[shell commands](/guides/shell-and-files) by listing the name under `secrets` there. For a
+machine without a credential store, see
+[Key storage](/reference/environment#key-storage).
+
+<Warning>
+The encryption protects a copied file. It does not protect you from programs running under
+your own user account, which can ask the credential store for the key. That includes shell
+commands an agent runs outside a [sandbox](/guides/shell-and-files).
+</Warning>
+
+## State files
 
 Config files describe intent and are yours to edit and commit. **State** files
-record what happened and are written by Ziro. Do not hand-edit them.
+record what happened and are written by Ziro.
 
 <ResponseField name="~/.ziro/.env" type="layered env file">
-  API keys, the default model, the LLM provider, Langfuse credentials, and
-  `DATABASE_URL`. Written by the setup wizard (`ziro setup`) and by `/settings`.
-  Read as layers, so a project-level `.env` can override it.
+  The LLM provider, default models, Langfuse credentials, and `DATABASE_URL`. Written by
+  the setup wizard (`ziro setup`) and by `/settings`; you can also edit it. A trusted
+  project's own `.env` overrides it, and real environment variables override both.
 </ResponseField>
 
 <ResponseField name="~/.ziro/users.json" type="MRU registry">
@@ -216,10 +260,10 @@ record what happened and are written by Ziro. Do not hand-edit them.
   Drives the launch-time user picker and the `/user` command.
 </ResponseField>
 
-<ResponseField name="<DATA_DIR>/threads.json" type="per-workspace index">
+<ResponseField name="<project>/.ziro/data/threads.json" type="per-project index">
   Thread metadata: user, agent, flavour, title, timestamps, and any per-thread
   LLM or plugin overrides. Checkpoints remain the source of truth for
-  conversation *content*. This file is the index over them, and is rebuildable.
+  conversation *content*. Outside a project the file is in `~/.ziro/data/`.
 </ResponseField>
 
 Two more per-project areas are keyed outside the repo by a stable workspace key
@@ -233,26 +277,30 @@ One environment variable decides the whole storage backend:
 
 | `DATABASE_URL` | Store | Checkpointer | Vectors |
 | --- | --- | --- | --- |
-| unset (dev) | `SqliteStore` at `./data/memories.db` | `AsyncSqliteSaver` | FAISS |
-| set (prod) | `PostgresStore` | `AsyncPostgresSaver` | PGVector |
+| unset (dev) | SQLite, `~/.ziro/memories.db` | SQLite, `<project>/.ziro/data/checkpoints.db` | FAISS, in `<project>/.ziro/data/` |
+| set (prod) | PostgreSQL | PostgreSQL | pgvector |
 
-```bash
-docker compose up -d   # PostgreSQL + pgvector for prod mode
-```
+Outside a project, `~/.ziro/data/` takes the place of `<project>/.ziro/data/`. A source
+checkout uses `./data/` for everything. See
+[Storage modes](/installation#storage-modes).
 
 ## Inspecting and editing
 
 ```bash
-ziro config doctor                                      # every problem in every config file
-python -m ziro_cli.cli.manage_agents list                    # agents + on/off state
-python -m ziro_cli.cli.manage_agents add my_agent --name "My Agent"
-python -m ziro_cli.cli.manage_agents set-model my_agent anthropic/claude-sonnet-4
-python -m ziro_cli.cli.manage_agents disable my_agent
-ziro setup                                              # re-run the setup wizard
+ziro config doctor                  # every problem in every config file
+ziro agents list                    # agents and their on/off state
+ziro agents add my_agent --name "My Agent"
+ziro agents set-model my_agent anthropic/claude-sonnet-4
+ziro agents disable my_agent
+ziro setup                          # re-run the setup wizard
 ```
 
-In chat, `/settings` edits the API key, model, Langfuse, and database entries in
-`~/.ziro/.env`, queuing a live rebind only for the section you actually changed.
+`ziro agents` saves its changes in `~/.ziro/agents/<id>/settings.yaml`, for built-in
+agents too, so they survive upgrades. See [Manage agents](/reference/manage-agents).
+
+In chat, `/settings` edits the provider, API key, models, theme, Langfuse, and database
+settings. A change takes effect right away, except `DATABASE_URL`, which applies the next
+time you start Ziro.
 
 ## Next steps
 
@@ -264,7 +312,7 @@ In chat, `/settings` edits the API key, model, Langfuse, and database entries in
     Every section of `settings.yaml`.
   </Card>
   <Card title="Environment variables" icon="key" href="/reference/environment">
-    Every variable Ziro reads and where it is written.
+    The variables you can set and what they change.
   </Card>
   <Card title="Providers and models" icon="cpu" href="/guides/providers">
     Pinning a provider and model per agent.

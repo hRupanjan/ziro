@@ -23,7 +23,7 @@ per-agent YAML file you can read and edit.
     One install script to your first chat session in under five minutes.
   </Card>
   <Card title="Installation" icon="download" href="/installation">
-    Prerequisites, dependency groups, storage modes, and where state lives.
+    Prerequisites, optional extras, storage modes, and where state lives.
   </Card>
   <Card title="Architecture" icon="layers" href="/concepts/architecture">
     The agent loop, the graph nodes, and how a turn actually runs.
@@ -38,7 +38,7 @@ per-agent YAML file you can read and edit.
 ### Multi-agent flavours
 
 A **flavour** is a top-level container chosen once at launch. It scopes which
-agents you can see, which threads exist, and one shared long-term memory, and it
+agents you can see, which threads exist, and the agents' shared memory, and it
 overlays a common policy baseline onto its member agents. The bundled flavours are
 `chat`, `development`, `engineering`, `research`, and `safe`. Inside a flavour you switch agents
 freely without losing memory or your current thread.
@@ -49,7 +49,7 @@ individual agents can be turned on or off.
 
 <Columns cols={2}>
   <Card title="Agents" icon="boxes" href="/concepts/agents">
-    Per-agent folders, `meta.yaml`, personas, and the config layer chain.
+    Per-agent folders, `settings.yaml`, personas, and the config layer chain.
   </Card>
   <Card title="Flavours" icon="git-branch" href="/concepts/flavours">
     Scoping agents, threads, and memory behind one launch-time choice.
@@ -66,8 +66,8 @@ not bound until the model asks for them:
 search_tools("<keyword>") → pick names → load_tools([...]) → call the tool
 ```
 
-Activated tools persist for the rest of the thread up to a configured maximum, with
-LRU eviction after that. The result is a small prompt that still reaches a large
+Loaded tools stay available for the rest of the thread up to a configured maximum;
+after that, the tool loaded longest ago is dropped first. The result is a small prompt that still reaches a large
 tool surface. See [Tools](/concepts/tools).
 
 ### MCP servers
@@ -81,7 +81,7 @@ calls reuse it, and server failures are non-fatal. See [MCP](/guides/mcp).
 
 ### Skills
 
-`SKILL.md` files are indexed into a searchable collection. The agent finds relevant
+`SKILL.md` files are indexed for keyword search. The agent finds relevant
 skills with `search_skills`, then pulls a specific reference or script file on demand
 with `load_skill_ref`, so a large skill library costs almost nothing in context
 until it is needed. Skills reach the agent from three sources, each tagged in the
@@ -93,15 +93,15 @@ Input and output guards run as conditional graph nodes, toggled per agent by
 the `guardrails` section. Backends include deterministic regex prompt-injection
 patterns, a HuggingFace classifier, Presidio PII detection, Llama Guard content
 safety, and any OpenAI-compatible endpoint for LLM-based evaluation. Rules are YAML,
-so adding one needs no code. If a guard blocks, the graph routes straight to a
+so adding one needs no code. If an input guard blocks, the graph routes straight to a
 refusal with no model call. See [Guardrails](/concepts/guardrails).
 
 ### Automatic compaction
 
 When a turn's request exceeds a configured fraction of the model's usable input
 budget, the compaction node picks a split that never orphans a tool message, folds
-the dropped span into a running summary carried in the system prompt, and removes
-those messages from both the live request and the persisted checkpoint. The most
+the dropped span into a running summary sent back as a message, and removes those
+messages from both the live request and the persisted checkpoint. The most
 recent messages are always kept verbatim. Budget math reads the model's real context
 length and output limits, so triggers stay honest per model. See
 [Compaction](/concepts/compaction).
@@ -121,13 +121,13 @@ Ziro reads the native Claude Code plugin layout, so existing plugins work withou
 re-authoring. Install from a git URL, a local path, or a marketplace; an enabled
 plugin's skills, agents, prompt-macro commands, MCP servers, and hooks fold into the
 running agent with live hot-load and no restart. Third-party code that can execute
-(shell hooks and stdio MCP subprocesses) stays **inert until you explicitly trust
+(such as shell hooks and stdio MCP servers) stays **inert until you explicitly trust
 the plugin**, and any file edit revokes that trust. See [Plugins](/guides/plugins).
 
 ### Textual TUI
 
-The terminal UI paints in about 1.6 seconds and is usable while the engine finishes
-building on a background thread; anything you type early is queued and runs in order.
+The terminal UI appears at once and is usable while the engine finishes
+building in the background; anything you type early is queued and runs in order.
 It streams a turn live (reasoning, inline tool calls, then the answer) and carries
 a todo and active-tools side pane, a context-usage meter, an approval modal for
 human-in-the-loop gates, an MCP control panel, and live themes. Slash commands
@@ -142,8 +142,12 @@ same code switches to PostgreSQL with pgvector.
 
 | Mode | Trigger | Store | Checkpointer | Vectors |
 |---|---|---|---|---|
-| Dev | no `DATABASE_URL` | `SqliteStore` (`./data/memories.db`) | `AsyncSqliteSaver` (`./data/checkpoints.db`) | FAISS |
-| Prod | `DATABASE_URL` set | `PostgresStore` | `AsyncPostgresSaver` | pgvector |
+| Dev | no `DATABASE_URL` | SQLite (`~/.ziro/memories.db`) | SQLite (`checkpoints.db`) | FAISS |
+| Prod | `DATABASE_URL` set | PostgreSQL | PostgreSQL | pgvector |
+
+`checkpoints.db` and the FAISS index live in `<project>/.ziro/data/`, or in
+`~/.ziro/data/` when you are not in a project. See
+[Where state lives](/installation#where-state-lives).
 
 ## Start here
 

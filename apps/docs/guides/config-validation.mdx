@@ -12,10 +12,10 @@ tools close that gap: JSON Schemas for your editor, and `ziro config doctor`.
 
 ## In your editor
 
-Ziro publishes a JSON Schema for every config file at
-`https://ziro-agent.com/schemas/v1/`. Every config file Ziro writes (`ziro init`,
-`ziro agents`, `ziro migrate-config`, the capability manager) starts with a line
-that points at its schema:
+Ziro publishes JSON Schemas for the files in the table below at
+`https://ziro-agent.com/schemas/v1/`. The `settings.yaml` files that `ziro init`,
+`ziro agents`, `ziro migrate-config`, and `/capability` write start with a line that
+points at the schema:
 
 ```yaml
 # yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/agent-settings.schema.json
@@ -36,6 +36,9 @@ created by hand.
 | `agents/registry.yaml` | `registry.schema.json` |
 | `flavours/<name>/flavour.yaml` | `flavour.schema.json` |
 | `themes/<name>.yaml` | `theme.schema.json` |
+
+`models.yaml` and subagent files (`*.agent.md`) have no schema. The doctor below checks
+both.
 
 The schemas accept what Ziro accepts: `${VAR}` tokens, a single string where a
 list is expected, an MCP server without `transport` in a per-agent overlay, a
@@ -76,17 +79,26 @@ It reports two kinds of issue.
   list nor a string, or an unknown `transport`.
 - A theme with a missing colour slot, or a colour that cannot be rendered.
 - A flavour overlay for a policy file that does not exist.
+- A wrong value in `models.yaml`.
+- A subagent that names an unknown capability in `requires`, or a `response_format` Ziro
+  cannot use.
+- A plugin MCP server whose name is reserved.
+- Sandbox settings that keep the shell from starting on this machine.
+- Stored API keys that cannot be read, or a secret source that does not load.
 
 **Warnings**: legal, but probably not what you meant.
 
 - `registry.yaml` names a default agent that does not exist.
 - A flavour lists an agent that does not exist.
-- An untrusted project has `permissions`, `mcp`, `hooks` or `plugins` config
-  (ignored until you trust it).
-- An untrusted project sets `subagents.routing` or `subagents.model_defaults`
-  (ignored), or a subagent or `resources` limit that can only tighten the lower layers.
-- An untrusted project's subagent file replaces a user or bundled subagent
-  (ignored) or sets `model`, `provider` or `reasoning_effort` (ignored).
+- An untrusted project sets something Ziro ignores or only lets it tighten until you trust
+  it. See the [trust gate](/guides/configuration#trust-gate) for the list.
+- An API key sits in plain text in a `.env` file.
+- An MCP server started as a command gets your whole environment (`inherit_env: true`), or
+  does not say which `secrets` or `env` values it needs.
+- Something the sandbox does not cover.
+- `models.yaml` has an unknown key, provider, or tier, or a tier model without tool
+  support.
+- A subagent or `model_defaults` names a literal model id instead of a tier.
 - A legacy split file is not read because the same folder's `settings.yaml`
   already has that section.
 

@@ -11,11 +11,15 @@ and provider and model always resolve together as one coupled pair.
 
 ## The built-in providers
 
-| Provider | Adapter wraps | Key env var | Model env var |
-| --- | --- | --- | --- |
-| `openrouter` | OpenRouter chat completions | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` |
-| `anthropic` | `langchain_anthropic.ChatAnthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` |
-| `openai` | `langchain_openai.ChatOpenAI` | `OPENAI_API_KEY` | `OPENAI_MODEL` |
+| Provider | API key | Default model |
+| --- | --- | --- |
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` |
+| `openai` | `OPENAI_API_KEY` | `OPENAI_MODEL` |
+
+You need a key for one of them. `ziro setup` and `/settings` save it in an encrypted
+store, and so does `ziro secrets set ANTHROPIC_API_KEY`, which asks for the value. You can
+also export the variable. See [API keys](/guides/configuration#api-keys).
 
 Each provider reads its own live source of truth for capabilities (OpenRouter's
 `/models`, Anthropic's `/v1/models`, OpenAI's `/v1/models`), cached on disk with
@@ -23,56 +27,60 @@ a 24-hour TTL. So context windows, max output tokens, and reasoning support stay
 current without a Ziro release. A catalog miss stays conservative rather than
 guessing wrong.
 
-<Warning>
-  An unknown provider name fails fast with an error. There is no silent fallback
-  to a default provider, because a silent fallback produces a confusing 404 from
-  the wrong endpoint instead of a clear message.
-</Warning>
-
 ## Global default
 
-`ZIRO_LLM_PROVIDER` sets the provider an agent falls back to when it has no pin
-of its own. It defaults to `openrouter`.
+`ZIRO_LLM_PROVIDER` sets the provider for every agent that does not pin one. When it is
+unset, Ziro uses the first of OpenRouter, Anthropic, and OpenAI that has a key.
 
 ```bash
+# ~/.ziro/.env
 ZIRO_LLM_PROVIDER=anthropic
-ANTHROPIC_API_KEY=sk-ant-...
-ANTHROPIC_MODEL=claude-sonnet-4-20250514
+ANTHROPIC_MODEL=claude-sonnet-5
 ```
 
-An unrecognised value here degrades to `openrouter` rather than crashing at
-launch. Cross-provider knobs use the `ZIRO_` prefix:
+A name Ziro does not know falls back to `openrouter`. Other settings that apply to every
+provider:
 
 | Variable | Effect |
 | --- | --- |
-| `ZIRO_LLM_PROVIDER` | Default provider |
 | `ZIRO_REASONING_EFFORT` | Default reasoning effort |
-| `ZIRO_MAX_RETRIES` | Transport retry attempts |
-| `ZIRO_RETRY_BASE_DELAY` | Retry backoff base |
+| `ZIRO_MAX_RETRIES` | How many times a request is tried in total (default 3) |
+| `ZIRO_RETRY_BASE_DELAY` | Seconds before the first retry; each later wait is longer (default 1.0) |
 
-Each has an `OPENROUTER_*` back-compat fallback for older configurations.
+For these three, the older `OPENROUTER_REASONING_EFFORT`, `OPENROUTER_MAX_RETRIES`, and
+`OPENROUTER_RETRY_BASE_DELAY` are still read when the `ZIRO_` name is unset.
 
 ## Per-agent pinning
 
-An agent pins both axes in its `meta.yaml`:
+An agent pins a provider and a model in the `meta` section of its `settings.yaml`:
 
 ```yaml
-name: Researcher
-description: General research assistant - factual, source-driven, concise.
-enabled: true
-model: google/gemini-2.5-flash
-provider: openrouter
+# ~/.ziro/agents/researcher/settings.yaml
+meta:
+  provider: openrouter
+  model: google/gemini-2.5-flash
 ```
 
-Omit `provider` to use `ZIRO_LLM_PROVIDER`. Omit `model` (or set it to `null`)
-to use that provider's env default model.
+Omit `provider` to use the global default. Omit `model` (or set it to `null`) to use that
+provider's default model. The built-in agents pin no provider, so they run on whichever
+one you have a key for.
 
 Change a pin without editing YAML:
 
 ```bash
-python -m ziro_cli.cli.manage_agents set-model researcher anthropic/claude-sonnet-4
-python -m ziro_cli.cli.manage_agents set-model researcher none   # clear the pin
+ziro agents set-provider researcher openrouter
+ziro agents set-model researcher anthropic/claude-sonnet-4
+ziro agents set-model researcher none   # clear the pin
 ```
+
+This works for built-in agents too. The change is saved in
+`~/.ziro/agents/<id>/settings.yaml` and survives upgrades. See
+[Manage agents](/reference/manage-agents).
+
+<Warning>
+  An agent that pins a provider Ziro does not know stops with an error. It is never moved
+  to another provider silently.
+</Warning>
 
 ## The coupling rule
 
@@ -84,9 +92,10 @@ Resolution works like this:
 
 <Steps>
   <Step title="An explicit model choice wins, and carries its provider">
-    If you pick a model directly, its provider comes with it. A heuristic
-    backstop infers the provider from the id shape when needed: an id containing
-    `/` implies `openrouter`, a `claude-*` id implies `anthropic`.
+    If you pick a model directly, its provider comes with it. When only a model id is
+    known, Ziro infers the provider from its shape: an id containing `/` means
+    `openrouter`, `claude-*` means `anthropic`, and `gpt-*`, `o1*`, `o3*`, or `o4*`
+    means `openai`.
   </Step>
   <Step title="Otherwise, provider first">
     The provider decides. The agent's pinned model is honoured only if it is
@@ -95,9 +104,10 @@ Resolution works like this:
   </Step>
 </Steps>
 
-In the TUI, switching provider mid-thread via `/model` or `/settings` overrides
-the agent's pinned model for that thread, persists to `threads.json`, and is
-restored when you resume the thread.
+In a session, `/model` pins your choice to the current thread. The pin overrides the
+agent's own model and is restored when you resume the thread. Changing the provider in
+`/settings` is different: it changes the global default for every thread that has no pin
+of its own.
 
 <Note>
   `/model` lists the **active** provider's catalog, not a merged list across all
@@ -110,10 +120,9 @@ Any OpenAI- or Anthropic-compatible endpoint becomes a first-class provider by
 adding a label to `~/.ziro/custom_providers.json`. Each label reuses a native
 adapter, pointed at your `base_url`.
 
-The file lives in the current home: with `ZIRO_HOME` set, Ziro reads
-`$ZIRO_HOME/custom_providers.json` and ignores `~/.ziro/custom_providers.json`, so
-copy an existing file into that home to keep its labels (and the matching
-`<LABEL>_API_KEY` into that home's `.env`).
+The file belongs to the current home. If you run Ziro with `--home work`, it reads
+`~/.ziro-work/custom_providers.json` instead, so copy the file there to keep its labels,
+and add the key with `ziro --home work secrets set MY_CORP_API_KEY`.
 
 ```json
 {
@@ -126,7 +135,7 @@ copy an existing file into that home to keep its labels (and the matching
 }
 ```
 
-<ParamField path="style" type='"openai" | "anthropic"' required>
+<ParamField path="style" type='"openai" | "anthropic"' default="openai">
   Which native adapter to reuse. This is the wire protocol your endpoint speaks,
   not the vendor behind it.
 </ParamField>
@@ -146,33 +155,43 @@ copy an existing file into that home to keep its labels (and the matching
   fetched.
 </ParamField>
 
-The API key lives in the env file, never in the JSON. The variable name is
-derived from the label, uppercased with non-alphanumeric runs collapsed to
-underscores:
+<ParamField path="input_modalities" type="string[]" default='["text"]'>
+  What the endpoint's models accept, for example `["text", "image"]`. Without `image`, the
+  model gets a line of text naming an attached image instead of the image itself.
+</ParamField>
+
+The API key never goes in the JSON. Its name comes from the label, in upper case with
+every run of other characters turned into `_`:
 
 ```bash
-MY_CORP_API_KEY=sk-...
+ziro secrets set MY_CORP_API_KEY       # asks for the key
+```
+
+Set the label's default model in `~/.ziro/.env`:
+
+```bash
 MY_CORP_MODEL=corp-large
 ```
 
-A custom label works everywhere a built-in does: in `meta.yaml`'s `provider:`,
-as `ZIRO_LLM_PROVIDER`, and in the provider picker. Ziro fetches the endpoint's
+A custom label works everywhere a built-in does: as `provider` in an agent's `meta`
+section, as `ZIRO_LLM_PROVIDER`, and in the provider picker. Ziro fetches the endpoint's
 live model list (`/models` for openai-style, `/v1/models` for anthropic-style),
-caches it for 24 hours, and falls back to your `models` list if unreachable.
-Other capabilities stay permissive: your endpoint decides.
+caches it for 24 hours, and falls back to your `models` list if it is unreachable or no
+key is set. Other capabilities stay permissive: your endpoint decides.
 
-A local endpoint that needs no key (Ollama, vLLM) still needs a placeholder such
-as `OLLAMA_API_KEY=unused`: a [subagent route](#subagent-routes) reaches a custom
-label only while its `<LABEL>_API_KEY` is set.
+A local endpoint that needs no key (Ollama, vLLM) still needs a placeholder, such as
+`unused` stored with `ziro secrets set OLLAMA_API_KEY`: a
+[subagent route](#subagent-routes) reaches a custom label only while its
+`<LABEL>_API_KEY` is set.
 
-The whole mechanism is tolerant by design. A missing or malformed file, a bad
-entry, or a label that collides with a built-in name is skipped with a warning.
-It is never fatal.
+A malformed file, a bad entry, or a label that matches a built-in name is skipped
+without a message. If a label does not show up in the provider picker, check the JSON
+first.
 
 <Tip>
   You do not have to write the JSON by hand. The setup wizard has an
   **add custom provider** flow that validates your input, writes the file, and
-  persists the API key for you. Run `ziro setup`.
+  saves the API key for you. Run `ziro setup`.
 </Tip>
 
 ## Model tiers
@@ -224,13 +243,29 @@ A project you have not trusted cannot pin tiers: its `tiers:` section is ignored
 (and `ziro config doctor` warns), so a cloned repo cannot point a tier at any
 model.
 
+The same file can correct what Ziro believes about a model, which helps with custom
+endpoints whose model list says little:
+
+```yaml
+long_context_tokens: 200000     # from this size a model counts as long_context
+capabilities:
+  my-corp:
+    corp-large:
+      reasoning: true
+      vision: true
+      context_length: 256000
+      max_output: 16000
+```
+
+The switches are `vision`, `reasoning`, `tools`, and `long_context`.
+
 ### The `${TIER_MODEL}` token
 
 Anywhere a `model:` field is accepted, you can write a tier token instead of a
 literal model id. It must be the whole value, not embedded in a longer string.
 
 ```yaml
-# in a subagent's *.agent.md frontmatter, or an agent's meta.yaml
+# in a subagent's *.agent.md frontmatter, or an agent's meta section
 model: ${EXECUTION_MODEL}
 ```
 
@@ -244,27 +279,25 @@ catalog.
 
 ## Subagent model resolution
 
-A [subagent](/concepts/subagents) inherits the session's **active** provider. It
-is never hardcoded to a global one. Its model candidates resolve in order:
+A [subagent](/concepts/subagents) inherits the session's **active** provider. Its
+model candidates come from the first of these that is set:
 
 <Steps>
   <Step title="The subagent's own pin">
     A `model:` in its `*.agent.md` frontmatter.
   </Step>
-  <Step title="The parent's per-child default">
-    `model_defaults[<agent_id>][<provider>]` in the parent's `subagents` section.
-  </Step>
-  <Step title="The parent's generic default">
-    `model_defaults["default"][<provider>]`.
+  <Step title="The parent's defaults">
+    `model_defaults` in the parent's `subagents` section: the entry for this child and
+    provider, or else the `default` entry for that provider. An entry can list several
+    models.
   </Step>
   <Step title="The tier fallback">
     `${EXECUTION_MODEL}` for the active provider.
   </Step>
 </Steps>
 
-That produces a candidate list, not a single choice. If a call fails, Ziro fails
-over to the next candidate on a fresh thread. Recursion-limit errors are excluded
-from failover: a child stuck in a loop is a bug to surface, not a model to swap.
+When an entry lists several models and a run fails, Ziro tries the next one on a fresh
+thread. A child that hits its step limit is not retried on another model.
 
 ## Subagent routes
 
@@ -302,13 +335,14 @@ model supports tools, and the effort is valid. A failure returns a refusal namin
 the check and listing the legal routes; a route is never rewritten silently.
 Routing changes the model only, never the child's tools or permissions.
 
-Limit routes per parent in the `subagents` section (`subagent_policy.yaml`):
+Limit routes per parent in the `subagents` section of its `settings.yaml`:
 
 ```yaml
-routing:
-  enabled: true            # false: any route is refused; effort is still accepted
-  allowed_providers: []    # empty: every credentialed instance
-  allowed_tiers: []        # empty: every tier
+subagents:
+  routing:
+    enabled: true            # false: any route is refused; effort is still accepted
+    allowed_providers: []    # empty: every credentialed instance
+    allowed_tiers: []        # empty: every tier
 ```
 
 A child can demand capabilities with `requires:` in its `*.agent.md`
@@ -318,7 +352,7 @@ too. An unknown capability never satisfies a requirement.
 
 <Note>
 A literal model id in a subagent `model:` field or in `model_defaults` still
-runs, but logs a deprecation warning and shows in `ziro doctor`. Use a tier
+runs, but logs a deprecation warning and shows in `ziro config doctor`. Use a tier
 token and pin the tier in `models.yaml` instead. Per-provider `model_defaults`
 keys stay readable and are deprecated.
 </Note>
@@ -345,9 +379,10 @@ does not turn them off.
 
 | Command | Effect |
 | --- | --- |
-| `/model` | List the active provider's models and switch; rebuilds the graph |
-| `/settings` | Edit provider, API key, model, tier models, Langfuse, database |
-| `/think <high\|medium\|low\|off>` | Re-bind at a new reasoning effort |
+| `/model` | Pick a model from the active provider's list, or name one with `/model <id>`. Applies to this thread |
+| `/model info` | Show each tier's model and where it came from |
+| `/settings` | Edit provider, API key, model, tier models, theme, Langfuse, database |
+| `/think <level>` | Set the reasoning effort: `high`, `medium`, `low`, `off`, `xhigh`, or `max` |
 
 `/think` warns rather than blocks when the current model does not advertise
 reasoning support, so you are told without being stopped.
@@ -356,10 +391,10 @@ reasoning support, so you are told without being stopped.
 
 <Columns cols={3}>
   <Card title="Environment variables" icon="key" href="/reference/environment">
-    Every provider and tier variable in one place.
+    Provider and tier variables in one place.
   </Card>
   <Card title="Configuration" icon="settings" href="/guides/configuration">
-    How `meta.yaml` resolves across config layers.
+    How `settings.yaml` resolves across config layers.
   </Card>
   <Card title="Compaction" icon="layers" href="/concepts/compaction">
     How model context windows drive the compaction budget.
