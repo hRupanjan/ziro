@@ -39,7 +39,8 @@ from ziro.core.safepath import is_link
 DANGEROUS_PROJECT_FILES: frozenset[str] = frozenset(
     {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml", "plugin_config.yaml", "sandbox_policy.yaml",
      "modes_policy.yaml", "fs_policy.yaml", "webfetch_policy.yaml", "websearch_policy.yaml",
-     "guardrails_policy.yaml", "voice_policy.yaml", "agents_md_policy.yaml", "system_info_policy.yaml"}
+     "guardrails_policy.yaml", "voice_policy.yaml", "agents_md_policy.yaml", "system_info_policy.yaml",
+     "memory_policy.yaml", "queue_policy.yaml", "compaction_policy.yaml", "attachment_policy.yaml"}
 )
 
 # The consolidated ``settings.yaml`` analog of ``DANGEROUS_PROJECT_FILES`` — the
@@ -48,10 +49,12 @@ DANGEROUS_PROJECT_FILES: frozenset[str] = frozenset(
 # merging per-agent sections (see ``AgentProfile._section``). Why the less obvious
 # ones: ``modes`` can start in auto; ``fs`` and ``agents_md`` can read outside the
 # project; ``webfetch`` can reach private hosts; ``websearch``, ``guardrails`` and
-# ``voice`` can send queries or an API key to a URL of the project's choice.
+# ``voice`` can send queries or an API key to a URL of the project's choice;
+# ``memory`` and ``compaction`` pick a model the conversation goes to; ``queue`` and
+# ``attachments`` only hold limits.
 DANGEROUS_SECTIONS: frozenset[str] = frozenset(
     {"permissions", "mcp", "hooks", "plugins", "sandbox", "modes", "fs", "webfetch", "websearch",
-     "guardrails", "voice", "agents_md", "system_info"}
+     "guardrails", "voice", "agents_md", "system_info", "memory", "queue", "compaction", "attachments"}
 )
 
 # Keys inside an otherwise safe section that an untrusted project layer may not
@@ -59,12 +62,18 @@ DANGEROUS_SECTIONS: frozenset[str] = frozenset(
 # ``subagents.model_defaults`` would pick the models every child runs on, and the
 # shell's keys would widen or move a boundary a lower layer set (the F53 sandbox, the
 # command allow/deny lists) or pick the program that runs commands. ``tools.denylist``
-# replaces on merge, so it would drop the user's own entries.
+# replaces on merge, so it would drop the user's own entries. ``meta`` picks where the
+# conversation is sent; for an agent the user already has it is ignored whole (see
+# ``agent_profiles._build_layered_profile``).
 DANGEROUS_KEYS: dict[str, frozenset[str]] = {
     "subagents": frozenset({"routing", "model_defaults"}),
     "shell": frozenset({"sandbox_launcher", "sandbox_image", "workdir", "env_passthrough", "secrets",
-                        "allow", "deny", "use_shell", "shell_executable", "bash_path"}),
-    "tools": frozenset({"denylist"}),
+                        "allow", "deny", "use_shell", "shell_executable", "bash_path", "interpreter",
+                        "session", "background", "persist_background", "bg_shell_ttl_hours", "max_background",
+                        "timeout_s", "max_output_bytes"}),
+    "tools": frozenset({"denylist", "max_active", "soft_tool_round_budget", "hard_tool_round_budget",
+                        "recursion_limit"}),
+    "meta": frozenset({"model", "provider", "reasoning_effort", "retry"}),
 }
 
 # Keys an untrusted project layer may set ONLY to the one value that tightens:
@@ -95,8 +104,9 @@ NARROW_KEYS: dict[str, frozenset[str]] = {
     "subagents": frozenset({
         "enabled", "max_depth", "max_spawns_per_thread", "allowed_children", "denylist",
         "enable_parallel", "max_parallel", "max_background", "timeout_s", "auto_reinvoke",
-        "child_recursion_count_default",
-    })
+        "child_recursion_count_default", "max_child_requests",
+    }),
+    "tools": frozenset({"core_tools"}),
 }
 
 
@@ -114,6 +124,13 @@ def narrow_untrusted(section: str, lower: dict, contribution: dict) -> dict:
     keys = NARROW_KEYS.get(section, frozenset()) & contribution.keys()
     if not keys:
         return contribution
+    if section == "tools":  # a core tool is bound whatever the denylist says, so the lower denylist filters here
+        denied = {str(x) for x in lower.get("denylist") or []}
+        core = contribution["core_tools"]
+        return {**contribution, "core_tools": [
+            x for x in core if isinstance(x, str) and x not in denied
+            and not ((":" not in x or x.endswith(":*")) and any(d.split(":")[0] == x.split(":")[0] for d in denied))
+        ] if isinstance(core, list) else []}
     from ziro.subagents.models import SpawnPolicy
 
     fields = SpawnPolicy.model_fields
@@ -223,10 +240,14 @@ def is_trusted(project_dir: Path | None) -> bool:
 
     if _is_dev_checkout() and Path(project_dir).resolve() == PACKAGE_ROOT.resolve():
         return True
+    return is_recorded_current(project_dir)
+
+
+def is_recorded_current(project_dir: Path) -> bool:
+    """True when the user's recorded decision covers the config as it is now. Unlike
+    :func:`is_trusted` no override counts, so it can guard a new record."""
     entry = _load()["trusted"].get(_key(project_dir))
-    if not isinstance(entry, dict):
-        return False
-    return entry.get("hash") == config_hash(project_dir)
+    return isinstance(entry, dict) and entry.get("hash") == config_hash(project_dir)
 
 
 def is_recorded(project_dir: Path | None) -> bool:

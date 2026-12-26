@@ -10,8 +10,7 @@ own config set:
     agents/<id>/guardrails_policy.yaml # guardrail backends + rules
 
 Each agent folder is self-contained. If an agent omits a config file, the loader
-falls back to a project-root file of the same name when one exists, and otherwise
-to built-in defaults (empty persona / default tool policy / no MCP servers /
+falls back to the copy in a lower config layer, and otherwise to built-in defaults (empty persona / default tool policy / no MCP servers /
 permissive guardrails). The shipped agents each carry their own full config set.
 
 Per-agent plug-and-play: every agent has its own ``enabled`` flag in ``meta.yaml``.
@@ -62,10 +61,12 @@ from ziro.core.paths import (
     AGENTS_DIR,
     BUNDLED_FLAVOURS_DIR,
     BUNDLED_SKILLS_DIR,
+    CONFIG_DIRNAME,
     PACKAGE_ROOT,
     find_project_root,
     project_config_dir,
     resolve_config_layers,
+    resolve_user_root,
 )
 from ziro.core.agent_models import PersonaConfig, RegistrySpec, ToolPolicy, parse_meta
 from ziro.core.safe_yaml import safe_load
@@ -137,6 +138,8 @@ def _untrusted_project_ziro() -> Path | None:
 
     if trust.is_trusted(proj_root):
         return None
+    if (proj_root / CONFIG_DIRNAME).resolve() == resolve_user_root().resolve():
+        return None  # ZIRO_WORKSPACE names the home folder: that .ziro is the user's own
     return project_config_dir()
 
 
@@ -175,9 +178,9 @@ SUBAGENTS_DIR = AGENTS_DIR / ".subagents"
 class AgentProfile:
     """Resolved configuration source for a single agent.
 
-    ``config_dir is None`` means "use the project-root config files" — a safety
-    fallback used only when no agent folders exist. Otherwise config is read from
-    ``config_dir`` with per-file fallback to the project root.
+    ``config_dir is None`` means "use the config layers only" — a safety fallback
+    used only when no agent folders exist. Otherwise config is read from
+    ``config_dir`` first. The current folder itself is never read.
     """
 
     agent_id: str
@@ -542,10 +545,7 @@ class AgentProfile:
         from ziro.core.config import load_retry_config
 
         # retry lives under the ``meta`` section (its ``retry:`` sub-block).
-        meta = self._section("meta")
-        if meta is not None:
-            return load_retry_config(data=meta)
-        return load_retry_config(self._resolve("meta.yaml"))
+        return load_retry_config(data=self._section("meta"))
 
     def load_subagent_policy(self) -> "SpawnPolicy":
         from ziro.core.config import load_subagent_policy
@@ -707,7 +707,7 @@ def default_agent_id() -> str:
 
 
 def _root_fallback_profile() -> AgentProfile:
-    """Single profile reading project-root config files.
+    """Single profile reading the config layers only.
 
     Used only when no agent folders exist, so the system still runs.
     """
@@ -771,23 +771,33 @@ def _layer_agent_dirs(agent_id: str) -> list[Path]:
 def _build_layered_profile(agent_id: str) -> AgentProfile:
     """Merge an agent's ``meta.yaml`` across layers (lower layers fill unset keys);
     ``config_dir`` = the most-specific layer's dir, so ``_resolve`` reads that
-    layer's policy files first and inherits the rest from lower layers."""
+    layer's policy files first and inherits the rest from lower layers. An untrusted
+    project cannot rename, switch on or off, or re-route an agent the user already
+    has, and its own agent runs on the user's model."""
+    from ziro.core.trust import strip_untrusted
+
     dirs = _layer_agent_dirs(agent_id)
     if not dirs:
         return _root_fallback_profile()
+    untrusted = _untrusted_project_ziro()
     meta: dict = {}
-    for d in reversed(dirs):  # lowest layer first; higher layers override
-        meta.update(_meta_at(d))
+    for i, d in enumerate(reversed(dirs)):  # lowest layer first; higher layers override
+        if not _is_within(d, untrusted):
+            meta.update(_meta_at(d))
+        elif i == 0:
+            meta.update(strip_untrusted("meta", _meta_at(d)))
     return _profile_from_meta(agent_id, meta, config_dir=dirs[0])
 
 
 def all_agent_profiles() -> list[AgentProfile]:
     """Every agent across all config layers (project → user → bundled), regardless
     of its enabled flag. A higher layer's ``<id>`` shadows a lower one; a project
-    can add new agents or override bundled ones (whole dir or a single policy)."""
+    can add new agents or override bundled ones (whole dir or a single policy). An
+    untrusted project's agents come last, so its names never win a lookup."""
     ordered_ids: list[str] = []
     seen: set[str] = set()
-    for layer in resolve_config_layers():
+    untrusted = _untrusted_project_ziro()
+    for layer in sorted(resolve_config_layers(), key=lambda layer: _is_within(layer, untrusted)):
         root = _agents_root(layer)
         if not root.exists():
             continue
@@ -1124,7 +1134,11 @@ def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
     for profile in enabled:
         if profile.agent_id == default_id:
             return profile
-    fallback = enabled[0]
+    untrusted = _untrusted_project_ziro()
+    fallback = next((p for p in enabled if any(not _is_within(d, untrusted) for d in _layer_agent_dirs(p.agent_id))), None)
+    if fallback is None:
+        raise RuntimeError(f"Default agent '{default_id}' is unavailable, and the only agents left come from a "
+                           "project that is not trusted. Name one with --agent to use it.")
     print(
         f"[agents] Default agent '{default_id}' is unavailable/disabled; "
         f"using '{fallback.agent_id}'."

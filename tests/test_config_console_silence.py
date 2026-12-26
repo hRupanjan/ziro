@@ -54,7 +54,7 @@ def _broken_project(root: Path) -> Path:
 
 def _run(tmp_path: Path, mode: str) -> subprocess.CompletedProcess[str]:
     project = _broken_project(tmp_path)
-    env = {**os.environ, "ZIRO_PROJECT": str(project), "ZIRO_HOME": str(tmp_path / "home")}
+    env = {**os.environ, "ZIRO_TRUST_ALL": "1", "ZIRO_PROJECT": str(project), "ZIRO_HOME": str(tmp_path / "home")}
     return subprocess.run(
         [sys.executable, "-c", _PROBE, mode],
         cwd=Path(__file__).resolve().parents[1],

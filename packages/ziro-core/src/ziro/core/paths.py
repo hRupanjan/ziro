@@ -300,14 +300,18 @@ def skill_roots() -> list[Path]:
     Built on :func:`resolve_config_layers`; only existing dirs are returned. In a
     project → project + user + bundled; at a global root (no project ``.ziro``) →
     user + bundled only. The bottom-to-top model both the skills catalog and the
-    indexer walk: a project/user skill shadows a bundled one of the same id.
+    indexer walk: a project/user skill shadows a bundled one of the same id. An
+    untrusted project's root comes last, so its skills never replace another.
 
     Torch-free (a filesystem walk over the layer chain) — safe to import from the
     catalog and the torch-free TUI shell. If somehow no layer has a ``skills/``
     dir, falls back to the bundled ``SKILLS_DIR`` so callers always get a root.
     """
+    from ziro.core.agent_profiles import _is_within, _untrusted_project_ziro
+
+    untrusted = _untrusted_project_ziro()
     roots: list[Path] = []
-    for layer in resolve_config_layers():
+    for layer in sorted(resolve_config_layers(), key=lambda layer: _is_within(layer, untrusted)):
         r = BUNDLED_SKILLS_DIR if layer == PACKAGE_ROOT else layer / "skills"
         if r.is_dir():
             roots.append(r)

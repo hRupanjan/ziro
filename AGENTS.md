@@ -323,8 +323,11 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   From an untrusted project whole sections are ignored (`trust.DANGEROUS_SECTIONS`: anything that can widen
   permissions, read outside the project, or send data or a key to a URL; `tests/test_untrusted_project_gate.py`
   makes you classify a new section), its flavours never shadow a user or bundled one, it does not pick the
-  default agent, and the plugins it ships are off (`Plugin.untrusted_project`: even a remote MCP server needs consent).
-  `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`, which also covers shell and `tools.denylist` keys) and
+  default agent, and the plugins it ships are off (`Plugin.untrusted_project`: even a remote MCP server needs consent;
+  an "on" is stored per folder, `discovery._state_key`). Its agents, skills and plugin names come last, so they never replace
+  another one, and for an agent the user already has its `meta` is ignored. A config loader given no path returns the
+  defaults: never fall back to a file in the current folder (a cloned repo's root `hooks.yaml` ran that way).
+  `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`, which also covers shell, `tools` and `meta` keys) and
   the limits (`enabled`, depth/spawn/parallel/background caps, `timeout_s`, `auto_reinvoke`,
   `child_recursion_count_default`, `allowed_children` intersect, `denylist` union) only tighten (`trust.NARROW_KEYS`).
   Same for every `resources.*` key (`resources._resource` takes the min with a floor of 1, since `Queue(maxsize=0)` is unbounded, a bool towards off; a non-finite number

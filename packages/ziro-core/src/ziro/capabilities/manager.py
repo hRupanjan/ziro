@@ -265,9 +265,9 @@ def _write_config(path: Path, data: dict) -> None:
     from ziro.core.paths import find_project_root
 
     project = find_project_root()
-    trusted = project is not None and trust.is_trusted(project)
+    trusted = project is not None and trust.is_recorded_current(project)
     _write_yaml(path, data)
-    if trusted and project is not None and trust.is_recorded(project):
+    if trusted and project is not None:
         trust.record_trust(project)
 
 

@@ -153,12 +153,13 @@ LANGFUSE_HOST = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com")
 
 
 def _load_yaml_or_data(
-    path: str | Path | None, default_name: str, data: dict | None
+    path: str | Path | None, data: dict | None
 ) -> dict | None:
     """Shared read seam for the dual-read config loaders (config consolidation).
 
-    Returns the raw config dict, or ``None`` when no file exists (the caller then
-    substitutes its model default, preserving "missing file = default"). A
+    Returns the raw config dict, or ``None`` when no path is given or no file exists
+    (the caller then substitutes its model default). Never reads the current folder:
+    a cloned repo's root ``hooks.yaml`` would run before any trust check. A
     provided ``data`` (a pre-merged ``settings.yaml`` section) wins over any file
     and is deep-copied so a loader that mutates it in place (e.g. MCP token
     interpolation) never touches the caller's dict."""
@@ -166,8 +167,7 @@ def _load_yaml_or_data(
         import copy
 
         return copy.deepcopy(data)
-    p = Path(path) if path is not None else Path(default_name)
-    if not p.exists():
+    if path is None or not (p := Path(path)).exists():
         return None
     with p.open() as f:
         return yaml.safe_load(f) or {}
@@ -321,7 +321,7 @@ def load_agent_config(
 
     raw: object
     try:
-        raw = _load_yaml_or_data(path, "agent_config.yaml", data)
+        raw = _load_yaml_or_data(path, data)
     except yaml.YAMLError as exc:
         logger.warning("ignoring %s: %s", path or "agent_config.yaml", exc)
         raw = None
@@ -347,7 +347,7 @@ def load_mcp_config(
 
     from ziro.tools.mcp_models import McpSelector, validate_mcp
 
-    data = _load_yaml_or_data(path, "mcp_servers.yaml", data)
+    data = _load_yaml_or_data(path, data)
     if data is None:
         return McpSelector()
 
@@ -401,7 +401,7 @@ def load_tool_policy(
     from ziro.core.agent_models import ToolPolicy
     from ziro.schemas.lenient import validate_lenient
 
-    raw = _load_yaml_or_data(path, "tool_policy.yaml", data)
+    raw = _load_yaml_or_data(path, data)
     return validate_lenient(ToolPolicy, raw, source="settings.yaml[tools]")
 
 
@@ -414,7 +414,7 @@ def load_compaction_config(path: str | Path | None = None, *, data: dict | None 
     """
     from ziro.compaction.models import CompactionConfig
 
-    data = _load_yaml_or_data(path, "compaction_policy.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return CompactionConfig() if data is None else CompactionConfig(**data)
 
 
@@ -429,7 +429,7 @@ def load_attachment_config(path: str | Path | None = None, *, data: dict | None 
 
     from ziro.io.attachments import AttachmentConfig, _default_caps
 
-    data = _load_yaml_or_data(path, "attachment_policy.yaml", data)
+    data = _load_yaml_or_data(path, data)
     if data is None:
         return AttachmentConfig()
     data = dict(data)
@@ -463,7 +463,7 @@ def load_handoff_config(path: str | Path | None = None, *, data: dict | None = N
     """
     from ziro.handoff.models import HandoffConfig
 
-    data = _load_yaml_or_data(path, "handoff_policy.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return HandoffConfig() if data is None else HandoffConfig(**data)
 
 
@@ -483,7 +483,7 @@ def load_webfetch_config(
     """
     from ziro.webfetch.models import WebFetchConfig
 
-    merged = _load_yaml_or_data(path, "webfetch_policy.yaml", data) or {}
+    merged = _load_yaml_or_data(path, data) or {}
     if overrides:
         merged = {**merged, **overrides}
     return WebFetchConfig(**merged)
@@ -501,7 +501,7 @@ def load_websearch_config(
     """
     from ziro.websearch.models import WebSearchConfig
 
-    merged = _load_yaml_or_data(path, "websearch_policy.yaml", data) or {}
+    merged = _load_yaml_or_data(path, data) or {}
     if overrides:
         merged = {**merged, **overrides}
     return WebSearchConfig(**merged)
@@ -518,7 +518,7 @@ def load_agents_md_config(
     """
     from ziro.agents_md import AgentsMdConfig
 
-    merged = _load_yaml_or_data(path, "agents_md_policy.yaml", data) or {}
+    merged = _load_yaml_or_data(path, data) or {}
     if overrides:
         merged = {**merged, **overrides}
     return AgentsMdConfig(**merged)
@@ -533,7 +533,7 @@ def load_clarify_config(path: str | Path | None = None, *, data: dict | None = N
     """
     from ziro.clarify.models import ClarifyConfig
 
-    data = _load_yaml_or_data(path, "clarify_policy.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return ClarifyConfig() if data is None else ClarifyConfig(**data)
 
 
@@ -546,7 +546,7 @@ def load_system_info_config(path: str | Path | None = None, *, data: dict | None
     """
     from ziro.tools.system_info_models import SystemInfoConfig
 
-    data = _load_yaml_or_data(path, "system_info_policy.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return SystemInfoConfig() if data is None else SystemInfoConfig(**data)
 
 
@@ -559,7 +559,7 @@ def load_fs_config(path: str | Path | None = None, *, data: dict | None = None):
     """
     from ziro.fs.models import FsConfig
 
-    data = _load_yaml_or_data(path, "fs_policy.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return FsConfig() if data is None else FsConfig(**data)
 
 
@@ -645,7 +645,7 @@ def load_shell_config(
     from ziro.sandbox.config import SandboxConfig
     from ziro.tools.shell_models import ShellConfig
 
-    merged = _load_yaml_or_data(path, "shell_policy.yaml", data) or {}
+    merged = _load_yaml_or_data(path, data) or {}
     if overrides:
         merged = {**merged, **overrides}
     merged.pop("sandbox", None)
@@ -666,7 +666,7 @@ def load_voice_config(
     """
     from ziro.voice.models import VoiceConfig
 
-    merged = _load_yaml_or_data(path, "voice_policy.yaml", data) or {}
+    merged = _load_yaml_or_data(path, data) or {}
     if overrides:
         merged = {**merged, **overrides}
     return VoiceConfig(**merged)
@@ -683,7 +683,7 @@ def load_queue_config(path: str | Path | None = None, *, data: dict | None = Non
     """
     from ziro.queue.models import QueueConfig
 
-    data = _load_yaml_or_data(path, "queue_policy.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return QueueConfig() if data is None else QueueConfig(**data)
 
 
@@ -695,7 +695,7 @@ def load_hooks_config(path: str | Path | None = None, *, data: dict | None = Non
     """
     from ziro.hooks.models import HooksConfig
 
-    data = _load_yaml_or_data(path, "hooks.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return HooksConfig() if data is None else HooksConfig(**data)
 
 
@@ -708,7 +708,7 @@ def load_permissions_policy(path: str | Path | None = None, *, data: dict | None
     """
     from ziro.permissions.models import PermissionPolicy
 
-    data = _load_yaml_or_data(path, "permissions.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return PermissionPolicy() if data is None else PermissionPolicy(**data)
 
 
@@ -720,7 +720,7 @@ def load_memory_config(path: str | Path | None = None, *, data: dict | None = No
     """
     from ziro.memory.models import MemoryConfig
 
-    data = _load_yaml_or_data(path, "memory_policy.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return MemoryConfig() if data is None else MemoryConfig(**data)
 
 
@@ -733,7 +733,7 @@ def load_subagent_policy(path: str | Path | None = None, *, data: dict | None = 
     """
     from ziro.subagents.models import SpawnPolicy
 
-    data = _load_yaml_or_data(path, "subagent_policy.yaml", data)
+    data = _load_yaml_or_data(path, data)
     return SpawnPolicy() if data is None else SpawnPolicy(**data)
 
 
@@ -750,8 +750,7 @@ def load_modes_config(path: str | Path | None = None, *, data: dict | None = Non
 
     source = "settings.yaml[modes]"
     if data is None:
-        p = Path(path) if path is not None else Path("modes_policy.yaml")
-        if not p.is_file():
+        if path is None or not (p := Path(path)).is_file():
             return ModesConfig(enabled=False)
         source = p.name
         try:

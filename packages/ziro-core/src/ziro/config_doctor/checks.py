@@ -302,9 +302,8 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
         effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
-    issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
-    issues += _untrusted_key_issues(f, ctx, parsed, "shell", doc.get("shell"), ("shell",))
-    issues += _untrusted_key_issues(f, ctx, parsed, "tools", doc.get("tools"), ("tools",))
+    for section in ("subagents", "shell", "tools", "meta"):
+        issues += _untrusted_key_issues(f, ctx, parsed, section, doc.get(section), (section,))
     issues += _nested_sandbox_issues(f, parsed, doc.get("shell"), ("shell",))
     issues += _sandbox_template_issues(f, parsed, doc.get("sandbox"), ("sandbox",))
     effective = _effective_sandbox_issue(f, ctx, parsed, doc.get("sandbox"))
