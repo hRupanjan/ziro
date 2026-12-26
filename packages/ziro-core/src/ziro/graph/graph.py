@@ -96,10 +96,10 @@ def _build_compaction_node(
     from ziro.compaction.summarizer import make_summarizer
     from ziro.compaction.tokenizer import count_tokens
     from ziro.compaction.window import resolve_context_window
-    from ziro.core.config import get_default_model, get_summary_llm
+    from ziro.core.config import get_default_model, get_default_provider, get_summary_llm
     from ziro.graph.nodes import BASE_SYSTEM, skill_discovery_wording
 
-    _prov = provider or profile.provider
+    _prov = provider or profile.provider or get_default_provider(secret_store)
     model = model or profile.model or get_default_model(_prov)
     window = resolve_context_window(model, cfg, _prov)
 
@@ -199,7 +199,7 @@ def _extraction_llm(
     from ziro.llm.model_tiers import resolve_model_token
     from ziro.llm.registry import build_adapter
 
-    active_provider = provider or profile.provider
+    active_provider = provider or profile.provider or get_default_provider(secret_store)
     active_model = model or profile.model or get_default_model(active_provider)
     ref = cfg.extract_model
     if ref is None:
@@ -209,7 +209,7 @@ def _extraction_llm(
         pair_model = ref.model
     return build_adapter(
         pair_provider,
-        model=resolve_model_token(pair_model, pair_provider or get_default_provider()) or pair_model,
+        model=resolve_model_token(pair_model, pair_provider) or pair_model,
         max_tokens=cfg.reflect_max_tokens,
         # Extraction is a short structured task: with the default effort a reasoning
         # model spends the whole output cap thinking and replies with nothing.
@@ -578,9 +578,9 @@ def build_graph(
     # compaction's master flag is off (it bounds a single oversized ToolMessage
     # regardless). When enabled, tighten it to the model's window via
     # ``resolve_tool_message_cap`` so a big tool dump scales per-model.
-    from ziro.core.config import get_default_model
+    from ziro.core.config import get_default_model, get_default_provider
 
-    _prov = provider or profile.provider
+    _prov = provider or profile.provider or get_default_provider(secret_store)
     _model = model or profile.model or get_default_model(_prov)
     _compaction_cfg = profile.load_compaction_config()
     if _compaction_cfg.enabled:

@@ -105,7 +105,7 @@ shim_body() {
   local name="$1"
   cat <<SHIM
 #!/bin/sh
-ZIRO_ROOT="\${ZIRO_HOME:-$ZIRO_HOME}"
+ZIRO_ROOT="$ZIRO_HOME"
 ZIRO_VER="\$(cat "\$ZIRO_ROOT/current" 2>/dev/null)"
 ZIRO_EXE="\$ZIRO_ROOT/versions/\$ZIRO_VER/bin/$name"
 if [ -z "\$ZIRO_VER" ] || [ ! -x "\$ZIRO_EXE" ]; then

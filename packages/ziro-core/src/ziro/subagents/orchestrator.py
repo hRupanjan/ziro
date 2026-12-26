@@ -979,7 +979,8 @@ async def run_subagent(
     route = route or cfg.get("route")
     # A parent-chosen route (already validated by the spawn tool) moves the child
     # to that instance and runs the model the check saw.
-    active_provider = route.instance if route is not None else (cfg.get("provider") or get_default_provider())
+    active_provider = route.instance if route is not None else (
+        cfg.get("provider") or get_default_provider(getattr(spawn_ctx, "secret_store", None)))
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
     # F45 phase 5: an SDK-supplied prebuilt graph runs in place of a ziro-compiled one. Depth, caps,
     # allowlist and the ceiling still apply; the graph is bound already, so it has one candidate and no model.

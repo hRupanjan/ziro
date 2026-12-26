@@ -346,10 +346,10 @@ ziro plugin install acme:some-plugin
 ziro plugin list
 ziro plugin validate ./my-plugin --strict   # exit 1 on errors (and on warnings with --strict)
 
-python -m ziro_cli.cli.manage_agents list
-python -m ziro_cli.cli.manage_agents add my-agent --name "My Agent"
-python -m ziro_cli.cli.manage_agents set-model my-agent anthropic/claude-sonnet-4-5
-python -m ziro_cli.cli.manage_agents add-subagent my-scout --namespaces rag --skills deep-research
+ziro agents list
+ziro agents add my-agent --name "My Agent"
+ziro agents set-model my-agent anthropic/claude-sonnet-4-5
+ziro agents add-subagent my-scout --namespaces rag --skills deep-research
 ```
 
 Agents resolve their config **most-specific-first** across three roots:

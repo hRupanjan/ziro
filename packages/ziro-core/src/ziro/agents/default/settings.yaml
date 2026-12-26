@@ -5,7 +5,6 @@ meta:
     a task needs, and reflects as it works.
   enabled: true
   model: ${PLANNING_MODEL}
-  provider: openrouter
   retry:
     enabled: true
     max_attempts: 3

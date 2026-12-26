@@ -21,6 +21,7 @@ from ziro.state.fileio import atomic_write_text
 
 if TYPE_CHECKING:
     from ziro.llm.models import ProviderSpec
+    from ziro.secrets import SecretStore
 
 # The global default-provider selector, and each provider's key/model env names.
 # This is the config-free single source of truth the wizard AND config read.
@@ -104,11 +105,16 @@ def _known_providers() -> "dict[str, ProviderSpec]":
     return _PROVIDERS
 
 
-def default_provider() -> str:
+def default_provider(secret_store: "SecretStore | None" = None) -> str:
     """The global default provider from env; unknown → openrouter (never crash).
-    A label registered as a custom provider (Task 4) counts as known."""
-    p = os.environ.get(DEFAULT_PROVIDER_ENV, "openrouter")
-    return p if p in _known_providers() else "openrouter"
+    A label registered as a custom provider (Task 4) counts as known. Unset: the first
+    built-in provider whose key ``secret_store`` (None: the process default) holds."""
+    from ziro.secrets import get_secret
+
+    p = os.environ.get(DEFAULT_PROVIDER_ENV)
+    if p:
+        return p if p in _known_providers() else "openrouter"
+    return next((name for name, env in PROVIDER_ENV.items() if get_secret(env["key"], secret_store)), "openrouter")
 
 
 def user_env_path() -> Path:

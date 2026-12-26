@@ -140,6 +140,7 @@ def test_console_flow_first_run(iso, monkeypatch):
     async def fake_check(provider, key, *, transport=None):
         return "ok"
 
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)  # conftest's placeholder: any key skips the wizard
     monkeypatch.setattr(prompts, "check_provider_key", fake_check)
     monkeypatch.setattr(prompts, "_load_console_models", lambda p: [])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": "sk-or-console")

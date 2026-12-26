@@ -68,8 +68,9 @@ def _consent_for(args: argparse.Namespace, verb: str = "Install"):
             ans = input(f"{verb}? [Y/n] ").strip().lower()
             return "install" if ans in ("", "y", "yes") else "cancel"
         ans = input(f"Approve?  {verb.lower()} / safe / cancel  [{verb.lower()}]: ").strip().lower()
-        return {"": "install", "install": "install", "trust": "install", "safe": "safe_only",
-                "safe-only": "safe_only", "cancel": "cancel"}.get(ans, "install")
+        # anything not listed ("n", "no", a typo) cancels: only a clear yes trusts the plugin
+        return {"": "install", "install": "install", "trust": "install", "y": "install", "yes": "install",
+                "safe": "safe_only", "safe-only": "safe_only"}.get(ans, "cancel")
 
     return consent
 
