@@ -159,8 +159,8 @@ are the ones that change what gets built or when:
 | 9 | Keys for ACP users? | **Decided 2026-12-26:** through core's `SecretStore` protocol; the store never moves to core |
 | 10 | SDK tool named like a built-in? | **Decided 2026-12-26:** an error when the agent is constructed. `replace=` swaps a file, web or `search_rag` tool on purpose |
 | 11 | Another ziro as a child? | **Decided 2026-12-26:** not in F56; #299 |
-| 12 | F56: which settings and sign-in does a harness use? | **Decided 2026-12-26:** the user's current ones or a named profile, any number per harness |
-| 13 | F49: an editor opens a subfolder of a project. Which workspace? | The project, as in the CLI (ACP spec, decision 8). A subfolder does not become a workspace |
+| 12 | F56: which settings and sign-in does a harness use? | **Decided 2026-12-26:** the user's current ones or a named profile, any number per harness. The harness's own program signs in, as in T3 Code |
+| 13 | F49: an editor opens a subfolder of a project. Which workspace? | **Decided 2026-12-26:** the project, as in the CLI (ACP spec, decision 8). A subfolder does not become a workspace |
 
 ## 6. Before building any item
 

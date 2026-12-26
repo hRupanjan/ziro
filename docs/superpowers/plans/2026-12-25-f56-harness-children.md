@@ -45,7 +45,7 @@ No product code. Settles the unknowns that could change the design.
 - Create: `docs/superpowers/specs/<date>-harness-srt-findings.md`
 
 - [ ] **Step 1: Long-lived stdio through `srt`.** Run the fake agent under `srt --settings ... --` with the settings `render_srt_settings` gives for a normal policy. Send `initialize`, `session/new` and two prompts. Record: do both directions stream without buffering; does closing stdin end it; does killing the process group leave anything.
-- [ ] **Step 2: Real harnesses.** For each one installed on the machine: version, program name, whether it starts under `srt`, the domains it needs, the narrowest directories it must write, every path in them that can run code or change its behaviour (settings, hooks, plugins, skills, commands, agents, MCP servers, instruction files) and its workspace equivalents, whether it still works with those read-only, and whether its own command sandbox works inside `srt`. Also check that `srt` on Linux blocks creating a denied path that does not exist yet; if it does not, stop and report, because the preset denies would not hold. Run that check with **two sandboxes that overlap** as well: `srt` puts a stub on the host for an absent denied path and deletes it on exit, and its source says that this detaches the mount in any other sandbox that still runs. For each harness find the variable that moves its home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, ...) and check that two directories hold two sign-ins side by side (on macOS the sign-in may be in the keychain), that the harness then leaves its default directory alone, and that it also runs on the user's own directory with the denies in place. Use a machine where `srt` starts: Ubuntu's AppArmor rule on user namespaces blocks it. Use a throwaway repository and one small prompt. Ask the owner before spending on a paid account.
+- [ ] **Step 2: Real harnesses.** For each one installed on the machine: version, program name, whether it starts under `srt`, the domains it needs, the narrowest directories it must write, every path in them that can run code or change its behaviour (settings, hooks, plugins, skills, commands, agents, MCP servers, instruction files) and its workspace equivalents, whether it still works with those read-only, and whether its own command sandbox works inside `srt`. Also check that `srt` on Linux blocks creating a denied path that does not exist yet; if it does not, stop and report, because the preset denies would not hold. Run that check with **two sandboxes that overlap** as well: `srt` puts a stub on the host for an absent denied path and deletes it on exit, and its source says that this detaches the mount in any other sandbox that still runs. For each harness find the variable that moves its home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, ...) and its `login`, `logout` and `status` commands, and check that two directories hold two sign-ins side by side. Known on 2026-12-26 on Linux: `claude auth status` and `codex login status` exit with 0 for a signed-in home and 1 for an empty one; Codex needs the directory to exist. T3 Code's source says that Claude names its macOS keychain entry after the directory and that a second Codex home needs file storage (`auth.json`): confirm both, and that a child inside `srt` can use a keychain sign-in. Check also that the harness then leaves its default directory alone, and that it also runs on the user's own directory with the denies in place. Use a machine where `srt` starts: Ubuntu's AppArmor rule on user namespaces blocks it. Use a throwaway repository and one small prompt. Ask the owner before spending on a paid account.
 - [ ] **Step 3: SDK check.** Against the installed 1.1 wheel, confirm the signatures of `connect_to_agent`, `initialize`, `new_session`, `prompt`, `cancel` and the `Client` protocol, and what happens to a pending `prompt` when the stream closes. Set the stream limit explicitly; asyncio's default is 64 KB.
 - [ ] **Step 4: Decide.** Step 1 failing stops the plan: report to the owner. A harness failing in Step 2 is left out of the presets (spec decision 7).
 - [ ] **Step 5: Commit** `docs(f56): harness and srt findings` with the fake agent.
@@ -67,6 +67,9 @@ class HarnessSpec(BaseModel):
     command: list[str] = Field(min_length=1)
     home: str = ""                      # the user's own directory, e.g. ~/.claude
     home_env: str = ""                  # the variable that moves it; empty: only the profile `current`
+    login: list[str] = []               # the program's own commands; status: exit 0 means signed in
+    logout: list[str] = []
+    status: list[str] = []
     env_passthrough: list[str] = []
     allowed_domains: list[str] = []
     state_dirs: list[str] = []          # absolute, ~ or {home}
@@ -86,13 +89,15 @@ harness_error: str | None = None        # set when the declaration is unusable
 PRESETS: dict[str, HarnessSpec]
 def harness_spec(harness: str, policy: SpawnPolicy) -> HarnessSpec | None: ...
 
-# profiles.py; a named profile is a directory below resolve_user_root() / "harnesses" / harness
+# profiles.py; store: resolve_user_root() / "harnesses" / "profiles.json", {harness: {name: {"home": str, "made_by_ziro": bool}}},
+# written with file_lock and atomic_write_json (state/fileio.py) as core/trust.py does; an unreadable file is an error, not an empty store
 CURRENT = "current"
 @dataclass(frozen=True)
 class ProfileHome: path: Path | None; env: dict[str, str]     # env: home_env when it must be set, else empty
-def add_profile(harness: str, name: str) -> Path: ...         # mode 0700; ValueError on a bad or taken name
+def add_profile(harness: str, spec: HarnessSpec, name: str, *, home: Path | None = None) -> Path: ...   # own directory: mode 0700; ValueError on a bad or taken name or directory
 def list_profiles(harness: str) -> list[str]: ...             # `current` first
-def remove_profile(harness: str, name: str) -> None: ...      # never `current`, never through a symlink
+def remove_profile(harness: str, name: str) -> None: ...      # never `current`; deletes a directory only when made_by_ziro, never through a symlink
+def signed_in(spec: HarnessSpec, home: ProfileHome) -> bool | None: ...   # exit code of `status` in the child's environment, 30 s; None: unknown
 def resolve_profile(harness: str, spec: HarnessSpec, name: str) -> ProfileHome: ...   # ValueError: unknown
 def with_home(spec: HarnessSpec, home: ProfileHome) -> HarnessSpec: ...               # fills in {home}
 ```
@@ -108,10 +113,16 @@ def with_home(spec: HarnessSpec, home: ProfileHome) -> HarnessSpec: ...         
   - `test_current_profile`: `home_env` unset gives `home` and an empty `env`; set by the user, it gives that directory; set to `/`, the home directory, ziro's user root or a relative path, it is refused.
   - `test_named_profile`: its own directory, `home_env` set to it. `test_unknown_profile_names_the_add_command`. `test_profile_on_a_harness_without_home_env`: refused.
   - `test_profile_names`: `current`, `..`, `A`, `a/b` and an empty name are refused.
-  - `test_profile_commands`: add prints the sign-in line and starts nothing; list shows `current` first; remove asks, removes on yes, and refuses `current`.
+  - `test_add_with_home`: an existing directory is used as it is; `/`, the home directory, ziro's user root, the workspace, a relative path and a missing directory are refused.
+  - `test_profile_store`: two writers at once lose nothing; a damaged file is an error and stays as it is.
+  - `test_profile_commands`, with a fake program: `add` starts `login` with `home_env` set and the terminal's own streams; it does not when `status` exits with 0; without a terminal it prints the command. Words after `--` reach the program. The exit code of `login` is passed on.
+  - `test_login_reads_no_credentials`: the fake program writes `auth.json` with mode 000; every command still works.
+  - `test_status_uses_the_child_environment`: `ANTHROPIC_API_KEY` is exported and the fake program does not see it.
+  - `test_list_shows_status`: `signed in`, `signed out` and `unknown`, `current` first.
+  - `test_remove`: asks; deletes a directory ziro made, keeps one given with `--home`. `logout` and `remove` refuse `current`.
   - `test_doctor_findings`: an unknown profile, ignored keys (`tools`, `model`, `skills`, `response_format`), unknown harness, program not found, `require_sandbox: false`, an untrusted file, a state directory with no `deny_write` below it, and a `template` sandbox launcher.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Trust: add `harnesses` to `DANGEROUS_KEYS["subagents"]`, `harness_children` to `NARROW_KEYS["subagents"]`, `{"require_sandbox": True}` to `TIGHTEN_ONLY_VALUES` under `subagents`. Check that `narrow_untrusted` and `strip_untrusted` both run for that section. Presets hold only what Task 1 confirmed, each with its date in a comment.
+- [ ] **Step 3: Implement.** Trust: add `harnesses` to `DANGEROUS_KEYS["subagents"]`, `harness_children` to `NARROW_KEYS["subagents"]`, `{"require_sandbox": True}` to `TIGHTEN_ONLY_VALUES` under `subagents`. Check that `narrow_untrusted` and `strip_untrusted` both run for that section. Presets hold only what Task 1 confirmed, each with its date in a comment. `login` and `logout` run the argv directly, without a shell, with the user's own environment plus `home_env` (a sign-in needs the display and the browser), and inherit the terminal; nothing is captured or logged. They are plain CLI commands: the TUI only shows the text that names them.
 - [ ] **Step 4: Run, expect PASS.** Run `ziro schema --write`.
 - [ ] **Step 5: Commit** `feat(subagents): declare harness children and their profiles (F56)`
 
@@ -210,6 +221,7 @@ class HarnessProcess:
   - `test_symlink_in_state_dir_refused`: a `deny_write` path, or a directory above it inside the state directory, is a symlink.
   - `test_kill_leaves_no_invalid_config`: after SIGKILL no empty `settings.local.json` is left.
   - `test_program_in_a_write_root_refused`: also when only the resolved target lies there.
+  - `test_symlinked_home`: `~/.claude` is a link to a dotfiles directory: `home_env` keeps the path as written, the policy has the resolved one.
   - `test_profiles_are_separate`, under `srt`: a child on `work` writes its own directory and can read neither profile `private` nor the user's own directory.
   - `test_stderr_is_bounded`: 10 MB on stderr does not block the child or grow the file past the cap.
   - `test_missing_program`: the refusal holds the install hint.
@@ -247,7 +259,7 @@ MAX_LINE_BYTES = 8 * 1024 * 1024
   - `test_initialize_advertises_nothing`: no `fs`, no `terminal`; `session/new` has the workspace and an empty `mcpServers`.
   - `test_stop_reasons`: the table of spec 4.5.
   - `test_environment_is_scrubbed`: the fake agent reports its environment; `OPENROUTER_API_KEY` and `ZIRO_HOME` are absent, a name in `env_passthrough` is present.
-  - `test_auth_required_message`, `test_wrong_protocol_version`, `test_initialize_timeout`.
+  - `test_auth_required_message` (names harness, profile and the `login` command), `test_wrong_protocol_version`, `test_initialize_timeout`.
   - `test_broken_agents`: exits at once, garbage on stdout, a 50 MB line, a stream closed in mid prompt. Each gives one `error` with a readable cause within the limit.
   - `test_unadvertised_client_call_rejected`: `fs/read_text_file` from the agent gets `-32601`.
   - `test_nothing_left_running`, as Review Focus 3, on Linux, macOS and Windows with `require_sandbox: false`.

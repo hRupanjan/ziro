@@ -226,6 +226,9 @@ harnesses:
     allowed_domains: [api.anthropic.com]
     home: ~/.claude                # where `current` lives
     home_env: CLAUDE_CONFIG_DIR    # the variable that moves it
+    login: [claude, auth, login]
+    logout: [claude, auth, logout]
+    status: [claude, auth, status] # exit 0: signed in
     state_dirs: ["{home}"]
     deny_write:
       - "{home}/settings.json"
@@ -254,27 +257,55 @@ The paths shown are candidates; plan Task 1 confirms each preset's lists.
 
 **Profiles.** Each harness can have several, each with its own sign-in, settings
 and history. The agent file names one, so two agent files can use the same harness
-with two accounts. The model never chooses a profile.
+with two accounts. The model never chooses a profile. The design follows T3 Code
+(owner's request, 2026-12-26): a profile is a name for a home directory, and the
+harness's own program does the signing in.
 
 - `current`, the default, is the user's own setup: the directory in `home_env` if
   the user has set that variable, else `home`. No extra sign-in.
-- A named profile is the directory `<user root>/harnesses/<id>/<name>/`. Its
-  existence is the whole registration, so there is no second list to keep in step.
+- A named profile is an entry in `<user root>/harnesses/profiles.json`: a name and a
+  directory. Without `--home` ziro makes `<user root>/harnesses/<id>/<name>/`. With
+  it, a directory that the user already signed in with is used as it is, for example
+  `~/.claude_personal`. The file is ziro's own and only in the user root, so a
+  project cannot add or redirect a profile.
 
 ```
-ziro harness profile add claude-code work      # creates it, prints how to sign in
-ziro harness profile list [claude-code]
-ziro harness profile remove claude-code work   # asks first; deletes sign-in and history
+ziro harness profile add claude-code work                          # new directory, then sign in
+ziro harness profile add claude-code personal --home ~/.claude_personal
+ziro harness profile list                                          # name, directory, signed in or not
+ziro harness profile login claude-code work                        # again, or with another account
+ziro harness profile logout claude-code work
+ziro harness profile remove claude-code work
 ```
 
-- `add` prints one line that starts the harness's own program with `home_env` set.
-  Ziro does not sign in for the user.
-- A name is lower-case letters, digits, `-` and `_`; `current` is reserved. An
-  unknown profile refuses the child and names the `add` command. A harness without
-  `home_env` has only `current`.
+**Signing in is the harness's work.** `login` runs the program's own command, such
+as `claude auth login`, in the user's terminal with `home_env` set, and waits. The
+browser, codes, API keys, single sign-on and storage are all its business. Ziro
+passes no code on, reads no credential file and stores nothing; it only looks at the
+exit code of `status`. Words after `--` go to the login command, for example
+`-- --console` for Claude or `-- --device-auth` for Codex on a remote machine.
+
+- `add` starts the sign-in at once, unless `status` says that the directory is
+  signed in already. Without a terminal it prints the `login` command instead.
+- `status` runs in the environment a child gets (4.6), so a key exported in the
+  user's shell does not count as a sign-in the child will not have.
+- A harness without `login` or `status` in its preset shows `unknown`, and `login`
+  prints the directory and the variable to use.
+- `remove` deletes the entry. It deletes the directory only if ziro made it, and
+  asks first; a directory given with `--home` stays.
+- `logout` and `remove` refuse `current`: that sign-in belongs to the user's own
+  harness. `login` with `current` is allowed.
+- Two names for one directory share one sign-in; `list` shows the directory, so this
+  is visible. A child that is running when its sign-in changes may fail.
+- A name is lower-case letters, digits, `-` and `_`. An unknown profile refuses the
+  child and names the `add` command. A harness without `home_env` has only `current`.
 - Harness and profile are shown together, for example `claude-code/work`: in the
   menu, in the child's label on every permission prompt, in the record and in the
   trace.
+
+Only `home_env` moves a profile, never `HOME`: a changed `HOME` hides the macOS
+keychain. The variable gets the path as it was written, since the keychain entry is
+named after it; the sandbox policy uses the resolved one.
 
 ### 4.5 The ACP backend
 
@@ -288,8 +319,9 @@ says what to install.
 2. `initialize` with no client capabilities: no `fs`, no `terminal`. The
    harness uses the disk, inside the sandbox. A protocol version other than 1
    is refused. 60 s limit.
-3. If it answers "authentication required", the run ends with `<harness> is not
-   signed in. Run it once yourself and sign in.` Ziro never starts a login.
+3. If it answers "authentication required", the run ends with `<harness>/<profile> is
+   not signed in. Run: ziro harness profile login <harness> <profile>`. A child never
+   starts a login.
 4. `session/new` with the workspace and no MCP servers.
 5. `session/prompt`. `agent_message_chunk` text is collected; the text after the
    last tool call is the result. Tool titles become progress lines.
@@ -343,15 +375,15 @@ ordinary tool result, with the same caps and guards as today.
   `.mcp.json`). A harness that cannot run with its config read-only gets no preset. A single file outside
   the state directories, such as `~/.claude.json`, is never added as a root.
 - **Which profile.** `{home}` is the directory of the chosen profile (4.4). With a
-  named one, ziro sets `home_env`, and the policy opens exactly that path under the
-  user root, supplied by code. Other profiles and the user's own directory cannot be
-  read, so one account's sign-in does not reach the other. With `current`, ziro
-  passes `home_env` on only if the user had set it. A path from that variable must
-  pass the checks for state directories.
-- **What `current` costs.** The user's own harness reads that directory later, so a
-  file the deny list misses matters there and does not in a named profile. The docs
-  say so. If a harness cannot run on `current` under these rules, the refusal says to
-  add a profile.
+  named one, ziro sets `home_env`, and the policy opens exactly that path, supplied by
+  code, also when it lies under the user root. The directories of the harness's other
+  profiles and of `current` join `deny_read`, except one that is the same directory, so one account's sign-in does not reach
+  the other. With `current`, ziro passes `home_env` on only if the user had set it.
+  Every profile directory must pass the checks for state directories.
+- **What a directory of the user's costs.** With `current` or `--home`, the user's own
+  harness may read that directory later, so a file the deny list misses matters there.
+  It does not in a directory that ziro made. The docs say so. If a harness cannot run
+  on `current` under these rules, the refusal says to add a profile.
 - **Denied paths exist before the start.** Ziro creates the absent ones, empty, and
   refuses to start if one is a symlink. For an absent path `srt` makes a temporary
   stub, and when one of two overlapping sandboxes exits, the other one loses its
@@ -413,6 +445,8 @@ A fake ACP agent (a small script on the SDK) replaces the real harnesses.
 - A provider key in ziro's environment is not in the child's.
 - Profiles: two agent files on one harness use two directories, neither can read the
   other, and `current` follows the user's own variable.
+- Signing in, with a fake program: it gets the terminal and the right directory, ziro
+  opens no file in there, and an exported key does not make a profile signed in.
 - Broken agents: exits at once, never answers, prints garbage, sends a 50 MB
   message, wrong protocol version.
 - Under `srt` on Linux: a write outside the roots fails and the workspace write
@@ -446,4 +480,4 @@ A fake ACP agent (a small script on the SDK) replaces the real harnesses.
 | 6 | A trusted project may define `harnesses` | Yes, as it may already define hooks |
 | 7 | If Task 1 shows a harness cannot run inside `srt` | Ship the others; document that one as `require_sandbox: false` only |
 | 8 | Another ziro as a child | **Decided 2026-12-26:** not here; [#299](https://github.com/hRupanjan/ziro/issues/299) |
-| 9 | Which settings and sign-in does a harness use? | **Decided 2026-12-26:** the user's current ones or a named profile; any number per harness (4.4) |
+| 9 | Which settings and sign-in does a harness use? | **Decided 2026-12-26:** the user's current ones or a named profile; any number per harness. Modelled on T3 Code: the harness's own program signs in (4.4) |

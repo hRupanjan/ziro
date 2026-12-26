@@ -492,4 +492,4 @@ One optional callable in `configurable`, `read_text_override`, set by
 | 5 | Untrusted project | Limited run plus a notice; no trust prompt in the editor |
 | 6 | F50 | Do not build; close #206 with a link here. If unsaved buffers matter, build reads only |
 | 7 | ACP v2 | Wait until it is stable |
-| 8 | An editor opens a subfolder of a ziro project | The project is the workspace, as in the CLI (4.4). Changed on 2026-12-26 after the owner asked whether a second workspace is needed: it is not |
+| 8 | An editor opens a subfolder of a ziro project | **Decided 2026-12-26:** the project is the workspace, as in the CLI (4.4). The subfolder does not become a second one |
