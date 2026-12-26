@@ -1,0 +1,739 @@
+/* The story: hero, scenes and the closing mark. Three layouts, one markup.
+
+   Flow   The default. Words, drawing, panel, one after another, all finished.
+          Reduced motion, no JavaScript, tiny windows and the pause button.
+   Long   Motion is on. Each scene is a frame that sticks to the window while its
+          section scrolls past, so the scroll position can drive it. Sections
+          overlap by one handover, where a scene gives way to the next. The
+          sticking is plain CSS, so anchors, reload and the back button work
+          without help and nothing takes over scrolling.
+   Side   Words beside the drawing instead of above it.
+
+   A drawing is always sized from the width AND the height that are really there.
+   Heights use svh, the window with the browser bar shown, so nothing is cut when
+   the bar is there and nothing jumps when it leaves. */
+
+.story {
+  position: relative;
+  --gap: 18px;
+}
+
+.cell {
+  position: relative;
+  width: min(100%, 640px, calc((100svh - 32px) * 640 / 600));
+  aspect-ratio: 640 / 600;
+  margin-inline: auto;
+  container-type: inline-size;
+}
+.gimbal {
+  font-size: 1cqw;
+}
+.gimbal svg {
+  /* The pins reach a hair past the edge of their ring's own box. */
+  overflow: visible;
+}
+main {
+  /* The empty corners of a turning ring's box may pass the window's edge. The ring
+     does not. */
+  overflow-x: clip;
+}
+
+.hero h1,
+.close h2 {
+  font-size: clamp(42px, min(6vw, 11svh), 88px);
+  letter-spacing: -0.045em;
+  line-height: 0.96;
+}
+.hero p,
+.chapter .words p {
+  margin: 24px 0 0;
+  max-width: 34ch;
+  font-size: clamp(18px, 1.4vw, 20px);
+  line-height: 1.45;
+  color: #a9aea5;
+}
+.hero .install-note {
+  max-width: none;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.hero {
+  padding-top: clamp(12px, 2.4svh, 72px);
+}
+@media (max-width: 639.98px) {
+  .hero p:not(.install-note) {
+    max-width: none;
+    margin-top: 14px;
+    font-size: 16px;
+    line-height: 1.4;
+    text-wrap: balance;
+  }
+  .hero .install-note,
+  .close .install-note {
+    margin-top: 10px;
+    font-size: min(13px, calc((100vw - 40px) / 27.7));
+  }
+  .hero .install {
+    margin-top: 20px;
+  }
+}
+
+.chapter {
+  padding-top: 112px;
+}
+.chapter .words {
+  margin-bottom: 28px;
+}
+.stage {
+  display: contents;
+  font-size: 13px;
+}
+.stage > .art {
+  width: min(100%, 640px, calc((100svh - 32px) * 640 / 600));
+  margin-inline: auto;
+}
+.stage > .panel {
+  width: 100%;
+  max-width: 580px;
+  margin: var(--gap) auto 0;
+  font-size: min(15px, calc((100vw - 40px) / 24.2));
+}
+.steer .tui {
+  font-size: clamp(11.5px, 1.35vw, 18px);
+}
+.run {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .choice {
+    min-height: 44px;
+  }
+}
+@media (max-width: 699.98px) {
+  /* No room for two columns of text: the abandoned plan keeps its line and dots
+     and loses its words. */
+  .steer .lanes {
+    --lane: 2.6em;
+  }
+  .lanes .ghost {
+    width: 0;
+    overflow: visible;
+    color: transparent;
+  }
+  .steer .tui-model {
+    display: none;
+  }
+}
+
+/* ---------- side by side ---------- */
+
+@media (min-width: 900px), (min-width: 640px) and (max-height: 599.98px) {
+  .shell {
+    /* Leaves the edge free for the scene marker. */
+    padding-inline: 48px;
+  }
+  .story {
+    margin-top: -76px;
+    --drop: 95px;
+    --grow: 0.12;
+    --art: min(100%, calc((100svh - 268px) * 640 / 600));
+  }
+  .plate {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    grid-template-rows: 1fr auto 22px 168px 1fr;
+    column-gap: clamp(24px, 4vw, 72px);
+  }
+  .hero {
+    padding: 0;
+  }
+  .hero .plate {
+    grid-template-rows: auto;
+  }
+  .hero .words {
+    grid-area: 1 / 1;
+    min-height: 100svh;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding-block: 84px 24px;
+  }
+  .rig {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .rig .plate {
+    height: 100svh;
+  }
+  .rig .cell,
+  .stage > .art {
+    grid-area: 2 / 2;
+    width: var(--art);
+  }
+  .chapter .words {
+    grid-area: 1 / 1 / -1 / 1;
+    align-self: center;
+    margin: 0;
+  }
+  .stage > .panel {
+    grid-area: 4 / 2;
+    align-self: start;
+    margin-top: 0;
+    font-size: 15px;
+  }
+  .rig .g-tilt {
+    transform: translateY(var(--drop)) scale(calc(1 + var(--grow)));
+  }
+  .steer .plate {
+    display: block;
+  }
+  .steer .words {
+    margin-bottom: clamp(16px, 5svh, 56px);
+  }
+}
+/* Not tall enough to stack a panel under the drawing: it goes under the words. */
+@media (min-width: 640px) and (max-height: 599.98px), (min-width: 900px) and (max-height: 719.98px) {
+  .story {
+    /* Clear of the navigation. */
+    --drop: 26px;
+    --grow: -0.08;
+    --art: min(52vw, calc((100svh - 40px) * 640 / 600));
+  }
+  .plate {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 1fr auto 18px auto 1fr;
+    column-gap: 28px;
+  }
+  .hero .plate {
+    grid-template-columns: minmax(0, 1fr) var(--art);
+  }
+  .rig .cell,
+  .stage > .art {
+    grid-area: 1 / 2 / -1 / 2;
+    align-self: center;
+  }
+  .chapter .words {
+    grid-area: 2 / 1;
+  }
+  .stage > .panel {
+    grid-area: 4 / 1;
+    margin: 0;
+    font-size: clamp(11.5px, 1.5vw, 15px);
+  }
+  .hero h1 {
+    font-size: clamp(34px, min(5.4vw, 11svh), 88px);
+  }
+  .hero .install {
+    margin-top: 24px;
+  }
+  .chapter h2 {
+    font-size: clamp(24px, min(3.9vw, 8.5svh), 58px);
+  }
+  .chapter .words p {
+    margin-top: 10px;
+    font-size: clamp(15px, 3svh, 20px);
+  }
+}
+
+/* ---------- long: the scroll position drives the scenes ----------
+   --h handover, --p play, --k hold, in hundredths of the window. Motion.tsx reads
+   them, so the distances are only written down here. LONG in Motion.tsx has to
+   match this query. */
+
+@media (scripting: enabled) and (prefers-reduced-motion: no-preference) and ((min-height: 520px) or ((min-width: 640px) and (min-height: 320px))) {
+  :root:not([data-still]) {
+    & .story {
+      --h: 48;
+      --lead: 6;
+      /* What a stacked frame has to fit, from the top. */
+      --f: min(7.7vw, 4.6svh, 44px);
+      --cap: calc(var(--f) * 2.1 + 40px);
+      --strip: 58px;
+      --art-top: calc(18px + var(--cap));
+      --art-h: calc(100svh - var(--art-top) - 196px - var(--strip));
+    }
+    & .chapter {
+      --p: 62;
+      --k: 18;
+      padding: 0;
+      height: calc((100 + var(--h) * 2 + var(--p) + var(--k)) * 1svh);
+      margin-top: calc((100 + var(--h)) * -1svh);
+      /* An anchor lands on the finished frame. */
+      scroll-margin-top: calc((var(--h) + var(--p) + var(--k) * 0.4) * -1svh);
+    }
+    & #rules {
+      margin-top: calc(var(--lead) * 1svh - var(--art-h) - var(--art-top));
+    }
+    & #gate {
+      --p: 46;
+      --k: 34;
+    }
+    & #sandbox {
+      --p: 78;
+    }
+    & .steer {
+      --p: 130;
+      --k: 22;
+      height: calc((100 + var(--h) + var(--p) + var(--k)) * 1svh);
+    }
+    & .frame {
+      position: sticky;
+      top: 0;
+      height: 100svh;
+      /* Until the motion arrives the frames slide over one another like cards. */
+      background: var(--ink);
+    }
+    & .chapter .plate {
+      height: 100%;
+    }
+    & .rig {
+      display: contents;
+    }
+    & .rig-hold {
+      position: sticky;
+      top: var(--art-top);
+      height: var(--art-h);
+      margin-top: 16px;
+      pointer-events: none;
+    }
+    & .rig .plate {
+      height: 100%;
+      display: grid;
+      place-items: center;
+    }
+    & .rig .cell,
+    & .stage > .art {
+      width: min(100%, calc(var(--art-h) * 640 / 600));
+    }
+    & .chapter .plate {
+      display: grid;
+      grid-template-rows: var(--art-top) var(--art-h) 196px;
+      justify-items: center;
+      align-items: center;
+    }
+    & .chapter .words {
+      justify-self: start;
+      align-self: start;
+      margin: 0;
+      padding-top: 18px;
+    }
+    & .chapter h2 {
+      font-size: var(--f);
+    }
+    & .chapter .words p {
+      margin-top: 10px;
+      font-size: 17px;
+    }
+    & .stage > .panel {
+      align-self: start;
+      margin: 10px 0 0;
+    }
+
+    /* the horizontal zone */
+    & .steer-still {
+      display: none;
+    }
+    & .run {
+      display: block;
+    }
+    & .steer .plate {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: center;
+      padding-bottom: var(--strip);
+    }
+    & .steer .words {
+      align-self: start;
+      padding: 0;
+      margin-bottom: clamp(16px, 4svh, 48px);
+    }
+    & .steer .tui {
+      font-size: min(calc((100vw - 42px) / 24.4), 2.4svh);
+    }
+
+    @media (min-width: 900px), (min-width: 640px) and (max-height: 599.98px) {
+      & .story {
+        --h: 60;
+        --lead: 45;
+        --strip: 0px;
+      }
+      & .hero .words {
+        margin-bottom: calc((var(--lead) + var(--h)) * 1svh);
+      }
+      & .chapter {
+        --p: 80;
+        --k: 22;
+      }
+      & #rules {
+        margin-top: calc((100 + var(--h)) * -1svh);
+      }
+      & #gate {
+        --p: 56;
+        --k: 42;
+      }
+      & #sandbox {
+        --p: 100;
+      }
+      & .steer {
+        --p: 170;
+        --k: 25;
+      }
+      & .rig {
+        display: block;
+      }
+      & .rig-hold {
+        top: 0;
+        height: 100svh;
+        margin: 0;
+      }
+      & .chapter:not(.steer) .plate,
+      & .rig .plate {
+        grid-template-rows: 1fr auto 22px 168px 1fr;
+        place-items: normal;
+        justify-items: center;
+      }
+      & .chapter:not(.steer) .words {
+        align-self: center;
+        padding: 0;
+      }
+      & .chapter:not(.steer) .words,
+      & .chapter .panel {
+        justify-self: stretch;
+      }
+      & .chapter .panel {
+        margin: 0 auto;
+      }
+      & .chapter h2 {
+        font-size: clamp(34px, 3.9vw, 58px);
+      }
+      & .chapter .words p {
+        margin-top: 24px;
+        font-size: clamp(18px, 1.4vw, 20px);
+      }
+      & .rig .cell,
+      & .stage > .art {
+        width: var(--art);
+      }
+      & .steer .tui {
+        font-size: min(1.65vw, 2.7svh, 27px);
+      }
+    }
+    @media (min-width: 640px) and (max-height: 599.98px), (min-width: 900px) and (max-height: 719.98px) {
+      & .chapter:not(.steer) .plate,
+      & .rig .plate {
+        grid-template-rows: 1fr auto 18px auto 1fr;
+      }
+      & .chapter .panel {
+        margin: 0;
+      }
+      & .chapter h2 {
+        font-size: clamp(24px, min(3.9vw, 8.5svh), 58px);
+      }
+      & .chapter .words p {
+        margin-top: 10px;
+        font-size: clamp(15px, 3svh, 20px);
+      }
+      & .steer .words {
+        margin-bottom: 3.4svh;
+      }
+      & .steer .tui {
+        font-size: min(1.65vw, 3.6svh);
+      }
+      & .steer .tui-bar {
+        display: none;
+      }
+    }
+  }
+
+  /* Before that the first scene already lies under the hero, so the hero and its
+     gimbal are a card of their own that scrolls away and uncovers it. */
+  :root:not([data-still], [data-story]) {
+    & .hero {
+      position: relative;
+      z-index: 1;
+      background: linear-gradient(var(--ink) 0 0) 0 0 / 100% min(100%, 100svh) no-repeat;
+      pointer-events: none;
+    }
+    & .hero .words > * {
+      pointer-events: auto;
+    }
+    & .rig-hold {
+      position: relative;
+      top: 0;
+      z-index: 1;
+    }
+    @media (max-width: 899.98px) and (min-height: 600px), (max-width: 639.98px) {
+      & .rig-hold {
+        background: var(--ink);
+        box-shadow: 0 -16px var(--ink);
+      }
+    }
+  }
+
+  /* Motion.tsx has taken over: the frames turn to glass and the gimbal comes to
+     the front, where it carries each scene into the next. */
+  :root[data-story] {
+    & .frame {
+      background: none;
+    }
+    & .rig-hold {
+      z-index: 2;
+    }
+  }
+}
+
+/* ---------- /steer as a journey ---------- */
+
+.run-view {
+  position: relative;
+  overflow: hidden;
+  height: 17em;
+}
+.run-track {
+  position: relative;
+  height: 17em;
+  /* The instrument's graduations, unrolled into a rule. */
+  background: repeating-linear-gradient(90deg, var(--ink-line) 0 1px, transparent 1px 2em) 0 0 / 100% 0.6em no-repeat;
+}
+.run p {
+  position: absolute;
+  white-space: nowrap;
+}
+.run-ask {
+  left: 1.4em;
+  top: 1em;
+}
+.run-rail {
+  position: absolute;
+  height: 0.16em;
+  margin-top: -0.08em;
+  background: var(--neon);
+  transform-origin: 0 50%;
+}
+.run-plan {
+  background: repeating-linear-gradient(90deg, #4a504c 0 0.7em, transparent 0.7em 1.3em);
+}
+.run-turn {
+  transform: rotate(45deg);
+}
+.run-step > span {
+  position: absolute;
+  left: -0.4em;
+  top: 1.15em;
+}
+.run-node {
+  position: absolute;
+  left: -0.37em;
+  top: -0.37em;
+  width: 0.74em;
+  height: 0.74em;
+  border-radius: 50%;
+  background: var(--neon);
+}
+.run-step.old {
+  color: var(--muted);
+}
+.run-step.old .run-node {
+  background: var(--ink-raised);
+  border: 0.14em solid var(--muted);
+}
+.run-strike {
+  position: absolute;
+  transform-origin: 0 50%;
+  left: 0;
+  right: 0;
+  top: 55%;
+  height: 1px;
+  background: currentColor;
+}
+.run-step.word > span {
+  top: -2.6em;
+}
+.run-step.word .run-node {
+  background: var(--bone);
+}
+.run-step.end {
+  color: var(--neon);
+}
+.run-step.end > span {
+  /* Clear of the ring that comes to rest on it. */
+  top: 1.8em;
+}
+.run-head {
+  position: absolute;
+  left: -1.5em;
+  width: 3em;
+  height: 3em;
+  margin-top: -1.5em;
+  overflow: visible;
+}
+.run-head circle {
+  fill: var(--ink-raised);
+  stroke: var(--bone);
+  stroke-width: 6;
+}
+.run-head path {
+  fill: var(--neon);
+}
+
+/* ---------- close ---------- */
+
+.close {
+  display: grid;
+  gap: 40px;
+  padding-block: clamp(72px, 14vh, 160px) clamp(40px, 8vh, 96px);
+}
+@media (min-width: 900px), (min-width: 640px) and (max-height: 599.98px) {
+  .close {
+    grid-template-columns: minmax(0, 1fr) min(50vw, 680px, calc((100svh - 64px) * 640 / 600));
+    align-items: center;
+  }
+}
+
+/* ---------- the marker and the pause button ---------- */
+
+.dial {
+  position: fixed;
+  z-index: 5;
+  right: max(4px, env(safe-area-inset-right));
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  transition: opacity 0.2s ease, visibility 0.2s;
+}
+.dial[data-away] {
+  opacity: 0;
+  visibility: hidden;
+}
+.dial-arc {
+  position: relative;
+  width: 30px;
+  height: 196px;
+}
+.dial-arc svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 30px;
+  height: 196px;
+  overflow: visible;
+}
+.dial-arc path {
+  fill: none;
+  stroke: #6b716b;
+  stroke-width: 1;
+}
+.dial-arc .dial-major {
+  stroke: var(--bone);
+  stroke-width: 2;
+}
+.dial-pin circle {
+  fill: var(--neon);
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+.dial-arc a {
+  position: absolute;
+  left: 0;
+  top: calc(var(--a) - 14px);
+  width: 30px;
+  height: 28px;
+}
+.pause-slot {
+  display: block;
+  width: 44px;
+  height: 44px;
+  pointer-events: auto;
+}
+.dial .pause-slot {
+  width: 28px;
+  height: 28px;
+}
+/* The corner of the box that a ring can never reach. */
+.cell .pause-slot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+}
+@media (min-width: 900px), (min-width: 640px) and (max-height: 599.98px) {
+  .dial {
+    display: flex;
+  }
+  .rig .pause-slot {
+    display: none;
+  }
+}
+@media (max-width: 899.98px) and (min-height: 600px), (max-width: 639.98px) {
+  /* Lies along the bottom, in the strip every stacked frame keeps free. */
+  :root[data-story] .dial {
+    display: flex;
+    flex-direction: row;
+    gap: 14px;
+    top: auto;
+    right: auto;
+    left: 50%;
+    bottom: max(7px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+  }
+  :root[data-story] .dial:not([data-away="top"]) ~ main .rig .pause-slot {
+    visibility: hidden;
+  }
+  .dial-arc {
+    width: 196px;
+    height: 44px;
+  }
+  .dial-arc svg {
+    /* Swaps x and y. */
+    transform: matrix(0, 1, 1, 0, 0, 9);
+    transform-origin: 0 0;
+  }
+  .dial-arc a {
+    left: calc(var(--a) - 14px);
+    top: 0;
+    width: 28px;
+    height: 44px;
+  }
+  .dial .pause-slot {
+    width: 44px;
+    height: 44px;
+  }
+}
+.motion-toggle {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 1px solid #4a504c;
+  border-radius: 50%;
+  background: var(--ink-raised);
+  color: var(--bone);
+  cursor: pointer;
+}
+.motion-toggle svg {
+  width: 41%;
+  fill: currentColor;
+}
+
+/* Without scripts nobody can answer, so the picture is of a call that waits. */
+@media (scripting: none) {
+  #gate .words p {
+    display: none;
+  }
+  #gate .call {
+    transform: translateY(80px);
+  }
+  #gate .call-go {
+    opacity: 0;
+  }
+  #gate .gate-halo {
+    opacity: 1;
+  }
+}

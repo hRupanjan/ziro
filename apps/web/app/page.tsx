@@ -1,20 +1,24 @@
+import Dial from "./Dial";
 import Film from "./Film";
 import InstallCommand from "./InstallCommand";
 import MotionGate from "./MotionGate";
+import { SteerRun } from "./SteerRun";
 import { Gimbal, GateScene, RulesScene, SteerScene, TeamScene, ToolsScene, WallScene } from "./scenes/art";
 import "./scenes/scenes.css";
+import "./story.css";
 
 const DOCS = "https://docs.ziro-agent.com";
 const REPO = "https://github.com/hRupanjan/ziro";
 
 // Each caption finishes a thought the scene has already shown. `note` is only
 // for a limit the reader must know.
-const CHAPTERS: { id: string; caption: string; note?: string; href: string; Scene: () => React.ReactNode }[] = [
-  { id: "rules", caption: "Every rule is a line you can edit.", href: "/guides/configuration", Scene: RulesScene },
-  { id: "gate", caption: "Gated calls wait for you.", note: "Go on, decide this one.", href: "/guides/permissions", Scene: GateScene },
-  { id: "wall", caption: "The sandbox keeps writes in your project.", note: "Opt-in, on Linux and macOS.", href: "/guides/shell-and-files", Scene: WallScene },
-  { id: "team", caption: "Delegate freely. Helpers never outrank their lead.", href: "/concepts/subagents", Scene: TeamScene },
-  { id: "tools", caption: "Tools load when a task needs them.", href: "/concepts/tools", Scene: ToolsScene },
+// `id` is both the anchor and the name in the marker.
+const CHAPTERS: { id: string; scene: string; caption: string; note?: string; href: string; Scene: () => React.ReactNode }[] = [
+  { id: "rules", scene: "rules", caption: "Every rule is a line you can edit.", href: "/guides/configuration", Scene: RulesScene },
+  { id: "gate", scene: "gate", caption: "Gated calls wait for you.", note: "Go on, decide this one.", href: "/guides/permissions", Scene: GateScene },
+  { id: "sandbox", scene: "wall", caption: "The sandbox keeps writes in your project.", note: "Opt-in, on Linux and macOS.", href: "/guides/shell-and-files", Scene: WallScene },
+  { id: "helpers", scene: "team", caption: "Delegate freely. Helpers never outrank their lead.", href: "/concepts/subagents", Scene: TeamScene },
+  { id: "tools", scene: "tools", caption: "Tools load when a task needs them.", href: "/concepts/tools", Scene: ToolsScene },
 ];
 
 // Everything else, two words at most each. Glyphs reuse the instrument: a solid
@@ -52,50 +56,72 @@ export default function Home() {
         </div>
       </nav>
 
-      <main>
-        <div className="run shell">
-          <header className="words hero" style={{ "--i": 1 } as React.CSSProperties}>
-            <h1>An agent team that answers to you.</h1>
-            <p>Ziro runs in your terminal, on your machine, by rules you can read and change.</p>
-            <InstallCommand />
-          </header>
+      <Dial marks={["Start", ...CHAPTERS.map((c) => c.id), "steer"]} />
 
-          {CHAPTERS.map((c, i) => (
-            <section key={c.id} className="words chapter" data-chapter={c.id} style={{ "--i": i + 2 } as React.CSSProperties}>
-              <h2>
-                <a href={DOCS + c.href}>{c.caption}</a>
-              </h2>
-              {c.note ? <p>{c.note}</p> : null}
+      <main>
+        <div className="story">
+          <section id="top" className="hero" data-spot>
+            <div className="plate shell">
+              <header className="words">
+                <h1>An agent team that answers to you.</h1>
+                <p>Ziro runs in your terminal, on your machine, by rules you can read and change.</p>
+                <InstallCommand />
+              </header>
+            </div>
+          </section>
+
+          {/* The gimbal sits beside or below the words above. With motion on it
+              then stays for the whole story and turns one scene into the next. */}
+          <div className="rig">
+            <div className="rig-hold">
+              <div className="plate shell">
+                <div className="cell">
+                  <Gimbal />
+                  <span className="pause-slot" data-pause="" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {CHAPTERS.map(({ id, scene, caption, note, href, Scene }) => (
+            <section key={id} id={id} className="chapter" data-scene={scene} data-spot>
+              <div className="frame">
+                <div className="plate shell">
+                  <div className="words">
+                    <h2>
+                      <a href={DOCS + href}>{caption}</a>
+                    </h2>
+                    {note ? <p>{note}</p> : null}
+                  </div>
+                  <div className="stage">
+                    <Scene />
+                  </div>
+                </div>
+              </div>
             </section>
           ))}
 
-          <div className="stages">
-            <div className="stage stage-hero" data-on="" style={{ "--i": 1 } as React.CSSProperties}>
-              <div className="stage-art">
-                <Gimbal />
+          <section id="steer" className="chapter steer" data-scene="steer" data-spot>
+            <div className="frame">
+              <div className="plate shell">
+                <h2 className="words">
+                  <a href={`${DOCS}/interfaces/commands`}>Steer it while it works.</a>
+                </h2>
+                <SteerRun />
+                <div className="steer-still">
+                  <SteerScene />
+                </div>
               </div>
             </div>
-            {CHAPTERS.map(({ id, Scene }, i) => (
-              <div key={id} className="stage" data-scene={id} style={{ "--i": i + 2 } as React.CSSProperties}>
-                <Scene />
-              </div>
-            ))}
-          </div>
+          </section>
         </div>
 
-        <section className="steer shell" data-scene="steer">
-          <h2>
-            <a href={`${DOCS}/interfaces/commands`}>Steer it while it works.</a>
-          </h2>
-          <SteerScene />
-        </section>
-
-        <section className="film shell" id="film">
+        <section className="film shell" id="film" data-spot>
           <h2>See it move.</h2>
           <Film />
         </section>
 
-        <section className="index">
+        <section className="index" data-spot>
           <div className="shell">
             <h2>Also on board</h2>
             <ul>
@@ -111,13 +137,14 @@ export default function Home() {
           </div>
         </section>
 
-        <section className="close">
-          <div className="shell">
+        <section className="close shell" data-spot>
+          <div>
             <h2>Put it to work.</h2>
             <InstallCommand />
           </div>
-          <div className="close-gimbal" data-scene="close">
+          <div className="cell" data-scene="close">
             <Gimbal />
+            <span className="pause-slot" data-pause="" />
           </div>
         </section>
       </main>

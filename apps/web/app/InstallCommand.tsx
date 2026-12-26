@@ -26,6 +26,7 @@ export default function InstallCommand() {
   }, [copied]);
 
   const command = COMMANDS[os];
+  const [before, host, after] = command.split(/(https:.*\/)/);
 
   return (
     <div className="install">
@@ -48,7 +49,12 @@ export default function InstallCommand() {
       <div className="cmd">
         <code>
           <span className="sigil">{os === "Windows" ? "> " : "$ "}</span>
-          {command}
+          {/* On a narrow screen the line wraps around the host. What is copied is
+              always the one-line command. */}
+          {before}
+          <span className="host">{host}</span>
+          <wbr />
+          {after}
         </code>
         <button
           type="button"

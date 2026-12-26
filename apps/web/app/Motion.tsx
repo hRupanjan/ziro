@@ -3,14 +3,16 @@
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { DIAL } from "./Dial";
 import * as scenes from "./scenes/timelines";
+import { $, $$, buildStory, gimbal, survey } from "./story";
 
 gsap.registerPlugin(useGSAP, ScrollTrigger);
-
-const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel);
-const $$ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) =>
-  Array.from(root.querySelectorAll<T>(sel));
+// Sizes are handled below, by rebuilding. The address bar coming and going does
+// not change any of them.
+ScrollTrigger.config({ autoRefreshEvents: "none", ignoreMobileResize: true });
 
 const VERDICT: Record<scenes.Choice, string> = {
   allow: "Runs once. The next one waits again.",
@@ -19,207 +21,300 @@ const VERDICT: Record<scenes.Choice, string> = {
   deny: "It never ran.",
 };
 
-/** The mark as a live gyroscope. `flat` 0 is the logo's tilt, 1 is face-on, which
-    is exactly where the scenes draw their rings. */
-function gimbal(root: Element, drop = 0, grow = 0) {
-  const [outer, mid, inner, core, tilt] = [".g-outer", ".g-mid", ".g-inner", ".g-core", ".g-tilt"].map(
-    (s) => $(s, root)!,
-  );
-  const s = { t: 0, flat: 0, spin: 0, px: 0, py: 0, drop, grow };
-  const render = () => {
-    const up = 1 - s.flat;
-    const sway = Math.sin(s.t * 0.5);
-    outer.style.transform = `rotateX(${(sway * 16 * up).toFixed(2)}deg) rotateY(${(Math.sin(s.t * 0.37) * 22 * up).toFixed(2)}deg)`;
-    // Lean, tilt, then spin in its own plane, like a flywheel. The two leans never
-    // cross, so the rings never collapse into one another.
-    const ring = (z: number, x: number, spin: number) =>
-      `rotate(${z.toFixed(2)}deg) rotateX(${(x * up).toFixed(2)}deg) rotate(${spin.toFixed(2)}deg)`;
-    mid.style.transform = ring(34 + Math.sin(s.t * 0.33) * 16, 54 + Math.sin(s.t * 0.42) * 14, -s.t * 10 - s.spin);
-    // 54.96/65: the inner ring closes down to the radius of the permission ring.
-    const k = 1 - s.flat * (1 - 56.6 / 65);
-    inner.style.transform = `${ring(-26 + Math.sin(s.t * 0.27) * 14, 62 + Math.sin(s.t * 0.61) * 8, s.t * 14 + s.spin)} scale(${k.toFixed(4)})`;
-    mid.style.opacity = String(1 - s.flat);
-    core.style.transform = `scale(${(1 - s.flat * 0.421).toFixed(4)})`;
-    tilt.style.transform = `translateY(${(s.drop * up).toFixed(2)}em) scale(${(1 + s.grow * up).toFixed(4)}) rotateX(${(s.py * up).toFixed(2)}deg) rotateY(${(s.px * up).toFixed(2)}deg)`;
-  };
-  // One long, linear clock. It is paused whenever the gimbal is out of view.
-  const idle = gsap.to(s, { t: 3600, duration: 3600, ease: "none", onUpdate: render, paused: true });
-  return { s, idle, render };
-}
+/** The same condition story.css uses for its long layout. */
+const LONG =
+  "(scripting: enabled) and (prefers-reduced-motion: no-preference) and ((min-height: 520px) or ((min-width: 640px) and (min-height: 320px)))";
+const REDUCE = "(prefers-reduced-motion: reduce)";
+const matches = (q: string) => window.matchMedia(q).matches;
+
+/** Seconds the picture takes to catch up with the scroll position. */
+const LAG = 0.3;
 
 export default function Motion() {
   const [still, setStill] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
+  // Counts up whenever the page changes size, to measure and build again.
+  const [size, setSize] = useState(0);
+  const [reduce, setReduce] = useState(() => matches(REDUCE));
+  const [slots] = useState(() => $$("[data-pause]"));
+  // Where the reader is, as a section and how far into it, so that a resize or
+  // the pause button can bring them back to the same scene.
+  const place = useRef<{ el: HTMLElement; f: number; story: string; long: boolean } | null>(null);
+
+  useEffect(() => {
+    const story = $(".story");
+    const box = () => `${story.offsetWidth}x${story.offsetHeight}`;
+    let was = box();
+    let timer: ReturnType<typeof setTimeout>;
+    const watch = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (box() !== was) setSize((n) => n + 1);
+        was = box();
+      }, 140);
+    });
+    watch.observe(story);
+    const media = window.matchMedia(REDUCE);
+    const change = () => setReduce(media.matches);
+    media.addEventListener("change", change);
+    return () => {
+      clearTimeout(timer);
+      watch.disconnect();
+      media.removeEventListener("change", change);
+    };
+  }, []);
 
   useGSAP(
-    () => {
-      const mm = gsap.matchMedia();
+    (_, contextSafe) => {
+      const safe = contextSafe!;
+      const html = document.documentElement;
+      html.toggleAttribute("data-still", still);
+      const long = !still && matches(LONG);
+      const quiet = still || reduce;
+      const cleanups: (() => void)[] = [];
+      const later: (() => unknown)[] = []; // work that can wait, one piece per idle moment
+      const listen = <K extends keyof WindowEventMap>(to: Window | Element, type: K, fn: (e: WindowEventMap[K]) => void) => {
+        to.addEventListener(type, fn as EventListener, { passive: true });
+        cleanups.push(() => to.removeEventListener(type, fn as EventListener));
+      };
 
-      mm.add(
-        {
-          sticky: "(min-width: 900px) and (prefers-reduced-motion: no-preference)",
-          flow: "(max-width: 899.98px) and (prefers-reduced-motion: no-preference)",
-          reduce: "(prefers-reduced-motion: reduce)",
-        },
-        (ctx) => {
-          const { sticky, reduce } = ctx.conditions as Record<string, boolean>;
-          const quiet = reduce || still;
-          const cleanups: (() => void)[] = [];
+      /* ----- keep the reader's place ----- */
+      const story = $(".story");
+      const box = `${story.offsetWidth}x${story.offsetHeight}`;
+      const was = place.current;
+      if (was && was.story !== box) {
+        if (was.long === long) window.scrollTo(0, was.el.getBoundingClientRect().top + window.scrollY + was.f * was.el.offsetHeight);
+        else was.el.scrollIntoView();
+      }
+      const spotted = $$("[data-spot]").map((el) => ({ el, top: el.getBoundingClientRect().top + window.scrollY, h: el.offsetHeight }));
+      const keep = () => {
+        // Mid-resize the numbers above are stale: keep the last good answer.
+        if (`${story.offsetWidth}x${story.offsetHeight}` !== box) return;
+        const { el, top, h } = spotted.findLast((e) => e.top <= window.scrollY + 1) ?? spotted[0];
+        place.current = { el, f: (window.scrollY - top) / h, story: box, long };
+      };
+      keep();
 
-          /* ----- scenes ----- */
-          const build: Record<string, (el: Element) => gsap.core.Timeline> = {
-            rules: scenes.rules,
-            gate: scenes.gateArrive,
-            wall: scenes.wall,
-            team: scenes.team,
-            tools: scenes.tools,
-            steer: scenes.steer,
-          };
-          const tl: Partial<Record<string, gsap.core.Timeline>> = {};
-          const el: Record<string, HTMLElement> = {};
-          for (const name of Object.keys(build)) {
-            el[name] = $(`[data-scene="${name}"]`)!;
-            if (!quiet) tl[name] = build[name](el[name]);
+      /* ----- the gimbals ----- */
+      const rig = gimbal($(".rig .cell"));
+      const closing = gimbal($('[data-scene="close"]'));
+      const spots = survey();
+      const gateEl = $("#gate");
+      const gateSpot = spots.find((s) => s.name === "gate")!;
+      const waits = gateSpot.top + gateSpot.h + gateSpot.p;
+
+      const told = long ? buildStory(spots, rig, safe) : undefined;
+      const gateAt = spots.indexOf(gateSpot);
+      const end = told?.total ?? 0;
+      let trigger: ScrollTrigger | undefined;
+
+      if (told) {
+        html.setAttribute("data-story", "");
+        cleanups.push(() => html.removeAttribute("data-story"));
+        trigger = ScrollTrigger.create({
+          animation: told.tl,
+          start: 0,
+          end,
+          scrub: LAG,
+          onScrubComplete: (self) => self.getTween().duration(LAG),
+        });
+        // Enough for where the reader is. The rest follows in small pieces, one per
+        // idle moment, and all at once if they scroll first.
+        const addAll = () => {
+          while (told.addNext());
+        };
+        told.addNext();
+        if (window.scrollY > 0) {
+          addAll();
+          told.update();
+        } else {
+          listen(window, "scroll", addAll);
+          rig.render();
+        }
+        later.push(...spots.map(() => told.addNext), ...spots.map((_, i) => () => told.build(i)));
+      } else {
+        // Every other scene is already drawn finished. This one is finished when
+        // the call is waiting for an answer.
+        scenes.gateArrive(gateEl, 0).progress(1);
+      }
+
+      /* ----- the gate is real: it waits until someone decides ----- */
+      const verdict = $(".verdict", gateEl);
+      let answer: { tl: gsap.core.Timeline; from: number; held: boolean } | undefined;
+      const rearm = () => {
+        if (!answer) return;
+        answer.tl.progress(0).kill();
+        answer = undefined;
+        verdict.textContent = "";
+        const arrive = told?.scene[gateAt];
+        if (arrive?.tl) arrive.tl.time(0).time(arrive.v * arrive.tl.duration());
+      };
+      // Scrolling back rewinds: first the answer, then the call itself. Scrolling
+      // on keeps the answer, or keeps the call waiting.
+      const rewind = (y: number) => {
+        if (!answer || !told) return;
+        const reach = Math.min(answer.from - waits, window.innerHeight * 0.15);
+        const left = reach > 0 ? (y - waits) / reach : y < waits ? 0 : 1;
+        if (left <= 0) rearm();
+        else if (left < 1) {
+          answer.held = true;
+          answer.tl.pause().progress(left);
+        } else if (answer.held) {
+          answer.held = false;
+          answer.tl.progress(1);
+        }
+      };
+      for (const b of $$<HTMLButtonElement>(".choice", gateEl)) {
+        const choice = b.dataset.choice as scenes.Choice;
+        const decide = safe(() => {
+          rearm();
+          if (told) {
+            if (window.scrollY < waits) window.scrollTo(0, gateSpot.anchor);
+            told.build(gateAt).progress(1);
           }
+          answer = { tl: scenes.gateDecide(gateEl, choice), from: window.scrollY, held: false };
+          if (quiet) answer.tl.progress(1);
+          else answer.tl.play();
+          verdict.textContent = VERDICT[choice];
+        });
+        listen(b, "click", decide);
+      }
+      cleanups.push(rearm);
 
-          /* ----- the gate is real: it waits until someone decides ----- */
-          const verdict = $(".verdict", el.gate)!;
-          let outcome: gsap.core.Timeline | undefined;
-          const rearm = () => {
-            outcome?.progress(0).kill();
-            outcome = undefined;
-            verdict.textContent = "";
-          };
-          for (const b of $$<HTMLButtonElement>(".choice", el.gate)) {
-            const choice = b.dataset.choice as scenes.Choice;
-            const decide = ctx.add(`decide-${choice}`, () => {
-              rearm();
-              if (quiet) {
-                // Nothing moves, but the answer still shows.
-                gsap.set($(".call", el.gate), { opacity: choice === "deny" ? 0 : 1 });
-                const open = choice === "allow_session" || choice === "allow_always" ? 25 : 0;
-                gsap.set($(".leaf-r", el.gate), { rotation: open, svgOrigin: "320 300" });
-                gsap.set($(".leaf-l", el.gate), { rotation: -open, svgOrigin: "320 300" });
-              } else {
-                tl.gate?.progress(1).pause();
-                outcome = scenes.gateDecide(el.gate, choice).play();
-              }
-              verdict.textContent = VERDICT[choice];
-            });
-            b.addEventListener("click", decide as EventListener);
-            cleanups.push(() => b.removeEventListener("click", decide as EventListener));
-          }
-
-          /* ----- the hero gimbal ----- */
-          const stageHero = $(".stage-hero")!;
-          // Beside the headline it hangs lower and larger; the CSS holds the same pose.
-          const hero = sticky ? gimbal(stageHero, 10, 0.12) : gimbal(stageHero);
-          const closing = gimbal($('[data-scene="close"]')!);
-
-          const show = (name: string) => {
-            for (const s of $$(".stage")) {
-              const on = s === (name === "hero" ? stageHero : el[name]);
-              s.toggleAttribute("data-on", on);
-              const key = s.dataset.scene;
-              const t = key ? tl[key] : undefined;
-              if (!t) continue;
-              if (key === "gate") rearm();
-              if (on) t.restart();
-              else t.pause();
-            }
-            if (!quiet) hero.idle.paused(name !== "hero");
-          };
-
-          if (sticky) {
-            const first = $("[data-chapter]")!;
-            // Scrolling away from the hero levels the gimbal until its rings are
-            // the rings the first scene uses.
-            const level = gsap.to(hero.s, { flat: 1, ease: "power1.inOut", onUpdate: hero.render });
-            ScrollTrigger.create({ animation: level, trigger: first, start: "top bottom", end: "top 50%", scrub: quiet ? true : 0.4 });
-            ScrollTrigger.create({ trigger: first, start: "top 45%", onLeaveBack: () => show("hero") });
-            for (const c of $$("[data-chapter]")) {
-              const on = () => show(c.dataset.chapter!);
-              ScrollTrigger.create({ trigger: c, start: "top 45%", end: "bottom 45%", onEnter: on, onEnterBack: on });
-            }
-          } else if (!quiet) {
-            for (const s of $$(".stage[data-scene]")) {
-              const t = tl[s.dataset.scene!];
-              if (!t) continue;
-              ScrollTrigger.create({
-                trigger: s,
-                start: "top 62%",
-                end: "bottom top",
-                onEnter: () => t.play(),
-                onLeave: () => t.pause(),
-                onEnterBack: () => t.play(),
-                onLeaveBack: () => t.pause(),
-              });
-            }
-          }
-
-          if (!quiet) {
-            ScrollTrigger.create({
-              trigger: el.steer,
-              start: "top 55%",
-              end: "bottom top",
-              onEnter: () => tl.steer?.play(),
-              onLeave: () => tl.steer?.pause(),
-              onEnterBack: () => tl.steer?.play(),
-            });
-            ScrollTrigger.create({
-              trigger: '[data-scene="close"]',
-              start: "top bottom",
-              end: "bottom top",
-              onToggle: (self) => closing.idle.paused(!self.isActive),
-            });
-            ScrollTrigger.create({
-              trigger: stageHero,
-              start: "top bottom",
-              end: "bottom top",
-              onToggle: (self) => {
-                if (!sticky) hero.idle.paused(!self.isActive);
-              },
-            });
-
-            // One flick to start it spinning, then it keeps itself level.
-            if (window.scrollY < 80) gsap.from(hero.s, { spin: 420, duration: 3, ease: "power3.out" });
-            if (sticky && window.scrollY < window.innerHeight * 0.5) hero.idle.play();
-
-            // The rings lean towards the pointer. The core never does.
-            if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
-              const x = gsap.quickTo(hero.s, "px", { duration: 0.9, ease: "power2.out" });
-              const y = gsap.quickTo(hero.s, "py", { duration: 0.9, ease: "power2.out" });
-              const { innerWidth: w, innerHeight: h } = window;
-              const move = (e: PointerEvent) => {
-                x((e.clientX / w - 0.5) * 16);
-                y((0.5 - e.clientY / h) * 16);
-              };
-              window.addEventListener("pointermove", move, { passive: true });
-              cleanups.push(() => window.removeEventListener("pointermove", move));
-            }
-          }
-
-          return () => {
-            cleanups.forEach((f) => f());
-            rearm();
-          };
-        },
+      /* ----- the marker ----- */
+      const dial = $(".dial");
+      const marks = $$<HTMLAnchorElement>(".dial-arc a");
+      const side = getComputedStyle($(".rig")).display === "block";
+      const stops = [0, ...spots.map((s) => (long ? s.anchor : s.top))];
+      const pin = $(".dial-pin", dial);
+      let current = -1;
+      const point = (y: number) => {
+        const i = Math.max(0, stops.findLastIndex((s) => s <= y + (long ? 1 : window.innerHeight * 0.4)));
+        const span = (stops[i + 1] ?? Infinity) - stops[i];
+        const f = long && Number.isFinite(span) ? gsap.utils.clamp(0, 1, (y - stops[i]) / span) : 0;
+        pin.setAttribute("transform", `rotate(${(((stops.length - 1) / 2 - i - f) * DIAL.step).toFixed(2)} ${DIAL.cx} ${DIAL.cy})`);
+        const near = Math.round(i + f);
+        if (near !== current) {
+          marks[current]?.removeAttribute("aria-current");
+          marks[near].setAttribute("aria-current", "true");
+          current = near;
+        }
+        const steer = spots[spots.length - 1];
+        const over = long ? y > end : steer.el.getBoundingClientRect().bottom < window.innerHeight * 0.5;
+        const away = over ? "end" : long && !side && y < spots[0].top ? "top" : "";
+        if (away) dial.dataset.away = away;
+        else delete dial.dataset.away;
+      };
+      marks.forEach((a, i) =>
+        listen(a, "click", () => {
+          // Jumping to a scene plays the way there instead of cutting to it.
+          if (i) trigger?.getTween().duration(1.1);
+        }),
       );
+
+      const frames = spots.map((s) => $(".frame", s.el));
+      let live = -2;
+      const track = () => {
+        const y = window.scrollY;
+        keep();
+        point(y);
+        rewind(y);
+        if (!long) return;
+        // Frames overlap during a handover. Only the one being shown takes clicks.
+        const on = spots.findLastIndex((s) => y >= s.top + s.h * 0.5);
+        if (on !== live) frames.forEach((f, i) => (f.style.pointerEvents = i === on ? "" : "none"));
+        live = on;
+      };
+      listen(window, "scroll", track);
+      track();
+      cleanups.push(() => frames.forEach((f) => (f.style.pointerEvents = "")));
+
+      // A frame that is not on show can still be reached with the keyboard. Go to it.
+      if (long) {
+        const focus = (e: FocusEvent) => {
+          const i = spots.findIndex((s) => s.el.contains(e.target as Node));
+          if (i < 0) return;
+          const go = () => {
+            const y = window.scrollY;
+            const { top, h, p, k } = spots[i];
+            const need = i === gateAt ? waits : top + h;
+            if (y < need || y > top + h + p + k) window.scrollTo(0, spots[i].anchor);
+          };
+          if ((e.target as Element).matches(":focus-visible")) requestAnimationFrame(go);
+        };
+        story.addEventListener("focusin", focus);
+        cleanups.push(() => story.removeEventListener("focusin", focus));
+      }
+
+      /* ----- what moves by itself: the mark, first and last ----- */
+      if (!quiet) {
+        const hero = $(".rig .cell");
+        const awake = () => window.scrollY < (long ? spots[0].top : hero.offsetTop + hero.offsetHeight + window.innerHeight);
+        listen(window, "scroll", () => rig.idle.paused(!awake()));
+        rig.idle.paused(!awake());
+        // One flick to start it spinning, then it keeps itself level.
+        if (window.scrollY < 80) {
+          gsap.from(rig.s, { flick: 420, duration: 3, ease: "power3.out" });
+          gsap.from(rig.s, { eased: 0, duration: 0.9, ease: "power3.out" });
+        }
+
+        // The finale: the parts come in from every direction and lock into the mark.
+        const cell = $('[data-scene="close"]');
+        closing.s.apart = 1;
+        closing.render();
+        later.unshift(() => {
+          ScrollTrigger.create({
+            animation: gsap.to(closing.s, { apart: 0, ease: "power2.inOut", onUpdate: closing.render }),
+            trigger: cell,
+            start: "top 95%",
+            end: () => `+=${Math.min(window.innerHeight * 0.75, ScrollTrigger.maxScroll(window) - (cell.getBoundingClientRect().top + window.scrollY - window.innerHeight * 0.95) - 4)}`,
+            scrub: LAG,
+          });
+          ScrollTrigger.create({
+            trigger: cell,
+            start: "top bottom",
+            end: "bottom top",
+            onToggle: (self) => closing.idle.paused(!self.isActive),
+          });
+        });
+
+        // The rings lean towards the pointer. The core never does.
+        if (matches("(hover: hover) and (pointer: fine)")) {
+          const x = gsap.quickTo(rig.s, "px", { duration: 0.9, ease: "power2.out" });
+          const y = gsap.quickTo(rig.s, "py", { duration: 0.9, ease: "power2.out" });
+          listen(window, "pointermove", (e) => {
+            if (window.scrollY > spots[0].top) return;
+            x((e.clientX / window.innerWidth - 0.5) * 16);
+            y((0.5 - e.clientY / window.innerHeight) * 16);
+          });
+        }
+      }
+
+      const wait = window.requestIdleCallback ?? ((f: () => void) => window.setTimeout(f, 60));
+      const next = safe(() => {
+        later.shift()?.();
+        if (later.length) idling = wait(next);
+      });
+      let idling = wait(next);
+      cleanups.push(() => (window.cancelIdleCallback ?? clearTimeout)(idling));
+
+      return () => {
+        cleanups.forEach((f) => f());
+        for (const g of [rig, closing]) for (const e of $$(".g-tilt, .g-ring, .g-core", g.cell)) e.removeAttribute("style");
+      };
     },
-    { dependencies: [still], revertOnUpdate: true },
+    { dependencies: [still, size, reduce], revertOnUpdate: true },
   );
 
-  return (
-    <button
-      ref={button}
-      type="button"
-      className="motion-toggle"
-      onClick={() => setStill((v) => !v)}
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        {still ? <path d="M7,4l13,8l-13,8z" /> : <path d="M6,4h4v16h-4zM14,4h4v16h-4z" />}
-      </svg>
-      <span>{still ? "Play motion" : "Pause motion"}</span>
-    </button>
+  if (reduce) return null;
+  return slots.map((slot, i) =>
+    createPortal(
+      <button type="button" className="motion-toggle" aria-label={still ? "Play motion" : "Pause motion"} onClick={() => setStill((v) => !v)}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          {still ? <path d="M7,4l13,8l-13,8z" /> : <path d="M6,4h4v16h-4zM14,4h4v16h-4z" />}
+        </svg>
+      </button>,
+      slot,
+      i,
+    ),
   );
 }

@@ -76,7 +76,7 @@ function Art({ label, children }: { label: string; children: React.ReactNode }) 
 }
 
 /** One <span> per character, so a line can be typed with opacity alone. */
-function Typed({ text, name }: { text: string; name?: string }) {
+export function Typed({ text, name }: { text: string; name?: string }) {
   return (
     <span className={`typed ${name ?? ""}`}>
       {Array.from(text).map((c, i) => (

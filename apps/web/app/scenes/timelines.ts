@@ -1,7 +1,8 @@
 // One function per scene. Each takes the scene's root element, rewinds the
 // finished artwork to its first frame, and returns a PAUSED timeline that ends
 // exactly on the markup art.tsx renders. Nothing here reads layout, a clock or a
-// random number, so the page can play a scene and the video can seek it.
+// random number. The page ties a scene to the scroll position and the video seeks
+// it; the few parameters are for motion that only makes sense on a clock.
 import gsap from "gsap";
 import { CX, CY, GATE, WALL } from "./geometry";
 
@@ -46,24 +47,28 @@ export function rules(root: Element): Tl {
 
 const CALL_WAIT = 80; // how far below its resting place the call is held
 
-/** The call leaves the agent and is stopped. Ends waiting. */
+/** The call leaves the agent and is stopped. Ends waiting. With no `pulses` it
+    waits quietly, without the rattle and the breathing light, and the approval
+    panel is left to the caller. */
 export function gateArrive(root: Element, pulses = 3): Tl {
   const q = pick(root);
   gsap.set(q(".call"), { y: CY - 72, scale: 0.2, opacity: 0, transformOrigin: "50% 50%" });
   gsap.set(q(".call-go"), { opacity: 0 });
   gsap.set(q(".leaf"), { rotation: 0, svgOrigin: O });
   gsap.set(q(".gate-halo"), { opacity: 0 });
-  gsap.set(q(".panel"), { opacity: 0, y: 14 });
   const tl = paused();
   beat(tl, q(".core"), 0.1);
   tl.to(q(".call"), { opacity: 1, scale: 1, duration: 0.35 }, 0.2)
     .to(q(".call"), { y: CALL_WAIT, duration: 0.55, ease: "power3.in" }, 0.25)
     .to(q(".call"), { y: CALL_WAIT + 16, duration: 0.14, ease: "power2.out", yoyo: true, repeat: 1 }, 0.8)
-    .to(q(".leaf-r"), { rotation: 1.6, duration: 0.07, yoyo: true, repeat: 3, ease: "none" }, 0.8)
-    .to(q(".leaf-l"), { rotation: -1.6, duration: 0.07, yoyo: true, repeat: 3, ease: "none" }, 0.8)
-    .to(q(".gate-halo"), { opacity: 1, duration: 0.2 }, 0.8)
-    .to(q(".panel"), { opacity: 1, y: 0, duration: 0.4 }, 0.95)
-    .to(q(".gate-halo"), { opacity: 0.25, duration: 0.6, ease: "sine.inOut", yoyo: true, repeat: pulses * 2 - 1 }, 1.2);
+    .to(q(".gate-halo"), { opacity: 1, duration: 0.2 }, 0.8);
+  if (pulses) {
+    gsap.set(q(".panel"), { opacity: 0, y: 14 });
+    tl.to(q(".panel"), { opacity: 1, y: 0, duration: 0.4 }, 0.95)
+      .to(q(".leaf-r"), { rotation: 1.6, duration: 0.07, yoyo: true, repeat: 3, ease: "none" }, 0.8)
+      .to(q(".leaf-l"), { rotation: -1.6, duration: 0.07, yoyo: true, repeat: 3, ease: "none" }, 0.8)
+      .to(q(".gate-halo"), { opacity: 0.25, duration: 0.6, ease: "sine.inOut", yoyo: true, repeat: pulses * 2 - 1 }, 1.2);
+  }
   return tl;
 }
 
@@ -88,7 +93,7 @@ export function gateDecide(root: Element, choice: Choice): Tl {
 
 /* ---------- 3. wall ---------- */
 
-export function wall(root: Element): Tl {
+export function wall(root: Element, settle = "elastic.out(1, 0.55)"): Tl {
   const q = pick(root);
   const rows = q(".log");
   const outs = q(".log-out");
@@ -119,7 +124,7 @@ export function wall(root: Element): Tl {
       .to(s(".trail"), { opacity: 1, duration: 0.2 }, t + 0.4)
       .to(s(".hit"), { opacity: 1, duration: 0.05 }, t + 0.54)
       .to(s(".bullet path"), { opacity: 1, duration: 0.1 }, t + 0.54)
-      .to(s(".bullet"), { x: 0, y: 0, duration: 0.6, ease: "elastic.out(1, 0.55)" }, t + 0.54)
+      .to(s(".bullet"), { x: 0, y: 0, duration: 0.6, ease: settle }, t + 0.54)
       .fromTo(s(".ripple"), { opacity: 0.9, scale: 1 }, { opacity: 0, scale: 0.74, duration: 0.6, ease: "power2.out", immediateRender: false }, t + 0.54)
       .to(outs[i + 1], { opacity: 1, duration: 0.2 }, t + 0.6);
   });

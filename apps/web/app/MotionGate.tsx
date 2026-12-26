@@ -1,11 +1,9 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { Component, useEffect, useState } from "react";
+import { Component, type ComponentType, useEffect, useState } from "react";
 
-// GSAP and everything that moves arrive after the page is readable. The page is
-// complete without them.
-const Motion = dynamic(() => import("./Motion"), { ssr: false });
+/** Give the page back its simple layout: every scene finished, nothing pinned. */
+const settle = () => document.documentElement.setAttribute("data-still", "");
 
 // If the motion code ever throws, the still page has to survive it.
 class Quietly extends Component<{ children: React.ReactNode }> {
@@ -13,24 +11,47 @@ class Quietly extends Component<{ children: React.ReactNode }> {
   static getDerivedStateFromError() {
     return { failed: true };
   }
+  componentDidCatch() {
+    settle();
+  }
   render() {
     return this.state.failed ? null : this.props.children;
   }
 }
 
+const idle = () =>
+  new Promise<void>((done) => {
+    if ("requestIdleCallback" in window) requestIdleCallback(() => done(), { timeout: 800 });
+    else setTimeout(done, 60);
+  });
+
+// GSAP and everything that moves arrive after the page is readable, in pieces, so
+// that no single one holds up a tap or a scroll. The page is complete without them.
+async function load() {
+  if (document.readyState !== "complete") {
+    await new Promise((done) => window.addEventListener("load", done, { once: true }));
+  }
+  await document.fonts.ready; // sizes are measured once, so measure the real ones
+  await idle();
+  await import("gsap");
+  await idle();
+  await import("gsap/ScrollTrigger");
+  await idle();
+  return (await import("./Motion")).default;
+}
+
 export default function MotionGate() {
-  const [ready, setReady] = useState(false);
+  const [Motion, setMotion] = useState<ComponentType | null>(null);
 
   useEffect(() => {
-    if ("requestIdleCallback" in window) {
-      const id = requestIdleCallback(() => setReady(true), { timeout: 1200 });
-      return () => cancelIdleCallback(id);
-    }
-    const t = setTimeout(() => setReady(true), 200);
-    return () => clearTimeout(t);
+    let gone = false;
+    load().then((m) => gone || setMotion(() => m), settle);
+    return () => {
+      gone = true;
+    };
   }, []);
 
-  return ready ? (
+  return Motion ? (
     <Quietly>
       <Motion />
     </Quietly>
