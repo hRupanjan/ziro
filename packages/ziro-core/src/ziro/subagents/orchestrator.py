@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from ziro.hooks.models import Hook
     from ziro.spec import PluginConfig
     from ziro.memory.provider import ScopeKind
+    from ziro.secrets import SecretStore
     from ziro.tools.registry import ToolRegistry
     from ziro.sources import ProfileLike, SkillLibrary, SubagentLibrary
     from ziro.subagents.routes import Route
@@ -149,6 +150,8 @@ class SpawnContext:
     # write-capable child. Built where the parent graph is built; the default is
     # fail-closed (library PermissionPolicy, no mode overlay).
     ceiling: SpawnCeiling = field(default_factory=default_spawn_ceiling)
+    # F57: the parent agent's host-supplied secret store; a child reads its keys from it too.
+    secret_store: "SecretStore | None" = None
 
 
 # Process-lifetime cache: compiling a child graph per spawn is the dominant cost
@@ -157,8 +160,8 @@ class SpawnContext:
 # rights or a different failover candidate compile distinctly. The key also holds
 # the project's trust state, which decides the project files a compile reads.
 _GRAPH_CACHE: OrderedDict[
-    tuple[str, str, str | None, str, str | None, int, str, bool, str, str, str, bool, int],
-    tuple[object, "SubagentLibrary | None"],
+    tuple[str, str, str | None, str, str | None, int, str, bool, str, str, str, bool, int, int],
+    tuple[object, "SubagentLibrary | None", "SecretStore | None"],
 ] = OrderedDict()
 _GRAPH_CACHE_MAX = 64
 
@@ -288,6 +291,7 @@ def get_child_graph(
     code_hooks: Sequence["Hook"] = (),
     plugin_gate: "PluginConfig | None" = None,
     active_ids: frozenset[str] | None = None,
+    secret_store: "SecretStore | None" = None,
 ):
     """An already-compiled child graph (cached) for ``agent_id`` under
     ``parent_rights``, built on the ACTIVE ``provider`` + a specific ``model``
@@ -332,7 +336,7 @@ def get_child_graph(
     key = (agent_id, fp, provider, model, reasoning_effort, token, version, agent_shell, _project_trust_key(),
            _digest(child_hooks.model_dump_json() if child_hooks is not None else ""),
            _digest(repr(plugin_gate), sorted(active_ids) if active_ids is not None else None), headless,
-           id(code_hooks))
+           id(code_hooks), id(secret_store))  # two tenants' stores never share a compiled child
     if key in _GRAPH_CACHE:
         _GRAPH_CACHE.move_to_end(key)
         return _GRAPH_CACHE[key][0]
@@ -345,7 +349,7 @@ def get_child_graph(
         child_llm = get_llm(
             model, max_tokens=max_out,
             reasoning_effort=reasoning_effort,
-            provider=provider, retry_cfg=profile.load_retry_config(),
+            provider=provider, retry_cfg=profile.load_retry_config(), secret_store=secret_store,
         )
         runner = build_hook_runner(
             profile, headless=headless, top_level=False, child_hooks=child_hooks, plugin_gate=plugin_gate,
@@ -353,8 +357,9 @@ def get_child_graph(
         graph = build_graph(
             child_llm, store, checkpointer, registry=child_registry, profile=profile,
             model=model, provider=provider, register_interrupt_runner=False, hook_runner=runner,
+            secret_store=secret_store,
         )
-        _GRAPH_CACHE[key] = (graph, subagents)
+        _GRAPH_CACHE[key] = (graph, subagents, secret_store)  # held so its id() is not reused while cached
         while len(_GRAPH_CACHE) > _GRAPH_CACHE_MAX:
             _GRAPH_CACHE.popitem(last=False)
     return _GRAPH_CACHE[key][0]
@@ -1176,6 +1181,7 @@ async def run_subagent(
             provider=active_provider, model=model, reasoning_effort=reasoning_effort,
             subagents=spawn_ctx.subagents, headless=headless, agent_shell=shell_ok, **trusted_kw,
             code_hooks=code_hooks, plugin_gate=cfg.get("plugin_gate"), active_ids=active_ids,
+            secret_store=spawn_ctx.secret_store,
         )
         # a compiled graph resumes its own raw interrupts on its own checkpointer, not the session's
         saver = getattr(compiled, "checkpointer", None) if compiled is not None else spawn_ctx.checkpointer
@@ -1399,6 +1405,7 @@ async def _run_recovered(
         agent_shell=agent_shell_allowed(owner, root_cfg.get("plugin_gate")) if owner else False, **trusted_kw,
         code_hooks=getattr(spawn_ctx.runner, "code_hooks", ()), plugin_gate=root_cfg.get("plugin_gate"),
         active_ids=frozenset(_parent_active_ids(conf)),  # the stored set: the parent thread's, as spawned
+        secret_store=spawn_ctx.secret_store,
     )
     depth = int(cast("int", record["depth"]) or 1)
     wait_clock = WaitClock()

@@ -9,6 +9,8 @@ PLUGINS_OFF = "Plugins are disabled for this agent."
 MODES_OFF = "Execution modes are disabled for this agent."
 SERVER_UNUSED = "This server is not used."
 PLUGINS_UNCHECKED = "Installed plugins' MCP servers were not checked."
+MCP_INHERITS_ENV = "The server gets every environment variable, API keys included."
+MCP_MINIMAL_ENV = "The server starts with the OS basics only; a token it read from the environment is not passed."
 FILE_IGNORED = "File ignored."
 AGENT_YAML = (
     "meta and persona use lower layers or defaults, plugins are disabled, "
@@ -34,6 +36,8 @@ def narrow_only(layer: str | None) -> str:
 
 SHADOWED = "Not read: settings.yaml in the same folder defines this section."
 THEME_SKIPPED = "Theme skipped."
+SECRET_PLAINTEXT = "Still used, but stored in plaintext."
+SECRETS_UNREADABLE = "Every key in this secret source reads as unset."
 THEME_COLOUR = "The built-in Ziro colour is used for this slot."
 DUPLICATE = "The earlier value is ignored."
 MODELS_YAML = "File ignored; tiers and capability overrides come from env and defaults."

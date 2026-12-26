@@ -131,7 +131,7 @@ class CapabilityManager:
     def _detect_env(self) -> InstallEnv:
         return InstallEnv(
             frozen=bool(getattr(sys, "frozen", False)),
-            in_venv=(sys.prefix != sys.base_prefix) or _is_pipx(),
+            in_venv=(sys.prefix != sys.base_prefix) or _is_pipx() or _is_pyapp(),
             pip_writable=_site_packages_writable(),
             network=_network_reachable(),
             installer=_detect_installer(),
@@ -300,6 +300,11 @@ def _section_for(policy_file: str) -> str | None:
 
 def _is_pipx() -> bool:
     return "pipx" in sys.prefix.lower() or "PIPX_HOME" in os.environ
+
+
+def _is_pyapp() -> bool:
+    # A PyApp build runs its own unpacked Python (not a venv) and sets PYAPP for the app.
+    return "PYAPP" in os.environ
 
 
 def _site_packages_writable() -> bool:

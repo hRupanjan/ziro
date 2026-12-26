@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from harness import ZiroTUI, _dotenv, isolated_env, ziro_cmd  # type: ignore[import-not-found]
+from harness import ZiroTUI, _dotenv, _real_home_secret, isolated_env, ziro_cmd  # type: ignore[import-not-found]
 
 USER = "e2e"
 P_TIMEOUT_S = 900
@@ -170,6 +170,8 @@ def env_for(repo: Path, home: Path, provider: str, **extra: str) -> dict[str, st
         for k in (f"{prefix}_API_KEY", f"{prefix}_MODEL"):
             if merged.get(k):
                 env[k] = merged[k]
+            elif k.endswith("_API_KEY") and (stored := _real_home_secret(k)):
+                env[k] = stored  # F57: keys the wizard saved live in the home secret store
     env["ZIRO_LLM_PROVIDER"] = provider
     env.update(extra)
     return env

@@ -964,7 +964,7 @@ def test_both_entry_points_use_register_builtins():
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
-        "capability", "user", "settings", "reload-skills",
+        "capability", "user", "secrets", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
         "mode", "tasks", "clear", "compact", "output-style", "theme", "lsp", "fork", "side",
         "steer", "queue",

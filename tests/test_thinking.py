@@ -368,11 +368,11 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
     )
 
     def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None, provider=None,
-                      retry_cfg=None):
+                      retry_cfg=None, secret_store=None):
         calls["get_llm"].append((model, reasoning_effort))
         return "LLM"
 
-    def fake_get_agent_llm(profile, reasoning_effort=None):
+    def fake_get_agent_llm(profile, reasoning_effort=None, secret_store=None):
         calls["get_agent_llm"].append(reasoning_effort)
         return "AGENT_LLM"
 
@@ -572,7 +572,7 @@ def test_runner_build_llm_threads_effort_override_path(monkeypatch):
     )
 
     def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None,
-                     provider=None, retry_cfg=None):
+                     provider=None, retry_cfg=None, secret_store=None):
         captured["model"] = model
         captured["effort"] = reasoning_effort
         captured["provider"] = provider
@@ -600,7 +600,7 @@ def test_runner_build_llm_threads_effort_agent_path(monkeypatch):
     captured: dict = {}
     import ziro.runtime.runner as runner_mod  # get_agent_llm is imported by name here
 
-    def fake_get_agent_llm(profile, reasoning_effort=None):
+    def fake_get_agent_llm(profile, reasoning_effort=None, secret_store=None):
         captured["effort"] = reasoning_effort
         return "AGENT_LLM"
 

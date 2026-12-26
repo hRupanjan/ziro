@@ -190,6 +190,7 @@ def _check_route(
     except Exception:  # noqa: BLE001 - an unknown child is denied later by run_subagent
         profile = None
     requires = tuple(getattr(profile, "requires", ()) or ())
+    store = getattr(spawn_ctx, "secret_store", None)
     if raw is None and effort is None and not requires:
         return None
     parent = (config.get("configurable") or {}).get("provider") or get_default_provider()
@@ -207,10 +208,10 @@ def _check_route(
         )
     out = validate_route(
         raw, effort, requires=requires, policy=policy,
-        parent_provider=parent, default_model=default_model,
+        parent_provider=parent, default_model=default_model, store=store,
     )
     if isinstance(out, Refusal):
-        return refusal_text(agent_id, out, legal_routes(enumerate_routes(policy), requires))
+        return refusal_text(agent_id, out, legal_routes(enumerate_routes(policy, store), requires))
     return out
 
 
@@ -549,7 +550,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
     spawn_subagent.description = f"{spawn_subagent.description}\nChildren available: {child_menu}"
     if policy.routing.enabled:
         try:
-            routes = enumerate_routes(policy)
+            routes = enumerate_routes(policy, getattr(spawn_ctx, "secret_store", None))
         except Exception as exc:  # noqa: BLE001 - a broken catalog or config must not break graph build
             logger.warning("subagent route menu unavailable: {}", exc)
             routes = []
