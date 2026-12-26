@@ -15,6 +15,7 @@ def user_home(tmp_path, monkeypatch):
     # Clear any keys that might be in the actual environment
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
     return tmp_path / "home"
 

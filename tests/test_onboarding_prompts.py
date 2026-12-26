@@ -12,7 +12,8 @@ def iso(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
     (tmp_path / "ws").mkdir()
     monkeypatch.chdir(tmp_path)  # dev-checkout load_dotenv() reads .env from CWD
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    for key in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
     # persist_env() writes straight to os.environ (bypassing monkeypatch's own
     # tracking) so a provider persisted mid-test would otherwise leak into
     # every later test in the session — see test_onboarding_screens.py's same
