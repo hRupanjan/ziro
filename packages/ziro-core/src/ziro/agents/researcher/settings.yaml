@@ -3,7 +3,7 @@ meta:
   name: Researcher
   description: General research assistant - factual, source-driven, concise.
   enabled: true
-  model: google/gemini-2.5-flash
+  model: ${EXECUTION_MODEL}
   retry:
     enabled: true
     max_attempts: 3

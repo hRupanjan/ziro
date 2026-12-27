@@ -24,7 +24,7 @@ meta:
   name: Code Reviewer
   description: Reads code and reports problems. Changes nothing.
   provider: openrouter
-  model: google/gemini-2.5-flash
+  model: google/gemini-3.5-flash
 persona:
   intro: You are Code Reviewer, a careful reader of code.
   soul_prompt: Skeptical, precise and brief. Praises only what earned it.
