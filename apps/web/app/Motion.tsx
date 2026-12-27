@@ -3,10 +3,14 @@
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { DIAL } from "./Dial";
+import { hint } from "./hint";
+import { journey } from "./journey";
 import * as scenes from "./scenes/timelines";
+import * as sense from "./sense";
+import type { Cue } from "./sound";
 import { $, $$, buildStory, gimbal, survey } from "./story";
 
 gsap.registerPlugin(useGSAP, ScrollTrigger);
@@ -24,6 +28,11 @@ const VERDICT: Record<scenes.Choice, string> = {
 /** The same condition story.css uses for its long layout. */
 const LONG =
   "(scripting: enabled) and (prefers-reduced-motion: no-preference) and ((min-height: 520px) or ((min-width: 640px) and (min-height: 320px)))";
+const TURN_ON = "Turn on sound";
+const SPEAKER = "M2,9h4l6,-5v16l-6,-5h-4z";
+const WAVES = "M15.5,8.5a5,5 0 0 1 0,7M18.5,5a10,10 0 0 1 0,14";
+// The parts of the mark come together.
+const CLOSE: Cue[] = [[0.05, "whoosh", 0.4, 0, -5], [0.9, "impact", 0.8, 0, 0, 18], [0.94, "chime", 0.5]];
 const REDUCE = "(prefers-reduced-motion: reduce)";
 const matches = (q: string) => window.matchMedia(q).matches;
 
@@ -35,7 +44,8 @@ export default function Motion() {
   // Counts up whenever the page changes size, to measure and build again.
   const [size, setSize] = useState(0);
   const [reduce, setReduce] = useState(() => matches(REDUCE));
-  const [slots] = useState(() => $$("[data-pause]"));
+  const [slot] = useState(() => $(".controls"));
+  const sound = useSyncExternalStore(sense.subscribe, sense.sound);
   // Where the reader is, as a section and how far into it, so that a resize or
   // the pause button can bring them back to the same scene.
   const place = useRef<{ el: HTMLElement; f: number; story: string; long: boolean } | null>(null);
@@ -46,6 +56,7 @@ export default function Motion() {
     let was = box();
     let timer: ReturnType<typeof setTimeout>;
     const watch = new ResizeObserver(() => {
+      sense.placing();
       clearTimeout(timer);
       timer = setTimeout(() => {
         if (box() !== was) setSize((n) => n + 1);
@@ -53,15 +64,73 @@ export default function Motion() {
       }, 140);
     });
     watch.observe(story);
+    // Shrinking the window can scroll the page before the observer hears of it. On a
+    // phone it is only the address bar.
+    const resize = () => ScrollTrigger.isTouch !== 1 && sense.placing();
+    window.addEventListener("resize", resize);
     const media = window.matchMedia(REDUCE);
     const change = () => setReduce(media.matches);
     media.addEventListener("change", change);
     return () => {
       clearTimeout(timer);
       watch.disconnect();
+      window.removeEventListener("resize", resize);
       media.removeEventListener("change", change);
     };
   }, []);
+
+  // Sound and touch, only while things move.
+  useEffect(() => (still || reduce || !sense.able() ? undefined : sense.awake()), [still, reduce]);
+
+  // Until sound has started, say once that there is some.
+  useEffect(() => (still || reduce || !sense.able() || sound !== "waiting" ? undefined : hint()), [still, reduce, sound]);
+
+  // "Also on board": each icon acts out its feature, once on the way into view and
+  // again on hover or focus. The moves are CSS; this only says when.
+  useEffect(() => {
+    if (still || reduce) return;
+    const links = $$<HTMLAnchorElement>(".index li a");
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const play = (a: Element) => {
+      if (a.hasAttribute("data-play")) return;
+      a.setAttribute("data-play", "");
+      const runs = $("svg", a).getAnimations({ subtree: true });
+      Promise.allSettled(runs.map((r) => r.finished)).then(() => a.removeAttribute("data-play"));
+    };
+    const enter = (e: Event) => {
+      const a = e.currentTarget as Element;
+      if (!a.hasAttribute("data-play")) sense.play([[0, "tick", 0.2]]);
+      play(a);
+    };
+    const first = (a: Element, i: number) => {
+      play(a);
+      // A few of them are enough to hear the row come alive.
+      if (i % 4 === 0) sense.cross([[1, "click", 0.12, 0, i / 2]], 0, 1);
+    };
+    const seen = new IntersectionObserver(
+      (entries) =>
+        entries
+          .filter((e) => e.isIntersecting)
+          .forEach(({ target }, i) => {
+            seen.unobserve(target);
+            timers.push(setTimeout(first, i * 80, target, i));
+          }),
+      { threshold: 1, rootMargin: "0px 0px -10% 0px" },
+    );
+    for (const a of links) {
+      seen.observe(a);
+      a.addEventListener("pointerenter", enter);
+      a.addEventListener("focus", enter);
+    }
+    return () => {
+      seen.disconnect();
+      timers.forEach(clearTimeout);
+      for (const a of links) {
+        a.removeEventListener("pointerenter", enter);
+        a.removeEventListener("focus", enter);
+      }
+    };
+  }, [still, reduce]);
 
   useGSAP(
     (_, contextSafe) => {
@@ -70,6 +139,7 @@ export default function Motion() {
       html.toggleAttribute("data-still", still);
       const long = !still && matches(LONG);
       const quiet = still || reduce;
+      sense.placing();
       const cleanups: (() => void)[] = [];
       const later: (() => unknown)[] = []; // work that can wait, one piece per idle moment
       const listen = <K extends keyof WindowEventMap>(to: Window | Element, type: K, fn: (e: WindowEventMap[K]) => void) => {
@@ -82,7 +152,8 @@ export default function Motion() {
       const box = `${story.offsetWidth}x${story.offsetHeight}`;
       const was = place.current;
       if (was && was.story !== box) {
-        if (was.long === long) window.scrollTo(0, was.el.getBoundingClientRect().top + window.scrollY + was.f * was.el.offsetHeight);
+        // Only the story is laid out differently when it is paused.
+        if (was.long === long || !story.contains(was.el)) window.scrollTo(0, was.el.getBoundingClientRect().top + window.scrollY + was.f * was.el.offsetHeight);
         else was.el.scrollIntoView();
       }
       const spotted = $$("[data-spot]").map((el) => ({ el, top: el.getBoundingClientRect().top + window.scrollY, h: el.offsetHeight }));
@@ -118,7 +189,10 @@ export default function Motion() {
           start: 0,
           end,
           scrub: LAG,
-          onScrubComplete: (self) => self.getTween().duration(LAG),
+          onScrubComplete: (self) => {
+            self.getTween().duration(LAG);
+            told.rest();
+          },
         });
         // Enough for where the reader is. The rest follows in small pieces, one per
         // idle moment, and all at once if they scroll first.
@@ -145,7 +219,7 @@ export default function Motion() {
       let answer: { tl: gsap.core.Timeline; from: number; held: boolean } | undefined;
       const rearm = () => {
         if (!answer) return;
-        answer.tl.progress(0).kill();
+        answer.tl.progress(0, true).kill();
         answer = undefined;
         verdict.textContent = "";
         const arrive = told?.scene[gateAt];
@@ -174,7 +248,11 @@ export default function Motion() {
             if (window.scrollY < waits) window.scrollTo(0, gateSpot.anchor);
             told.build(gateAt).progress(1);
           }
-          answer = { tl: scenes.gateDecide(gateEl, choice), from: window.scrollY, held: false };
+          const tl = scenes.gateDecide(gateEl, choice);
+          answer = { tl, from: window.scrollY, held: false };
+          let was = 0;
+          // The reader's own click: heard even at the end of a flight.
+          tl.eventCallback("onUpdate", () => sense.cross(scenes.ANSWERS[choice], was, (was = tl.time()), true));
           if (quiet) answer.tl.progress(1);
           else answer.tl.play();
           verdict.textContent = VERDICT[choice];
@@ -183,10 +261,11 @@ export default function Motion() {
       }
       cleanups.push(rearm);
 
-      /* ----- the marker ----- */
+      /* ----- the marker, and the buttons that leave it ----- */
       const dial = $(".dial");
       const marks = $$<HTMLAnchorElement>(".dial-arc a");
       const side = getComputedStyle($(".rig")).display === "block";
+      const settle = reduce ? undefined : journey(spots, end, long, side, LAG);
       const stops = [0, ...spots.map((s) => (long ? s.anchor : s.top))];
       const pin = $(".dial-pin", dial);
       let current = -1;
@@ -211,6 +290,8 @@ export default function Motion() {
         listen(a, "click", () => {
           // Jumping to a scene plays the way there instead of cutting to it.
           if (i) trigger?.getTween().duration(1.1);
+          const far = stops[i] - window.scrollY;
+          if (trigger && Math.abs(far) > window.innerHeight / 2) sense.fly(far < 0);
         }),
       );
 
@@ -221,6 +302,7 @@ export default function Motion() {
         keep();
         point(y);
         rewind(y);
+        settle?.(y);
         if (!long) return;
         // Frames overlap during a handover. Only the one being shown takes clicks.
         const on = spots.findLastIndex((s) => y >= s.top + s.h * 0.5);
@@ -265,8 +347,20 @@ export default function Motion() {
         closing.s.apart = 1;
         closing.render();
         later.unshift(() => {
+          let was = 0;
+          sense.placing();
           ScrollTrigger.create({
-            animation: gsap.to(closing.s, { apart: 0, ease: "power2.inOut", onUpdate: closing.render }),
+            animation: gsap.to(closing.s, {
+              apart: 0,
+              ease: "power2.inOut",
+              onUpdate() {
+                closing.render();
+                const now = this.progress();
+                // Locking is an arrival. The way there and back is not.
+                sense.cross(CLOSE, was, now, now > was && now > 0.8);
+                was = now;
+              },
+            }),
             trigger: cell,
             start: "top 95%",
             end: () => `+=${Math.min(window.innerHeight * 0.75, ScrollTrigger.maxScroll(window) - (cell.getBoundingClientRect().top + window.scrollY - window.innerHeight * 0.95) - 4)}`,
@@ -309,15 +403,42 @@ export default function Motion() {
   );
 
   if (reduce) return null;
-  return slots.map((slot, i) =>
-    createPortal(
-      <button type="button" className="motion-toggle" aria-label={still ? "Play motion" : "Pause motion"} onClick={() => setStill((v) => !v)}>
+  const flip = () => {
+    sense.placing();
+    setStill(!still);
+  };
+  return createPortal(
+    <>
+      <button type="button" className="motion-toggle" aria-label={still ? "Play motion" : "Pause motion"} onClick={flip}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           {still ? <path d="M7,4l13,8l-13,8z" /> : <path d="M6,4h4v16h-4zM14,4h4v16h-4z" />}
         </svg>
-      </button>,
-      slot,
-      i,
-    ),
+      </button>
+      {still || !sense.able() ? null : (
+        <button
+          type="button"
+          className="motion-toggle sound-toggle"
+          data-sound={sound}
+          aria-label={sound === "waiting" ? TURN_ON : "Sound"}
+          aria-pressed={sound === "on"}
+          onClick={sense.toggle}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d={SPEAKER} />
+            {/* No waves while it is silent. */}
+            {sound === "waiting" ? null : <path className="line" d={sound === "off" ? "M16,9l6,6M22,9l-6,6" : WAVES} />}
+          </svg>
+          {/* What hint.ts opens. The button already has this name. */}
+          <span className="say" aria-hidden="true">
+            {TURN_ON}
+            <svg viewBox="0 0 24 24">
+              <path d={SPEAKER} />
+              <path className="line" d={WAVES} />
+            </svg>
+          </span>
+        </button>
+      )}
+    </>,
+    slot,
   );
 }

@@ -2,17 +2,20 @@
 
 import { useState } from "react";
 
+/** Phones get the upright cut. The same width decides the frame in globals.css. */
+const TALL = "(max-width: 599.98px)";
+
 /** A poster until it is clicked: nothing of the video is requested before that.
     Without JavaScript the link opens the file itself. */
 export default function Film() {
-  const [playing, setPlaying] = useState(false);
+  const [cut, setCut] = useState("");
 
-  if (playing) {
+  if (cut) {
     return (
       <video
         className="film-frame"
-        src="/ziro-launch.mp4"
-        poster="/ziro-launch-poster.jpg"
+        src={`${cut}.mp4`}
+        poster={`${cut}-poster.jpg`}
         aria-label="Ziro launch film"
         controls
         autoPlay
@@ -21,7 +24,9 @@ export default function Film() {
         ref={(video) => {
           video?.focus();
         }}
-      />
+      >
+        <track kind="captions" src="/ziro-launch.vtt" srcLang="en" label="English" />
+      </video>
     );
   }
 
@@ -31,15 +36,18 @@ export default function Film() {
       href="/ziro-launch.mp4"
       onClick={(e) => {
         e.preventDefault();
-        setPlaying(true);
+        setCut(matchMedia(TALL).matches ? "/ziro-launch-portrait" : "/ziro-launch");
       }}
     >
-      <img src="/ziro-launch-poster.jpg" alt="" width={1920} height={1080} loading="lazy" decoding="async" />
+      <picture>
+        <source media={TALL} srcSet="/ziro-launch-portrait-poster.jpg" width={810} height={1440} />
+        <img src="/ziro-launch-poster.jpg" alt="" width={1920} height={1080} loading="lazy" decoding="async" />
+      </picture>
       <span className="film-play">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M7,4l13,8l-13,8z" />
         </svg>
-        Play the 44 second film
+        Play the 68 second film
       </span>
     </a>
   );

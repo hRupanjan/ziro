@@ -3,9 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "The Ziro launch film, rendered from the scenes the landing page uses",
+  "description": "The Ziro launch film: five everyday pains in one ink line, each rewound and drawn again",
   "scripts": {
-    "compose": "node compose.mjs",
+    "compose": "node line/compose.mjs",
     "render": "node render.mjs",
     "og": "node og.mjs"
   },

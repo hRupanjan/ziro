@@ -1,7 +1,7 @@
 // The scenes as plain server-rendered markup, drawn in their FINISHED state.
 // Without JavaScript or with reduced motion this is what people see, and it has
 // to make sense on its own. timelines.ts rewinds it and plays it forward. The
-// launch video (apps/launch-video) renders these same components.
+// social image (apps/launch-video/og.mjs) is made from the Gimbal here.
 import { arc, at, CX, CY, GATE, H, W, WALL, Z_PATH } from "./geometry";
 
 const SEGMENTS = 36;
@@ -268,8 +268,8 @@ export function TeamScene() {
 
 /* ---------- 5. tools ---------- */
 
-// A fixed scatter (golden-angle spiral) rather than Math.random, so the server,
-// the browser and every video frame agree.
+// A fixed scatter (golden-angle spiral) rather than Math.random, so the server and
+// the browser agree.
 const FIELD = Array.from({ length: 190 }, (_, i) => {
   const deg = (i * 137.508) % 360;
   const [x, y] = at(deg, 212 + 210 * Math.sqrt((i + 0.5) / 190));

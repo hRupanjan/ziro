@@ -5,6 +5,8 @@
 import gsap from "gsap";
 import { RUN } from "./SteerRun";
 import * as scenes from "./scenes/timelines";
+import { cross, land, pace } from "./sense";
+import type { Cue } from "./sound";
 
 export const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)!;
 export const $$ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) =>
@@ -133,6 +135,27 @@ function steerRun(root: Element): gsap.core.Timeline {
   return tl;
 }
 
+const STEER: Cue[] = [
+  [6, "click", 0.35, -0.3],
+  [24, "click", 0.35, -0.2, 2],
+  ...Array.from({ length: 8 }, (_, i): Cue => [19.5 + i * 2.5, "tick", 0.3, -0.4 + i * 0.08]),
+  [RUN.bend - RUN.start, "bend", 1, -0.2, 0, 18],
+  [RUN.bend + RUN.drop - RUN.start, "click", 0.4, -0.1, -5],
+  [64 - RUN.start, "pluck", 0.35, 0, 0],
+  [86 - RUN.start, "pluck", 0.35, 0.1, 4],
+  [RUN.end - RUN.start - 0.5, "chime", 0.8, 0.4],
+];
+const HEARD: Record<string, Cue[]> = { ...scenes.CUES, steer: STEER };
+
+/** Between the scenes, in pixels of scrolling: the gimbal lifts off, locks down as
+    the next rings, and the marker reaches the scene. */
+const between = (spots: Spot[]): Cue[] =>
+  spots.flatMap(({ name, top, h, anchor }, i): Cue[] => [
+    ...(i ? [[top + h * 0.12, "whoosh", 0.4, 0, -3] as const] : []),
+    [top + h * (name === "steer" ? 0.93 : i ? 0.86 : 0.45), "impact", 0.45],
+    [anchor, "click", 0.3, 0.8, 3],
+  ]);
+
 /* ---------- the story ---------- */
 
 const BUILD: Record<string, (el: Element) => gsap.core.Timeline> = {
@@ -211,8 +234,6 @@ export function buildStory(spots: Spot[], rig: ReturnType<typeof gimbal>, safe: 
     s.small = Math.max(0, 1 - room / cell.offsetHeight);
     s.lift = (hold.offsetHeight - room) / 2;
     tl.fromTo(s, { fit: 1 }, { fit: 0, duration: hold.offsetHeight }, 0);
-    // The pause button in its corner comes along.
-    tl.fromTo($(".pause-slot", cell), { y: room - (hold.offsetHeight + cell.offsetHeight) / 2 }, { y: 0, duration: hold.offsetHeight }, 0);
   }
 
   // A scene is built when it is first needed, or earlier while the page is idle.
@@ -276,16 +297,27 @@ export function buildStory(spots: Spot[], rig: ReturnType<typeof gimbal>, safe: 
     return true;
   });
 
+  const steps = between(spots);
+  const page = window.innerHeight;
+  let was = tl.time();
   const update = () => {
     rig.render();
     const now = tl.time();
+    pace(now, page, total);
+    cross(steps, was, now);
+    was = now;
     scene.forEach((c, i) => {
       const { top, h, p, k } = c.spot;
       // Near enough to be seen soon: rewind it before it is.
       if (!c.tl && now > top - h && now < top + h * 2 + p + k) build(i);
-      if (c.tl && c.at !== c.v) c.tl.time((c.at = c.v) * c.tl.duration());
+      if (!c.tl || c.at === c.v) return;
+      const long = c.tl.duration();
+      if (c.at >= 0) cross(HEARD[c.spot.name], c.at * long, c.v * long);
+      c.tl.time((c.at = c.v) * long);
     });
   };
   tl.eventCallback("onUpdate", update);
-  return { tl, total, scene, addNext, build, update };
+  /** The scrolling has come to rest. */
+  const rest = () => land(tl.time() < total - page * 0.1);
+  return { tl, total, scene, addNext, build, update, rest };
 }

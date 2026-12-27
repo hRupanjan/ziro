@@ -36,7 +36,6 @@ export default function Dial({ marks }: { marks: string[] }) {
           );
         })}
       </nav>
-      <span className="pause-slot" data-pause="" />
     </div>
   );
 }

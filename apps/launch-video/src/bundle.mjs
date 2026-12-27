@@ -1,5 +1,5 @@
-// Shared by the film and the Open Graph image: turn the page's React scenes into
-// plain HTML, and carry the fonts along.
+// Shared helpers: the fonts, for the film and the Open Graph image, and the
+// page's React scenes as plain HTML, for the Open Graph image only.
 import { build } from "esbuild";
 import { cpSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";

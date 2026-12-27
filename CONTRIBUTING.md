@@ -55,7 +55,7 @@ and JS/TS (`pnpm-workspace.yaml` + `turbo.json`).
 ```
 apps/docs/                     # @ziro/docs - Mintlify docs (docs.ziro-agent.com)
 apps/web/                      # @ziro/web  - Next.js landing (ziro-agent.com)
-apps/launch-video/             # @ziro/launch-video - launch film, rendered from the landing page scenes
+apps/launch-video/             # @ziro/launch-video - launch film, drawn in code, and the social image
 packages/ziro-core/src/ziro/   # the Python engine (import package `ziro`), incl. bundled skills/
 packages/ziro-cli/src/ziro_cli/  # the CLI front-end (main.py, tui/, commands/, onboarding/, cli/)
 pyproject.toml                 # virtual workspace root: dev groups and tool config, publishes nothing

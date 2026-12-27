@@ -262,21 +262,11 @@ h2 a:focus-visible {
   fill: currentColor;
 }
 
+/* The upright cut, on the same phones as in Film.tsx. */
 @media (max-width: 599.98px) {
-  /* On the small poster it would cover the drawing, so it goes below. */
-  .film-poster {
-    aspect-ratio: auto;
-    border-radius: 0;
-    background: none;
-  }
-  .film-poster img {
-    height: auto;
-    border-radius: 10px;
-  }
-  .film-play {
-    position: static;
-    width: fit-content;
-    margin-top: 16px;
+  .film-frame {
+    width: min(100%, calc((100svh - 32px) * 9 / 16));
+    aspect-ratio: 9 / 16;
   }
 }
 
@@ -329,7 +319,6 @@ h2 a:focus-visible {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.9;
-  transition: transform 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.2);
 }
 
 .index li svg .f {
@@ -337,8 +326,128 @@ h2 a:focus-visible {
   stroke: none;
 }
 
-.index li a:hover svg {
-  transform: rotate(90deg);
+/* Motion.tsx sets data-play on hover, on focus and on the way into view, and takes
+   it off once everything has finished. So a run is never cut short, and each one
+   starts and ends on the drawing itself. */
+@media (prefers-reduced-motion: no-preference) {
+  .index [data-play] svg * {
+    transform-origin: 12px 12px;
+    /* Longhands: the build turns an unnamed `animation` into `none`. */
+    animation-duration: 1.4s;
+    animation-timing-function: cubic-bezier(0.6, 0, 0.3, 1);
+    animation-fill-mode: both;
+  }
+
+  /* Any model: each one moves on to the next one's place. */
+  .index [data-play] .i-orbit { animation-name: i-orbit; }
+  .index [data-play] .i-orbit:nth-child(3) { animation-delay: 0.1s; }
+  .index [data-play] .i-orbit:nth-child(2) { animation-delay: 0.2s; }
+  @keyframes i-orbit { to { transform: rotate(120deg); } }
+
+  /* MCP: out, back in, and the server comes alive. */
+  .index [data-play] .i-plug { animation-name: i-plug; }
+  .index [data-play] .i-live { animation-name: i-live; transform-origin: 8px 12px; }
+  @keyframes i-plug { 35%, 50% { transform: translateX(5px); } 68% { transform: translateX(-1.5px); } 80% { transform: none; } }
+  @keyframes i-live { 25%, 64% { transform: scale(0); } 80% { transform: scale(1.5); } }
+
+  /* Plugins: the block backs off, then docks. */
+  .index [data-play] .i-dock { animation-name: i-dock; }
+  .index [data-play] .i-socket { animation-name: i-socket; }
+  @keyframes i-dock { 28% { transform: translateX(5px); } 52%, 72% { transform: translateX(-4px); } }
+  @keyframes i-socket { 46% { transform: none; } 58% { transform: translateX(-1.5px); } 72% { transform: none; } }
+
+  /* Skills and the prompt: 0 to -3 wipes the line, then writes it from its start. */
+  .index [data-play] .i-write { animation-name: i-write; stroke-dasharray: 1 2; }
+  .index [data-play] .i-write:nth-child(2) { animation-delay: 0.15s; }
+  .index [data-play] .i-write:nth-child(3) { animation-delay: 0.3s; }
+  @keyframes i-write { to { stroke-dashoffset: -3; } }
+  .index [data-play] .i-drop { animation-name: i-drop; animation-duration: 1.9s; }
+  @keyframes i-drop {
+    20% { transform: none; opacity: 0; }
+    21%, 68% { transform: translateY(-12px); opacity: 0; }
+    74% { opacity: 1; }
+    88% { transform: none; }
+    94% { transform: translateY(-2px); }
+  }
+
+  /* Memory: rings leave, and new ones spread from the core. */
+  .index [data-play] .i-ripple { animation-name: i-ripple; }
+  .index [data-play] .i-ripple:nth-child(2) { animation-delay: 0.2s; }
+  .index [data-play] .i-beat { animation-name: i-beat; }
+  @keyframes i-ripple {
+    30% { transform: scale(1.25); opacity: 0; }
+    31% { transform: scale(0.2); opacity: 0; }
+    45% { opacity: 1; }
+  }
+  @keyframes i-beat { 20% { transform: scale(0.7); } 40% { transform: scale(1.4); } 70% { transform: none; } }
+
+  /* Compaction: all of it, pressed into the core. */
+  .index [data-play] .i-squeeze { animation-name: i-squeeze; }
+  .index [data-play] .i-dense { animation-name: i-dense; }
+  @keyframes i-squeeze { 22% { transform: scale(1.12); } 48%, 62% { transform: scale(0.45); } }
+  @keyframes i-dense { 30% { transform: none; } 48%, 62% { transform: scale(1.4); } }
+
+  /* Workspaces: they part, and the agent works in one, then the other. */
+  .index [data-play] .i-part { animation-name: i-part; animation-duration: 2s; --away: -3px; }
+  .index [data-play] .i-part:nth-child(2) { --away: 3px; }
+  .index [data-play] .i-visit { animation-name: i-visit; animation-duration: 2s; }
+  @keyframes i-part { 22%, 78% { transform: translate(var(--away), var(--away)); } }
+  @keyframes i-visit { 22%, 40% { transform: translate(-7px, -7px); } 60%, 78% { transform: translate(7px, 7px); } }
+
+  /* Modes: the needle tries two other settings. */
+  .index [data-play] .i-needle { animation-name: i-needle; animation-duration: 1.8s; }
+  @keyframes i-needle { 22%, 36% { transform: rotate(90deg); } 58%, 72% { transform: rotate(-90deg); } }
+
+  /* Background jobs: the ring works, the agent does not wait. Half a turn is a
+     whole number of dashes. */
+  .index [data-play] .i-turn { animation-name: i-turn; animation-duration: 2.2s; }
+  @keyframes i-turn { to { transform: rotate(180deg); } }
+
+  /* Web search: look around, then find it. */
+  .index [data-play] .i-scan { animation-name: i-scan; animation-duration: 1.8s; }
+  .index [data-play] .i-found { animation-name: i-found; animation-duration: 1.8s; transform-origin: 10px 10px; }
+  @keyframes i-scan { 25% { transform: translate(-4px, 3px); } 55% { transform: translate(5px, 1px); } 78% { transform: none; } }
+  @keyframes i-found { 14%, 74% { transform: scale(0); } 88% { transform: scale(1.5); } }
+
+  /* Guardrails: it runs into one side, then the other, and stays in. */
+  .index [data-play] .i-stopped { animation-name: i-stopped; animation-timing-function: linear; }
+  .index [data-play] .i-rail { animation-name: i-rail-left; }
+  .index [data-play] .i-rail:nth-child(2) { animation-name: i-rail-right; }
+  @keyframes i-stopped { 25% { transform: translate(3px, -6px); } 65% { transform: translate(-3px, 6px); } }
+  @keyframes i-rail-right { 24% { transform: none; } 32% { transform: translateX(1.5px); } 48% { transform: none; } }
+  @keyframes i-rail-left { 64% { transform: none; } 72% { transform: translateX(-1.5px); } 88% { transform: none; } }
+
+  /* Encrypted keys: in, a turn on its own axis, and out. */
+  .index [data-play] .i-key { animation-name: i-key; animation-duration: 1.8s; }
+  .index [data-play] .i-bow { animation-name: i-bow; animation-duration: 1.8s; }
+  .index [data-play] .i-bit { animation-name: i-bit; animation-duration: 1.8s; }
+  @keyframes i-key { 20%, 80% { transform: translateX(4px); } }
+  @keyframes i-bow { 20%, 45%, 55%, 80% { transform: none; } 32%, 68% { transform: scaleY(0.3); } }
+  @keyframes i-bit { 20%, 80% { transform: none; } 45%, 55% { transform: scaleY(-1); } }
+
+  /* Voice: a level meter. */
+  .index [data-play] .i-level { animation-name: i-level; animation-timing-function: ease-in-out; --a: 0.35; --b: 0.9; --c: 0.5; }
+  .index [data-play] .i-level:nth-child(odd) { --a: 1.9; --b: 0.6; --c: 1.6; }
+  .index [data-play] .i-level:nth-child(n + 3) { animation-delay: 0.1s; }
+  @keyframes i-level { 20% { transform: scaleY(var(--a)); } 42% { transform: scaleY(var(--b)); } 66% { transform: scaleY(var(--c)); } }
+
+  /* Headless: the prompt is typed, the cursor waits. */
+  .index [data-play] .i-cursor { animation-name: i-cursor; animation-duration: 2s; animation-timing-function: step-end; }
+  @keyframes i-cursor { 0%, 60%, 85% { opacity: 1; } 45%, 72% { opacity: 0; } }
+
+  /* Python SDK: open it up, and the agent is yours. */
+  .index [data-play] .i-open { animation-name: i-open; --away: -4px; }
+  .index [data-play] .i-open:nth-child(2) { --away: 4px; }
+  .index [data-play] .i-out { animation-name: i-out; }
+  @keyframes i-open { 35%, 60% { transform: translateX(var(--away)); } }
+  @keyframes i-out { 15% { transform: none; } 45%, 60% { transform: scale(1.8); } }
+
+  /* Postgres: the disks lift, then land one by one. */
+  .index [data-play] .i-stack { animation-name: i-top; }
+  .index [data-play] .i-stack:nth-child(2) { animation-name: i-middle; }
+  .index [data-play] .i-stack:nth-child(3) { animation-name: none; }
+  @keyframes i-top { 30%, 65% { transform: translateY(-8px); } 85% { transform: translateY(0.8px); } }
+  @keyframes i-middle { 30%, 42% { transform: translateY(-4px); } 62% { transform: translateY(0.8px); } 72% { transform: none; } }
 }
 
 .index :focus-visible {

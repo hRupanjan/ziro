@@ -117,13 +117,17 @@ apps/web/
 │   ├── scenes/
 │   │   ├── geometry.ts     # the one coordinate system every scene draws in
 │   │   ├── art.tsx         # each scene as server-rendered markup, finished state
-│   │   ├── timelines.ts    # one GSAP timeline per scene, driven by the page or the film
-│   │   └── scenes.css      # how scenes look, shared with the launch film
-│   ├── Motion.tsx          # scrubbing, the live gate, the marker, the pause button
+│   │   ├── timelines.ts    # one GSAP timeline per scene, driven by the page
+│   │   └── scenes.css      # how scenes look, shared with the social image
+│   ├── Motion.tsx          # scrubbing, the live gate, the marker, the two buttons
+│   ├── journey.ts          # carries the buttons from the marker to the closing mark
+│   ├── hint.ts             # opens the sound button into a pill, once per visitor
+│   ├── sense.ts            # when the page may be heard and felt
+│   ├── sound.ts            # the voices, computed; loaded after the first click or key
 │   ├── MotionGate.tsx      # loads GSAP and Motion.tsx once the page is readable
 │   ├── Dial.tsx            # the scene marker, plain anchor links
 │   ├── SteerRun.tsx        # /steer as one long line, the only sideways scene
-│   ├── Film.tsx            # poster, then the video on click
+│   ├── Film.tsx            # poster, then the video on click; upright on phones
 │   └── InstallCommand.tsx  # OS tabs and copy button
 ├── next.config.ts          # /docs redirects + headers for the scripts and schemas
 ├── .env.example            # NEXT_PUBLIC_GA_ID template
@@ -180,8 +184,29 @@ the two in sync.
   a reserved strip of their own.
 - Animate `transform` and `opacity` only.
 
-The launch film in `apps/launch-video` imports `scenes/`, so a change to a scene
-changes the next render too.
+### Sound and touch
+
+- Sounds belong to moments, not to scroll distance. Each scene in `timelines.ts`
+  has a list of cues in its own seconds (`story.ts` for `/steer` and the
+  handovers), played when that timeline passes them, softer and lower on the way
+  back. When a tween moves, move its cue.
+- Scrolling faster than anyone can watch, or a jump through the marker, plays one
+  whoosh and the arrival. At most 8 voices at once and 10 a second. Nothing plays
+  while the page is being placed: on load, on resize, on play.
+- Browsers allow sound only after a click, a tap or a key. Until then nothing is
+  downloaded or created and the speaker has no waves. Off is remembered. Pause,
+  a hidden tab and the film playing with sound all silence the page.
+- Once per visitor, soon after they begin to scroll, the sound button opens into a
+  pill, "Turn on sound", for about six seconds (`hint.ts`). It opens only where it
+  covers no text, link or button, and waits for the next free place otherwise.
+- The strong moments also pulse on phones that can (`navigator.vibrate`), under the
+  same switch. iPhones offer web pages no such thing, so they get sound only.
+- The buttons ride in a lane along the right edge on their way between the marker
+  and the closing mark. Keep it free: 50px on narrow layouts, the page's own margin
+  on wide ones.
+
+The film, its posters and its captions in `public/` are written by
+`apps/launch-video`. That package also makes `og.png` from the hero's gimbal.
 
 ## Deploying to Vercel
 
