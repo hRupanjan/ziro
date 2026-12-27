@@ -348,7 +348,10 @@ export default function Motion() {
               ease: "power2.inOut",
               onUpdate() {
                 closing.render();
-                sense.cross(CLOSE, was, (was = this.progress()), true);
+                const now = this.progress();
+                // Locking is an arrival. The way there and back is not.
+                sense.cross(CLOSE, was, now, now > was && now > 0.8);
+                was = now;
               },
             }),
             trigger: cell,

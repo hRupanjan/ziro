@@ -93,6 +93,7 @@ export function desk(ctx: AudioContext) {
   let recent: number[] = [];
   let count = 0;
   let buzzed = 0;
+  let swept = 0;
 
   return {
     /** Play what one frame has crossed: the strongest two of it, if there is room. */
@@ -103,6 +104,10 @@ export function desk(ctx: AudioContext) {
         const strong = strength >= 0.5;
         if (playing.size >= MOST || recent.length >= (strong ? PER_SECOND : 7)) return;
         if (!strong && now - (recent.at(-1) ?? 0) < 45) return;
+        if (voice === "whoosh") {
+          if (now - swept < 450) return; // one gust at a time
+          swept = now;
+        }
         recent.push(now);
         const drift = DRIFT[count++ % DRIFT.length];
         const src = ctx.createBufferSource();
