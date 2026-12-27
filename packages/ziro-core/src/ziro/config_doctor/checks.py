@@ -300,6 +300,8 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
             continue
         section = str(p.loc[0]) if p.loc else ""
         effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
+        if effect == E.FAILS and f.untrusted and section in DANGEROUS_SECTIONS:
+            effect = E.UNTRUSTED  # the whole section is dropped before anything reads it
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
     for section in ("subagents", "shell", "tools", "meta"):
