@@ -13,6 +13,7 @@ import yaml
 from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
 
+import ziro.skills
 from ziro.config_doctor import run_doctor
 from ziro.config_doctor.discover import discover
 from ziro.hooks.models import HONORED_VERBS
@@ -21,7 +22,7 @@ from ziro.schemas.sections import _MODELS, section_model
 from ziro.schemas.settings import LayerSettings
 from ziro_cli.cli.config import check_themes
 
-SKILL = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "configuring-ziro-agents"
+SKILL = Path(ziro.skills.__file__).parent / "configuring-ziro-agents"
 FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted(SKILL.glob("*.md"))}
 ALL_TEXT = "\n".join(FILES.values())
 SECTIONS = dict(re.findall(r"^## `(\w+)`[^\n]*\n(.*?)(?=^## |\Z)", ALL_TEXT, re.M | re.S))
@@ -137,3 +138,19 @@ def test_skill_md_is_short_and_links_every_file() -> None:
     assert len(main.split()) <= 1800
     assert [name for name in FILES if f"`{name}`" not in main and name != "SKILL.md"] == []
     assert "\u2014" not in ALL_TEXT and "\u2013" not in ALL_TEXT
+
+
+@pytest.mark.parametrize("query", [
+    "add an MCP server that needs a token",
+    "make a new agent on another model",
+    "let my agent run npm test without asking",
+])
+def test_a_ziro_agent_finds_and_reads_it(query: str) -> None:
+    from ziro.rag.retriever import make_skill_tools
+
+    tools = {t.name: getattr(t, "func") for t in make_skill_tools()}
+    found, _ = tools["search_skills"](query, state={}, config=None)
+    assert "configuring-ziro-agents" in found and "permissions.md" in found
+    # `search_skills` gives pieces and does not list SKILL.md: the skill tells the agent to load it like this.
+    text, _ = tools["load_skill_ref"](SKILL.name, "SKILL.md", state={}, config=None)
+    assert text == FILES["SKILL.md"]
