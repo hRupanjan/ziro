@@ -3,7 +3,8 @@
 A project's chats live in ``~/.ziro/projects/<key>/data`` by default, because a chat saved in
 the folder can carry approvals and a cloned repo can ship one. Chats made before that move
 stay in ``<project>/.ziro/data``; this module copies them, when the person asks, from the
-location that is not active into the one that is. It never moves or deletes the source.
+location that is not active into the one that is. It adds the chats the active location
+lacks, and never changes the source or a chat that is already there.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import shutil
 import sqlite3
 import subprocess
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,11 +35,11 @@ COMMAND = "ziro config copy-chats"
 SETTING_HINT = ("To keep a project's chats in its own folder instead, set data: {location: project} "
                 "in ~/.ziro/settings.yaml (trusted folders only) or ZIRO_DATA_LOCATION=project.")
 _ANSWER_FILE = "chats-copy.json"
-_MARK = ".copy-incomplete"  # in the destination while a copy runs: a crash leaves it, the next copy redoes it
 # not chats, and the destination keeps its own: this session may hold its logs open, and an audit
 # trail is never overwritten (the old one stays in the source)
 _SKIP = frozenset({"logs", "audit"})
-_SIDECARS = ("-wal", "-shm", "-journal")
+# The tables of checkpoints.db, and the column that says which chat a row is part of.
+_THREAD_COLUMN = {"checkpoints": "thread_id", "writes": "thread_id", "spawn_record": "root_thread"}
 
 
 @dataclass(frozen=True)
@@ -61,24 +63,26 @@ def _ro(db: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
 
 
-def count_chats(data: Path) -> int:
+def _roots(data: Path) -> set[str]:
     """Root threads saved in ``data`` (a subagent's ``<id>::sub::...`` is part of its parent)."""
     db = _chats_db(data)
     if not db.is_file():
-        return 0
+        return set()
     try:
-        con = _ro(db)
-        try:
-            row = con.execute("SELECT COUNT(DISTINCT thread_id) FROM checkpoints WHERE thread_id NOT LIKE '%::%'").fetchone()
-        finally:
-            con.close()
-        return int(row[0]) if row else 0
+        with closing(_ro(db)) as con:
+            return {str(t).split("::", 1)[0] for (t,) in con.execute("SELECT DISTINCT thread_id FROM checkpoints")}
     except (sqlite3.Error, ValueError, OSError):
-        return 0
+        return set()
+
+
+def new_chats(src: Path, dst: Path) -> set[str]:
+    """The chats of ``src`` that ``dst`` lacks. One with the same id in both stays as it is in ``dst``."""
+    return _roots(src) - _roots(dst)
 
 
 def _in_git_repo(root: Path) -> bool:
-    return any((d / ".git").exists() for d in (root, *root.parents))
+    # A worktree's or submodule's `.git` is a file; an empty `.git` folder is no repo.
+    return any((d / ".git").is_file() or (d / ".git" / "HEAD").exists() for d in (root, *root.parents))
 
 
 def tracked_by_git(root: Path) -> bool:
@@ -119,8 +123,6 @@ def blocker(src: Path, dst: Path, root: Path) -> str | None:
 
     if not _chats_db(src).is_file():
         return f"no saved chats in {src}"
-    if _chats_db(dst).exists() and not (dst / _MARK).exists():
-        return f"{dst} already has saved chats; nothing was copied"
     if not is_trusted(root):
         return "this folder is not trusted: a saved chat can carry approvals"
     if src == project_data_dir(root) and tracked_by_git(root):
@@ -128,6 +130,8 @@ def blocker(src: Path, dst: Path, root: Path) -> str | None:
     link = _link_inside(src)
     if link is not None:
         return f"{link} is a link; copy refused"
+    if not new_chats(src, dst):
+        return f"every chat in {src} is already in {dst}, or it cannot be read"
     return None
 
 
@@ -170,8 +174,7 @@ def pending_offer() -> Copy | None:
     src, dst, root = found
     if src != project_data_dir(root) or recorded_answer() is not None or blocker(src, dst, root):
         return None
-    count = count_chats(src)
-    return Copy(src, dst, count) if count else None
+    return Copy(src, dst, len(new_chats(src, dst)))
 
 
 def notice() -> str | None:
@@ -212,84 +215,70 @@ def log_notice_once() -> None:
         logger.info(line)
 
 
-def _sqlite_copy(src: Path, dst: Path) -> None:
-    """A consistent copy of a live DB (its WAL included) through SQLite's backup API."""
-    source = _ro(src)
+def _copy_new(src: Path, dst: Path) -> None:
+    """Copy a file or folder that ``dst`` lacks, whole or not at all: a crash leaves nothing half under its name."""
+    if dst.exists():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    part = dst.with_name(f".{uuid.uuid4().hex[:8]}.part")
     try:
-        target = sqlite3.connect(dst)
-        try:
-            source.backup(target)
-        finally:
-            target.close()
-    finally:
-        source.close()
-
-
-def _is_sqlite(path: Path) -> bool:
-    try:
-        with path.open("rb") as fh:
-            return fh.read(16) == b"SQLite format 3\x00"
-    except OSError:
-        return False
-
-
-def _stage(src: Path, staging: Path) -> None:
-    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
-        here = Path(dirpath)
-        rel = here.relative_to(src)
-        if rel == Path("."):
-            dirnames[:] = [d for d in dirnames if d not in _SKIP]
-        (staging / rel).mkdir(parents=True, exist_ok=True)
-        for name in filenames:
-            path = here / name
-            if name == _MARK or (name.endswith(_SIDECARS) and (here / name.rsplit("-", 1)[0]).is_file()):
-                continue  # the backup carries the WAL; a sidecar copied beside it would corrupt the copy
-            if _is_sqlite(path):
-                _sqlite_copy(path, staging / rel / name)
-            else:
-                shutil.copy2(path, staging / rel / name)
-
-
-def _merge(staged: Path, dst: Path) -> None:
-    for entry in staged.iterdir():
-        target = dst / entry.name
-        if entry.is_dir():
-            if target.exists() and not target.is_dir():
-                target.unlink()
-            target.mkdir(exist_ok=True)
-            _merge(entry, target)
+        if src.is_dir():
+            shutil.copytree(src, part)
         else:
-            if target.is_dir():
-                shutil.rmtree(target)
-            os.replace(entry, target)
+            shutil.copy2(src, part)
+        os.replace(part, dst)
+    finally:
+        if part.is_dir():
+            shutil.rmtree(part, ignore_errors=True)
+        else:
+            part.unlink(missing_ok=True)
+
+
+def _copy_threads(src: Path, dst: Path, chats: set[str]) -> None:
+    """Add the rows of ``chats`` to ``dst`` in one transaction. Reads a live DB as it is, its WAL included."""
+    with closing(sqlite3.connect(dst.resolve().as_uri(), uri=True, timeout=30, isolation_level=None)) as con:
+        con.execute("ATTACH DATABASE ? AS old", (f"{src.resolve().as_uri()}?mode=ro",))
+        con.create_function("copied", 1, lambda thread: str(thread).split("::", 1)[0] in chats)
+        if not con.execute("SELECT 1 FROM main.sqlite_master").fetchone():  # a new DB: set up as the old one was
+            con.execute(f"PRAGMA main.auto_vacuum = {con.execute('PRAGMA old.auto_vacuum').fetchone()[0]}")
+            con.execute("PRAGMA main.journal_mode = WAL")
+            con.execute(f"PRAGMA main.user_version = {con.execute('PRAGMA old.user_version').fetchone()[0]}")
+        con.execute("BEGIN IMMEDIATE")
+        have = {name for (name,) in con.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
+        for table, sql in con.execute("SELECT name, sql FROM old.sqlite_master WHERE type='table'").fetchall():
+            if (key := _THREAD_COLUMN.get(table)) is None:
+                continue
+            if table not in have:
+                con.execute(sql)
+            columns = ", ".join(f'"{row[1]}"' for row in con.execute(f"PRAGMA old.table_info({table})"))
+            con.execute(f"INSERT OR IGNORE INTO main.{table} ({columns}) SELECT {columns} FROM old.{table} "
+                        f"WHERE copied({key})")
+        con.execute("COMMIT")  # an error before this line leaves dst as it was
 
 
 def copy_chats(src: Path, dst: Path) -> int:
-    """Copy ``src`` into ``dst`` and return the number of chats. ``src`` is never changed.
+    """Add the chats of ``src`` that ``dst`` (the active location) lacks; return how many.
 
-    Everything is staged next to ``dst`` first. The chats DB and then the thread list go in
-    last, and a marker stays in ``dst`` until they are there, so a crash never leaves a copy
-    that reads as complete: the next copy redoes it."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    staging = dst.parent / f".{dst.name}-copy-{uuid.uuid4().hex[:8]}"
-    staging.mkdir()
-    try:
-        _stage(src, staging)
-        dst.mkdir(exist_ok=True)
-        (dst / _MARK).write_text(str(src), encoding="utf-8")
-        last = [staging / "checkpoints.db", staging / "threads.json"]
-        held = staging.parent / f"{staging.name}-last"
-        held.mkdir()
-        for path in last:
-            if path.exists():
-                os.replace(path, held / path.name)
-        _merge(staging, dst)
-        for path in last:
-            if (held / path.name).exists():
-                os.replace(held / path.name, dst / path.name)
-        shutil.rmtree(held, ignore_errors=True)
-        (dst / _MARK).unlink()
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-        shutil.rmtree(staging.parent / f"{staging.name}-last", ignore_errors=True)
-    return count_chats(dst)
+    Their files go first, then their thread list entries, then the chats in one transaction. So a
+    crash leaves at most files no chat uses, and the next copy still finds the chats missing."""
+    from ziro.state.fileio import load_json
+    from ziro.state.threads_index import _edit
+
+    chats = new_chats(src, dst)
+    if not chats:
+        return 0
+    for entry in src.iterdir():
+        if entry.name in _SKIP or entry.name.startswith(("threads.json", "checkpoints.db")):
+            continue
+        # A document index is one unit in several files, so it is never mixed with another.
+        whole = entry.is_file() or entry.name.startswith("faiss_")
+        for path in [entry] if whole else [p for p in entry.rglob("*") if p.is_file()]:
+            _copy_new(path, dst / path.relative_to(src))
+    dst.mkdir(parents=True, exist_ok=True)
+    with _edit() as index:
+        for thread, value in load_json(src / "threads.json").items():
+            # an entry without a flavour is from before flavours, and one would archive the whole list
+            if thread in chats and isinstance(value, dict) and "flavour" in value:
+                index[thread] = value
+    _copy_threads(_chats_db(src), _chats_db(dst), chats)
+    return len(chats)

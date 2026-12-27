@@ -285,6 +285,10 @@ def test_a_subagent_run_resumes_after_the_copy(tmp_path, monkeypatch):
     assert [s for s, _ in recovery_tests._child_rows()] == ["done"]
 
 
+def _count(data: Path) -> int:
+    return len(chat_copy._roots(data))
+
+
 def _chats_db(data: Path, threads: int = 2) -> None:
     data.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(data / "checkpoints.db")
@@ -319,8 +323,8 @@ def test_yes_copies_and_names_the_setting(tmp_path, monkeypatch, capsys):
     assert len(prompts) == 3
     assert "Found 2 saved chats in this project's folder" in out and "a saved chat can carry approvals" in out
     assert "1) Copy them to my home folder (recommended)" in out and "data: {location: project}" in out
-    assert chat_copy.count_chats(_home(tmp_path)) == 2 and (_home(tmp_path) / "media" / "a.png").read_bytes() == b"png"
-    assert chat_copy.count_chats(_folder(tmp_path)) == 2
+    assert _count(_home(tmp_path)) == 2 and (_home(tmp_path) / "media" / "a.png").read_bytes() == b"png"
+    assert _count(_folder(tmp_path)) == 2
     assert chat_copy.recorded_answer() == "copied" and chat_copy.pending_offer() is None
     assert "\u2014" not in out
 
@@ -391,6 +395,13 @@ def test_no_line_when_git_tracks_the_data(tmp_path):
     assert chat_copy.notice() is None
 
 
+def test_an_empty_git_folder_is_not_a_repo(tmp_path):
+    (tmp_path / ".git").mkdir()
+    assert not chat_copy._in_git_repo(tmp_path)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main")
+    assert chat_copy._in_git_repo(tmp_path / "sub")
+
+
 def test_not_offered_when_git_tracks_the_data(tmp_path):
     if chat_copy.which_on_path("git") is None:
         pytest.skip("no git")
@@ -426,23 +437,72 @@ def test_a_link_in_the_source_is_refused(tmp_path):
 def test_a_crash_half_way_is_never_taken_for_a_full_copy(tmp_path, monkeypatch):
     _chats_db(_folder(tmp_path))
     trust.record_trust(tmp_path)
-    real = os.replace
-
-    def dies_on_the_db(src, dst):
-        if Path(dst).name == "checkpoints.db":
+    class Chats(set):
+        def __contains__(self, _thread):
             raise OSError("power cut")
-        return real(src, dst)
 
-    monkeypatch.setattr(chat_copy.os, "replace", dies_on_the_db)
-    with pytest.raises(OSError):
+    monkeypatch.setattr(chat_copy, "new_chats", lambda src, dst: Chats({"t0"}))
+    with pytest.raises((OSError, sqlite3.Error)):
         chat_copy.copy_chats(_folder(tmp_path), _home(tmp_path))
-    assert not (_home(tmp_path) / "checkpoints.db").exists() and not (_home(tmp_path) / "threads.json").exists()
+    monkeypatch.undo()
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    assert _count(_home(tmp_path)) == 0
     offer = chat_copy.pending_offer()
-    assert offer is not None  # asked again: nothing was recorded
-    monkeypatch.setattr(chat_copy.os, "replace", real)
+    assert offer is not None and offer.count == 2  # asked again: nothing was recorded
     assert chat_copy.copy_chats(offer.src, offer.dst) == 2
-    assert not (_home(tmp_path) / ".copy-incomplete").exists()
-    assert not [p for p in _home(tmp_path).parent.iterdir() if p.name.startswith(".data-copy")]
+    assert not list(_home(tmp_path).rglob("*.part"))
+
+
+def _real_db(data: Path, *threads: str, blob: bytes) -> None:
+    """The tables LangGraph makes, with one checkpoint and one write per thread."""
+    import json
+
+    data.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(data / "checkpoints.db")
+    con.execute("CREATE TABLE checkpoints (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, "
+                "checkpoint BLOB, PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id))")
+    con.execute("CREATE TABLE writes (thread_id TEXT, checkpoint_id TEXT, idx INTEGER, value BLOB, "
+                "PRIMARY KEY (thread_id, checkpoint_id, idx))")
+    con.executemany("INSERT INTO checkpoints VALUES (?, '', '1', ?)", [(t, blob) for t in threads])
+    con.executemany("INSERT INTO writes VALUES (?, '1', 0, ?)", [(t, blob) for t in threads])
+    con.commit()
+    con.close()
+    (data / "threads.json").write_text(json.dumps(
+        {t: {"title": blob.decode(), "flavour": None} for t in threads if "::" not in t}), encoding="utf-8")
+
+
+def test_copy_later_adds_only_the_chats_that_are_missing(tmp_path, capsys):
+    """After "Not now", or a `-p` run, the home folder has chats of its own. They stay as they are."""
+    from ziro_cli.cli.config import copy_main
+
+    src, dst = _folder(tmp_path), _home(tmp_path)
+    _real_db(src, "main", "old", "old::sub::a", blob=b"folder")
+    _real_db(dst, "main", "new", blob=b"home")
+    for data, name in ((src, b"folder"), (dst, b"home")):
+        (data / "faiss_docs").mkdir()
+        (data / "faiss_docs" / "index.pkl").write_bytes(name)
+    trust.record_trust(tmp_path)
+    chat_copy.record_answer("declined", src)
+    assert copy_main(yes=True) == 0
+    assert "Copied 1 saved chat to" in capsys.readouterr().out
+    con = sqlite3.connect(dst / "checkpoints.db")
+    for table, column in (("checkpoints", "checkpoint"), ("writes", "value")):
+        assert dict(con.execute(f"SELECT thread_id, {column} FROM {table}")) == {
+            "main": b"home", "new": b"home", "old": b"folder", "old::sub::a": b"folder"}
+    con.close()
+    assert {t: e["title"] for t, e in threads_index.load_index().items()} == {
+        "main": "home", "new": "home", "old": "folder"}
+    assert (dst / "faiss_docs" / "index.pkl").read_bytes() == b"home"
+    assert copy_main(yes=True) == 1  # nothing left to add
+
+
+def test_a_run_before_the_question_does_not_lose_it(tmp_path):
+    _real_db(_folder(tmp_path), "old", blob=b"folder")
+    _real_db(_home(tmp_path), "from-a-script", blob=b"home")
+    trust.record_trust(tmp_path)
+    offer = chat_copy.pending_offer()
+    assert offer is not None and offer.count == 1
 
 
 def test_a_live_wal_db_is_copied_whole_and_left_alone(tmp_path):
@@ -460,7 +520,7 @@ def test_a_live_wal_db_is_copied_whole_and_left_alone(tmp_path):
         trust.record_trust(tmp_path)
         assert chat_copy.copy_chats(src, _home(tmp_path)) == 3
         assert (src / "checkpoints.db").read_bytes() == before
-        assert not (_home(tmp_path) / "checkpoints.db-wal").exists() or chat_copy.count_chats(_home(tmp_path)) == 3
+        assert not (_home(tmp_path) / "checkpoints.db-wal").exists() or _count(_home(tmp_path)) == 3
     finally:
         live.close()
 
@@ -478,8 +538,8 @@ def test_flipping_names_the_command_and_copies_back(tmp_path, monkeypatch, capsy
     ask_copy()  # the one line, no question: the folder is the active location
     assert "ziro config copy-chats" in capsys.readouterr().out
     assert copy_main(yes=True) == 0
-    assert chat_copy.count_chats(_folder(tmp_path)) == 2 and chat_copy.notice() is None
-    assert copy_main(yes=True) == 1  # the active location has chats now: never overwritten
+    assert _count(_folder(tmp_path)) == 2 and chat_copy.notice() is None
+    assert copy_main(yes=True) == 1  # nothing left to add
 
 
 @pytest.mark.parametrize("trusted", [True, False])

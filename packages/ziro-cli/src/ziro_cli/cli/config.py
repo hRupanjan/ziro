@@ -151,7 +151,7 @@ def ask_copy() -> None:
 
 def copy_main(yes: bool) -> int:
     """``ziro config copy-chats``: the same checks as the launch question, in either direction."""
-    from ziro.state.chat_copy import blocker, count_chats, pair
+    from ziro.state.chat_copy import blocker, new_chats, pair
 
     found = pair()
     if found is None:
@@ -162,7 +162,7 @@ def copy_main(yes: bool) -> int:
     if reason:
         print(f"Not copied: {reason}.", file=sys.stderr)
         return 1
-    count = count_chats(src)
+    count = len(new_chats(src, dst))
     if not yes:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             print("Pass --yes to copy without a prompt.", file=sys.stderr)
