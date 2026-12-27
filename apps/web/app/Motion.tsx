@@ -6,6 +6,7 @@ import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { DIAL } from "./Dial";
+import { hint } from "./hint";
 import { journey } from "./journey";
 import * as scenes from "./scenes/timelines";
 import * as sense from "./sense";
@@ -27,6 +28,9 @@ const VERDICT: Record<scenes.Choice, string> = {
 /** The same condition story.css uses for its long layout. */
 const LONG =
   "(scripting: enabled) and (prefers-reduced-motion: no-preference) and ((min-height: 520px) or ((min-width: 640px) and (min-height: 320px)))";
+const TURN_ON = "Turn on sound";
+const SPEAKER = "M2,9h4l6,-5v16l-6,-5h-4z";
+const WAVES = "M15.5,8.5a5,5 0 0 1 0,7M18.5,5a10,10 0 0 1 0,14";
 // The parts of the mark come together.
 const CLOSE: Cue[] = [[0.05, "whoosh", 0.4, 0, -5], [0.9, "impact", 0.8, 0, 0, 18], [0.94, "chime", 0.5]];
 const REDUCE = "(prefers-reduced-motion: reduce)";
@@ -77,6 +81,9 @@ export default function Motion() {
 
   // Sound and touch, only while things move.
   useEffect(() => (still || reduce || !sense.able() ? undefined : sense.awake()), [still, reduce]);
+
+  // Until sound has started, say once that there is some.
+  useEffect(() => (still || reduce || !sense.able() || sound !== "waiting" ? undefined : hint()), [still, reduce, sound]);
 
   // "Also on board": each icon acts out its feature, once on the way into view and
   // again on hover or focus. The moves are CSS; this only says when.
@@ -412,14 +419,23 @@ export default function Motion() {
           type="button"
           className="motion-toggle sound-toggle"
           data-sound={sound}
-          aria-label={sound === "waiting" ? "Sound, starts with your first click or key" : "Sound"}
+          aria-label={sound === "waiting" ? TURN_ON : "Sound"}
           aria-pressed={sound === "on"}
           onClick={sense.toggle}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M2,9h4l6,-5v16l-6,-5h-4z" />
-            {sound === "off" ? <path className="line" d="M16,9l6,6M22,9l-6,6" /> : <path className="line" d="M15.5,8.5a5,5 0 0 1 0,7M18.5,5a10,10 0 0 1 0,14" />}
+            <path d={SPEAKER} />
+            {/* No waves while it is silent. */}
+            {sound === "waiting" ? null : <path className="line" d={sound === "off" ? "M16,9l6,6M22,9l-6,6" : WAVES} />}
           </svg>
+          {/* What hint.ts opens. The button already has this name. */}
+          <span className="say" aria-hidden="true">
+            {TURN_ON}
+            <svg viewBox="0 0 24 24">
+              <path d={SPEAKER} />
+              <path className="line" d={WAVES} />
+            </svg>
+          </span>
         </button>
       )}
     </>,

@@ -121,6 +121,7 @@ apps/web/
 │   │   └── scenes.css      # how scenes look, shared with the launch film
 │   ├── Motion.tsx          # scrubbing, the live gate, the marker, the two buttons
 │   ├── journey.ts          # carries the buttons from the marker to the closing mark
+│   ├── hint.ts             # opens the sound button into a pill, once per visitor
 │   ├── sense.ts            # when the page may be heard and felt
 │   ├── sound.ts            # the voices, computed; loaded after the first click or key
 │   ├── MotionGate.tsx      # loads GSAP and Motion.tsx once the page is readable
@@ -193,8 +194,11 @@ the two in sync.
   whoosh and the arrival. At most 8 voices at once and 10 a second. Nothing plays
   while the page is being placed: on load, on resize, on play.
 - Browsers allow sound only after a click, a tap or a key. Until then nothing is
-  downloaded or created and the button wears a neon pin. Off is remembered. Pause,
+  downloaded or created and the speaker has no waves. Off is remembered. Pause,
   a hidden tab and the film playing with sound all silence the page.
+- Once per visitor, soon after they begin to scroll, the sound button opens into a
+  pill, "Turn on sound", for about six seconds (`hint.ts`). It opens only where it
+  covers no text, link or button, and waits for the next free place otherwise.
 - The strong moments also pulse on phones that can (`navigator.vibrate`), under the
   same switch. iPhones offer web pages no such thing, so they get sound only.
 - The buttons ride in a lane along the right edge on their way between the marker

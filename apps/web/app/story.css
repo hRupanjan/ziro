@@ -832,38 +832,43 @@ main {
 .sound-toggle[data-sound="off"] {
   color: var(--muted);
 }
-/* On, but the browser waits for a first click: a pin like the marker's, and three
-   quiet rings. */
-.sound-toggle[data-sound="waiting"]::before,
-.sound-toggle[data-sound="waiting"]::after {
-  content: "";
+/* The button, opened into a pill. It starts as the circle and grows to the left,
+   away from the edge of the window. Where it must rise first (hint.ts), it unfolds
+   only once it is up, and folds before it comes down. */
+.sound-toggle {
+  transition: translate 0.2s ease-out 0.25s;
+}
+.sound-toggle[data-open] {
+  transition-delay: 0s;
+}
+.say {
   position: absolute;
-  border-radius: 50%;
-}
-.sound-toggle[data-sound="waiting"]::before {
-  top: 0;
-  right: 0;
-  width: 9px;
-  height: 9px;
+  inset: -1px -1px -1px auto;
+  display: flex;
+  align-items: center;
+  padding-left: 16px;
   background: var(--neon);
-  border: 2px solid var(--ink);
-}
-.sound-toggle[data-sound="waiting"]::after {
-  inset: -1px;
-  border: 1px solid var(--neon);
+  color: var(--ink);
+  font: 500 15px / 1 var(--font-grotesk), system-ui, sans-serif;
+  white-space: nowrap;
+  clip-path: inset(0 0 0 calc(100% - var(--btn)) round 99px);
   opacity: 0;
-  pointer-events: none;
-  animation: sound-hint 2.4s ease-out 1.5s 3;
+  visibility: hidden;
+  transition: clip-path 0.25s ease-in, opacity 0.1s linear 0.2s, visibility 0s 0.3s;
 }
-@keyframes sound-hint {
-  from {
-    opacity: 0.8;
-  }
-  60%,
-  to {
-    opacity: 0;
-    transform: scale(1.5);
-  }
+.say svg {
+  width: calc(var(--btn) * 0.41);
+  margin-inline: calc(var(--btn) * 0.295);
+}
+[data-open] .say {
+  clip-path: inset(0 round 99px);
+  opacity: 1;
+  visibility: visible;
+  transition: clip-path 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s, opacity 0.1s linear;
+}
+[data-racing],
+[data-racing] .say {
+  transition: none;
 }
 
 /* Without scripts nobody can answer, so the picture is of a call that waits. */
