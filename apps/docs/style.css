@@ -1,53 +1,175 @@
 /* Ziro brand theme.
-   Monotone charcoal + one neon lime. Mark = a geometric Z cradled in gyroscope
-   gimbal rings. Tokens mirror the source asset README; keep them in sync. */
+   Ink, bone and one lime, as on the home page (apps/web/app/globals.css). Lime is
+   never text on a light surface: there it is a tile, an underline or a marker. */
 
-:root {
-  --ziro-neon: #c4f03c; /* neon lime, on dark surfaces */
-  --ziro-neon-lt: #9fd11e; /* neon lime, on light surfaces */
-  --ziro-ink: #0e100f; /* charcoal: rings + text on light */
-  --ziro-bone: #e8eae3; /* bone: rings + text on dark */
-  --ziro-muted: #8a8f86; /* secondary text */
+@font-face {
+  font-family: "JetBrains Mono";
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwg.woff2") format("woff2");
 }
 
-/* Headings carry the wordmark's voice: Space Grotesk, tight tracking. */
-h1,
-h2,
-h3 {
+:root {
+  --ziro-neon: #c4f03c; /* lime, on dark surfaces and as a tile */
+  --ziro-neon-lt: #9fd11e; /* lime lines, on light surfaces */
+  --ziro-ink: #0e100f;
+  --ziro-ink-raised: #161917;
+  --ziro-bone: #e8eae3;
+  --ziro-paper: #f4f5f0; /* page background on light, docs.json background.color */
+  --ziro-muted: #8a8f86;
+
+  /* What the rules below use; .dark swaps them. */
+  --z-page: var(--ziro-paper);
+  --z-text: var(--ziro-ink);
+  --z-soft: #4b504a; /* secondary text, 7:1 */
+  --z-raised: #ebede6;
+  --z-line: #cfd2c9;
+  --z-mark: var(--ziro-neon-lt);
+
+  --mint-foreground: var(--ziro-ink);
+  --mint-background: transparent;
+  --mint-token-comment: #5f655d;
+  --mint-token-string: #456100;
+  --mint-token-string-expression: #456100;
+  --mint-token-constant: #456100;
+  --mint-token-keyword: var(--ziro-ink);
+  --mint-token-function: var(--ziro-ink);
+  --mint-token-parameter: var(--ziro-ink);
+  --mint-token-punctuation: #5f655d;
+  --mint-token-link: var(--ziro-ink);
+}
+
+.dark {
+  --z-page: var(--ziro-ink);
+  --z-text: var(--ziro-bone);
+  --z-soft: #a9aea4;
+  --z-raised: var(--ziro-ink-raised);
+  --z-line: #2c312e;
+  --z-mark: var(--ziro-neon);
+
+  --mint-foreground: var(--ziro-bone);
+  --mint-token-comment: #8f948b;
+  --mint-token-string: var(--ziro-neon);
+  --mint-token-string-expression: var(--ziro-neon);
+  --mint-token-constant: var(--ziro-neon);
+  --mint-token-keyword: var(--ziro-bone);
+  --mint-token-function: var(--ziro-bone);
+  --mint-token-parameter: var(--ziro-bone);
+  --mint-token-punctuation: #8f948b;
+  --mint-token-link: var(--ziro-bone);
+}
+
+/* Mintlify reads its corner sizes and its code font from these. Circles and pills
+   (--rounded-full) stay round. */
+html:root {
+  --rounded-md: 4px;
+  --rounded-lg: 6px;
+  --rounded-xl: 6px;
+  --rounded-2xl: 6px;
+  --rounded-3xl: 6px;
+  --font-paper-mono: "JetBrains Mono";
+}
+
+code,
+pre,
+kbd {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+
+html:root,
+html:root body {
+  background-color: var(--z-page);
+}
+
+#content-area :is(h1, h2, h3) {
+  color: var(--z-text);
   letter-spacing: -0.02em;
 }
 
-/* Inline code reads as a lime-tinted chip rather than a red alert. */
+/* Space Grotesk is wider than Inter and has a smaller x-height: more line, same size. */
+#content {
+  line-height: 1.7;
+}
+
+/* The mark and the word "ziro", at the size of the home page's. */
+.nav-logo {
+  height: 32px;
+}
+
+/* Inline code: a quiet chip in the text colour. */
 :not(pre) > code {
-  color: var(--ziro-neon-lt);
-  background-color: rgb(159 209 30 / 0.1);
-  border: 1px solid rgb(159 209 30 / 0.22);
+  color: var(--z-text);
+  background-color: var(--z-raised);
+  border: 1px solid var(--z-line);
   border-radius: 4px;
   padding: 0.1em 0.35em;
+  font-size: 0.86em;
   font-weight: 500;
 }
 
-.dark :not(pre) > code {
-  color: var(--ziro-neon);
-  background-color: rgb(196 240 60 / 0.12);
-  border-color: rgb(196 240 60 / 0.24);
+/* Links in text keep the text colour on a lime underline. */
+#content .link {
+  border-bottom-color: var(--z-mark);
+}
+
+/* Where you are: a lime marker, and on light the words stay ink. */
+#sidebar li[data-active="true"] > a,
+.toc-item[data-depth="0"][data-active] > a,
+.toc-item[data-active]:not([data-depth="0"]) {
+  border-left-color: var(--z-mark);
+  box-shadow: inset 2px 0 0 var(--z-mark);
+}
+
+.nav-tabs-item[data-active="true"] > div {
+  height: 3px;
+  background-color: var(--z-mark);
+}
+
+[data-component-part="step-title"] {
+  font-weight: 600;
+}
+
+details {
+  background-color: transparent;
+}
+
+[data-component-part="accordion-description"] {
+  color: var(--z-soft);
+}
+
+.card,
+.code-block {
+  background-color: transparent;
+}
+
+.code-block {
+  background-color: var(--z-raised);
+  border-color: var(--z-line);
+}
+
+/* Callouts: one frame for all, with a marker, instead of a colour for each kind. */
+.callout {
+  background-color: transparent;
+  border: 1px solid var(--z-line);
+  border-left: 3px solid var(--z-text);
+}
+
+.callout,
+.callout * {
+  color: var(--z-text);
+}
+
+/* Mintlify's greys that fall under 4.5:1 on our surfaces. */
+#footer a,
+.code-group button:not([data-active]) > div,
+[data-component-part="field-info-pill"] span {
+  color: var(--z-soft);
 }
 
 /* The gimbal-ring motif: a lime rule under the page title. */
 #content-area h1:first-of-type {
   padding-bottom: 0.4rem;
-  border-bottom: 2px solid rgb(159 209 30 / 0.35);
-}
-
-.dark #content-area h1:first-of-type {
-  border-bottom-color: rgb(196 240 60 / 0.3);
-}
-
-/* Dark surfaces use the brand's ink, not a generic slate. */
-.dark body,
-.dark #navbar,
-.dark #sidebar {
-  background-color: var(--ziro-ink);
+  border-bottom: 2px solid var(--z-mark);
 }
 
 /* Page icons (icons/*.svg) are black files that Mintlify renders as <img>, so CSS
@@ -79,12 +201,5 @@ a:focus-visible img[src*="/icons/"] {
 
 /* Secondary text token. Used by <span class="ziro-muted"> in MDX. */
 .ziro-muted {
-  color: var(--ziro-muted);
-}
-
-/* Centered hero mark on the landing page. */
-.ziro-hero {
-  display: flex;
-  justify-content: center;
-  padding: 1.5rem 0 0.5rem;
+  color: var(--z-soft);
 }

@@ -86,9 +86,16 @@ source asset README.
 | Token     | Hex       | Use                        |
 | --------- | --------- | -------------------------- |
 | Neon lime | `#C4F03C` | accents on dark surfaces   |
-| Neon (lt) | `#9FD11E` | accents on light surfaces  |
+| Neon (lt) | `#9FD11E` | lines on light surfaces    |
 | Ink       | `#0E100F` | rings and text on light    |
 | Bone      | `#E8EAE3` | rings and text on dark     |
 | Muted     | `#8A8F86` | secondary text             |
+| Paper     | `#F4F5F0` | page background on light   |
 
-Headings use Space Grotesk 600, matching the wordmark.
+Text and headings use Space Grotesk, code uses JetBrains Mono. Corners are 6 px.
+Lime is never text on a light surface: it is an underline, a marker or a tile there,
+and the words stay ink. New rules in `style.css` should use the `--z-*` tokens, which
+swap with the theme.
+
+The wordmark in `logo/` is drawn as outlines, because a page cannot lend its fonts to
+an image.
