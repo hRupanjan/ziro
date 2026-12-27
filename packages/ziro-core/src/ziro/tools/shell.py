@@ -78,7 +78,7 @@ def _resolve_bash(cfg: ShellConfig) -> list[str]:
     for p in _WIN_BASH_CANDIDATES:
         if Path(p).exists():
             return [p, "-lc"]
-    found = shutil.which("bash")
+    found = which_on_path("bash")
     if found:
         return [found, "-lc"]
     if shutil.which("wsl"):

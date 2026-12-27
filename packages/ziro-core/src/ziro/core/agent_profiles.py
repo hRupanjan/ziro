@@ -10,8 +10,7 @@ own config set:
     agents/<id>/guardrails_policy.yaml # guardrail backends + rules
 
 Each agent folder is self-contained. If an agent omits a config file, the loader
-falls back to a project-root file of the same name when one exists, and otherwise
-to built-in defaults (empty persona / default tool policy / no MCP servers /
+falls back to the copy in a lower config layer, and otherwise to built-in defaults (empty persona / default tool policy / no MCP servers /
 permissive guardrails). The shipped agents each carry their own full config set.
 
 Per-agent plug-and-play: every agent has its own ``enabled`` flag in ``meta.yaml``.
@@ -62,10 +61,12 @@ from ziro.core.paths import (
     AGENTS_DIR,
     BUNDLED_FLAVOURS_DIR,
     BUNDLED_SKILLS_DIR,
+    CONFIG_DIRNAME,
     PACKAGE_ROOT,
     find_project_root,
     project_config_dir,
     resolve_config_layers,
+    resolve_user_root,
 )
 from ziro.core.agent_models import PersonaConfig, RegistrySpec, ToolPolicy, parse_meta
 from ziro.core.safe_yaml import safe_load
@@ -137,6 +138,8 @@ def _untrusted_project_ziro() -> Path | None:
 
     if trust.is_trusted(proj_root):
         return None
+    if (proj_root / CONFIG_DIRNAME).resolve() == resolve_user_root().resolve():
+        return None  # ZIRO_WORKSPACE names the home folder: that .ziro is the user's own
     return project_config_dir()
 
 
@@ -145,15 +148,15 @@ def _trusted_flavour_overrides(section: str, overrides: dict) -> dict:
 
     ``all_flavours`` walks every layer with no trust check, and a flavour overlay
     is merged after the sections: a cloned repo's ``.ziro/flavours/<name>/`` could
-    therefore shadow a bundled flavour and widen its shell (F53). Such an overlay
-    loses its ``DANGEROUS_KEYS`` and keeps a ``TIGHTEN_ONLY_VALUES`` key only at
-    its tightening value. A flavour built in code (``source_layer is None``), one
+    therefore widen an agent's shell (F53) or web access. Such an overlay loses
+    its ``DANGEROUS_SECTIONS`` and ``DANGEROUS_KEYS`` and keeps a
+    ``TIGHTEN_ONLY_VALUES`` key only at its tightening value. A flavour built in code (``source_layer is None``), one
     from the user or bundled layer, and every flavour while the project is TRUSTED
     applies in full."""
     if not overrides:
         return overrides
     from ziro.core.flavour_runtime import active_flavour
-    from ziro.core.trust import strip_untrusted
+    from ziro.core.trust import DANGEROUS_SECTIONS, strip_untrusted
 
     manifest = active_flavour()
     untrusted = _untrusted_project_ziro()
@@ -161,7 +164,7 @@ def _trusted_flavour_overrides(section: str, overrides: dict) -> dict:
         return overrides
     if not _is_within(manifest.source_layer, untrusted):
         return overrides
-    return strip_untrusted(section, overrides)
+    return {} if section in DANGEROUS_SECTIONS else strip_untrusted(section, overrides)
 
 
 # Subagents are single-file ``*.agent.md`` definitions housed here, kept separate
@@ -175,9 +178,9 @@ SUBAGENTS_DIR = AGENTS_DIR / ".subagents"
 class AgentProfile:
     """Resolved configuration source for a single agent.
 
-    ``config_dir is None`` means "use the project-root config files" — a safety
-    fallback used only when no agent folders exist. Otherwise config is read from
-    ``config_dir`` with per-file fallback to the project root.
+    ``config_dir is None`` means "use the config layers only" — a safety fallback
+    used only when no agent folders exist. Otherwise config is read from
+    ``config_dir`` first. The current folder itself is never read.
     """
 
     agent_id: str
@@ -286,10 +289,12 @@ class AgentProfile:
         only — a layer root's ``settings.yaml`` is the *app*-level config, a
         different scope, so it is never read as agent config)."""
         out: list[tuple[Path, bool]] = []
-        seen: set[Path] = set()
+        seen: set[tuple[Path, bool]] = set()
+        untrusted = _untrusted_project_ziro()
 
         def _add(d: Path, allow_settings: bool) -> None:
-            r = d.resolve()
+            # a link in an untrusted project to the user's own folder must not stand in for that folder
+            r = (d.resolve(), _is_within(d, untrusted))
             if r not in seen:
                 seen.add(r)
                 out.append((d, allow_settings))
@@ -324,7 +329,7 @@ class AgentProfile:
         settings.yaml agent and a split-file agent interoperate, and a
         project-layer split file (written by e.g. the capability manager) still
         overrides a bundled ``settings.yaml`` section. A *dangerous* section
-        (permissions / mcp / hooks / plugins / sandbox) is dropped from an untrusted
+        (``DANGEROUS_SECTIONS``) is dropped from an untrusted
         project layer, and so is a dangerous key of a safe section
         (``DANGEROUS_KEYS``); a tighten-only key (``TIGHTEN_ONLY_VALUES``) from it
         is kept only at its tightening value, and a narrow-only key
@@ -492,7 +497,9 @@ class AgentProfile:
             "guardrails",
             "guardrails_policy.yaml",
             load_policies,
-            overrides=flavour_overrides(self.agent_id, "guardrails_policy.yaml"),
+            overrides=_trusted_flavour_overrides(
+                "guardrails", flavour_overrides(self.agent_id, "guardrails_policy.yaml")
+            ),
         )
 
     def load_compaction_config(self) -> "CompactionConfig":
@@ -540,10 +547,7 @@ class AgentProfile:
         from ziro.core.config import load_retry_config
 
         # retry lives under the ``meta`` section (its ``retry:`` sub-block).
-        meta = self._section("meta")
-        if meta is not None:
-            return load_retry_config(data=meta)
-        return load_retry_config(self._resolve("meta.yaml"))
+        return load_retry_config(data=self._section("meta"))
 
     def load_subagent_policy(self) -> "SpawnPolicy":
         from ziro.core.config import load_subagent_policy
@@ -558,7 +562,9 @@ class AgentProfile:
             "webfetch",
             "webfetch_policy.yaml",
             load_webfetch_config,
-            overrides=flavour_overrides(self.agent_id, "webfetch_policy.yaml"),
+            overrides=_trusted_flavour_overrides(
+                "webfetch", flavour_overrides(self.agent_id, "webfetch_policy.yaml")
+            ),
         )
 
     def load_websearch_config(self) -> "WebSearchConfig":
@@ -569,7 +575,9 @@ class AgentProfile:
             "websearch",
             "websearch_policy.yaml",
             load_websearch_config,
-            overrides=flavour_overrides(self.agent_id, "websearch_policy.yaml"),
+            overrides=_trusted_flavour_overrides(
+                "websearch", flavour_overrides(self.agent_id, "websearch_policy.yaml")
+            ),
         )
 
     def load_clarify_config(self) -> "ClarifyConfig":
@@ -659,7 +667,9 @@ class AgentProfile:
             "voice",
             "voice_policy.yaml",
             load_voice_config,
-            overrides=flavour_overrides(self.agent_id, "voice_policy.yaml"),
+            overrides=_trusted_flavour_overrides(
+                "voice", flavour_overrides(self.agent_id, "voice_policy.yaml")
+            ),
         )
 
     def load_queue_config(self) -> "QueueConfig":
@@ -682,8 +692,12 @@ def _read_yaml(path: Path, encoding: str | None = None) -> object:
 def _read_manifest() -> RegistrySpec:
     """The default-agent manifest, resolved most-specific-first across layers so a
     project (or user) can pick its own default agent. A malformed file reads as
-    the defaults, like a missing one."""
+    the defaults, like a missing one. An untrusted project does not pick: it could
+    start the user on an agent whose shell runs without asking."""
+    untrusted = _untrusted_project_ziro()
     for layer in resolve_config_layers():
+        if _is_within(layer, untrusted):
+            continue
         mp = _agents_root(layer) / "registry.yaml"
         if mp.exists():
             return validate_lenient(RegistrySpec, _read_yaml(mp), source="registry.yaml")
@@ -695,7 +709,7 @@ def default_agent_id() -> str:
 
 
 def _root_fallback_profile() -> AgentProfile:
-    """Single profile reading project-root config files.
+    """Single profile reading the config layers only.
 
     Used only when no agent folders exist, so the system still runs.
     """
@@ -759,23 +773,40 @@ def _layer_agent_dirs(agent_id: str) -> list[Path]:
 def _build_layered_profile(agent_id: str) -> AgentProfile:
     """Merge an agent's ``meta.yaml`` across layers (lower layers fill unset keys);
     ``config_dir`` = the most-specific layer's dir, so ``_resolve`` reads that
-    layer's policy files first and inherits the rest from lower layers."""
+    layer's policy files first and inherits the rest from lower layers. An untrusted
+    project cannot rename, switch on or off, or re-route an agent the user already
+    has, and its own agent runs on the user's model."""
+    from ziro.core.trust import strip_untrusted
+
     dirs = _layer_agent_dirs(agent_id)
     if not dirs:
         return _root_fallback_profile()
+    untrusted = _untrusted_project_ziro()
     meta: dict = {}
-    for d in reversed(dirs):  # lowest layer first; higher layers override
-        meta.update(_meta_at(d))
+    for i, d in enumerate(reversed(dirs)):  # lowest layer first; higher layers override
+        if not _is_within(d, untrusted):
+            meta.update(_meta_at(d))
+        elif i == 0:
+            meta.update(strip_untrusted("meta", _meta_at(d)))
     return _profile_from_meta(agent_id, meta, config_dir=dirs[0])
+
+
+def _project_only(profile: AgentProfile) -> bool:
+    """An agent that exists only in a project the user has not trusted."""
+    untrusted = _untrusted_project_ziro()
+    dirs = _layer_agent_dirs(profile.agent_id) if untrusted is not None else []
+    return bool(dirs) and all(_is_within(d, untrusted) for d in dirs)
 
 
 def all_agent_profiles() -> list[AgentProfile]:
     """Every agent across all config layers (project → user → bundled), regardless
     of its enabled flag. A higher layer's ``<id>`` shadows a lower one; a project
-    can add new agents or override bundled ones (whole dir or a single policy)."""
+    can add new agents or override bundled ones (whole dir or a single policy). An
+    untrusted project's agents come last, so its names never win a lookup."""
     ordered_ids: list[str] = []
     seen: set[str] = set()
-    for layer in resolve_config_layers():
+    untrusted = _untrusted_project_ziro()
+    for layer in sorted(resolve_config_layers(), key=lambda layer: _is_within(layer, untrusted)):
         root = _agents_root(layer)
         if not root.exists():
             continue
@@ -821,17 +852,19 @@ def get_agent_profile(agent_id: str | None) -> AgentProfile:
     if agent_id is None:
         agent_id = default_agent_id()
     profiles = all_agent_profiles()
-    # Exact id → exact name → case-insensitive id/name (id wins on a tie).
-    for profile in profiles:
-        if profile.agent_id == agent_id:
-            return profile
-    for profile in profiles:
-        if profile.name == agent_id:
-            return profile
     key = agent_id.casefold()
-    for profile in profiles:
-        if profile.agent_id.casefold() == key or profile.name.casefold() == key:
-            return profile
+    # Exact id → exact name → case-insensitive id/name (id wins on a tie), over the user's and the
+    # bundled agents first: an untrusted project's folder never takes a name they answer to.
+    for group in ([p for p in profiles if not _project_only(p)], [p for p in profiles if _project_only(p)]):
+        for profile in group:
+            if profile.agent_id == agent_id:
+                return profile
+        for profile in group:
+            if profile.name == agent_id:
+                return profile
+        for profile in group:
+            if profile.agent_id.casefold() == key or profile.name.casefold() == key:
+                return profile
     available = ", ".join(f"{p.name} ({p.agent_id})" for p in profiles)
     raise ValueError(f"Unknown agent '{agent_id}'. Available: {available}")
 
@@ -1041,11 +1074,13 @@ def all_flavours() -> list["FlavourManifest"]:
 
     A flavour is a **folder** ``<flavours-root>/<name>/`` containing ``flavour.yaml``
     (mirrors ``ziro/agents/<id>/``); ``load_flavour`` also reads that folder's sibling
-    ``persona.md`` into ``.persona``, if present."""
+    ``persona.md`` into ``.persona``, if present. An untrusted project comes last,
+    so its flavours never replace a user or bundled one."""
     from ziro.core.flavours import load_flavour
 
     seen: dict[str, "FlavourManifest"] = {}
-    for layer in resolve_config_layers():
+    untrusted = _untrusted_project_ziro()
+    for layer in sorted(resolve_config_layers(), key=lambda layer: _is_within(layer, untrusted)):
         root = _flavours_root(layer)
         if not root.is_dir():
             continue
@@ -1090,7 +1125,7 @@ def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
     enabled = list_agent_profiles()
     if not enabled:
         raise RuntimeError(
-            "No agents are enabled. Enable one with: python manage_agents.py enable <id>"
+            "No agents are enabled. Enable one with: ziro agents enable <id>"
         )
 
     if agent_arg:
@@ -1098,7 +1133,7 @@ def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
         if not profile.enabled:
             raise ValueError(
                 f"Agent '{profile.name}' is disabled. "
-                f"Enable it with: python manage_agents.py enable {profile.agent_id}"
+                f"Enable it with: ziro agents enable {profile.agent_id}"
             )
         return profile
 
@@ -1110,7 +1145,10 @@ def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
     for profile in enabled:
         if profile.agent_id == default_id:
             return profile
-    fallback = enabled[0]
+    fallback = next((p for p in enabled if not _project_only(p)), None)
+    if fallback is None:
+        raise RuntimeError(f"Default agent '{default_id}' is unavailable, and the only agents left come from a "
+                           "project that is not trusted. Name one with --agent to use it.")
     print(
         f"[agents] Default agent '{default_id}' is unavailable/disabled; "
         f"using '{fallback.agent_id}'."

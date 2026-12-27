@@ -207,16 +207,16 @@ def test_an_untrusted_project_may_only_switch_plugins_off(tmp_path, monkeypatch,
     assert discovery.effective_active_ids(None) == {"local/langfuse-observability", "local/skills-only"}
 
 
-def test_a_project_switches_a_plugin_off_even_when_trusted(tmp_path, monkeypatch):
+def test_only_a_trusted_project_switches_a_plugin_off(tmp_path, monkeypatch):
     lf, sk = _plugins(tmp_path)
     _registry(lf, sk)
     key = "langfuse-observability@local"
     _cc_user_settings({"enabledPlugins": {key: True}})
     _cc_project_settings(tmp_path, monkeypatch, {"enabledPlugins": {key: False}})
-    assert discovery.effective_active_ids(None) == {"local/skills-only"}
+    assert discovery.effective_active_ids(None) == {"local/langfuse-observability", "local/skills-only"}
     monkeypatch.setenv("ZIRO_TRUST_ALL", "1")
     discovery._cc_cache.clear()
-    assert discovery.effective_active_ids(None) == {"local/skills-only"}  # off stays off
+    assert discovery.effective_active_ids(None) == {"local/skills-only"}
 
 
 def test_a_dependency_that_loaded_nothing_keeps_its_dependent_off(tmp_path):

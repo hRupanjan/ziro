@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import difflib
 import os
+import pickle
 from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Annotated, Optional
 
 if TYPE_CHECKING:
+    from langchain_core.embeddings import Embeddings
+
     from ziro.core.embeddings import OnnxCrossEncoder
     from ziro.sources import SkillLibrary
 
@@ -161,6 +164,30 @@ def pin_refusal(
     return None
 
 
+_INDEX_TYPES = {("langchain_community.docstore.in_memory", "InMemoryDocstore"),
+                ("langchain_core.documents.base", "Document")}
+
+
+class _IndexUnpickler(pickle.Unpickler):
+    """Reads the pickle ``FAISS.save_local`` writes and nothing else. The index lives in the project
+    folder, so a cloned repo can ship one, and a plain unpickle would run code it chose."""
+
+    def find_class(self, module: str, name: str) -> object:
+        if (module, name) not in _INDEX_TYPES:
+            raise pickle.UnpicklingError(f"{module}.{name} does not belong in a document index")
+        return super().find_class(module, name)
+
+
+def _load_faiss(folder: str, embeddings: "Embeddings") -> "VectorStore":
+    """``FAISS.load_local`` with :class:`_IndexUnpickler`."""
+    import faiss
+    from langchain_community.vectorstores import FAISS
+
+    with open(os.path.join(folder, "index.pkl"), "rb") as f:
+        docstore, ids = _IndexUnpickler(f).load()
+    return FAISS(embeddings, faiss.read_index(os.path.join(folder, "index.faiss")), docstore, ids)
+
+
 def _load_vectorstore(collection: str):
     if collection in _CACHE:
         return _CACHE[collection]
@@ -183,9 +210,7 @@ def _load_vectorstore(collection: str):
         faiss_path = os.path.join(str(resolve_workspace_data_dir()), f"faiss_{collection}")
         if os.path.isdir(faiss_path):
             try:
-                from langchain_community.vectorstores import FAISS
-
-                vs = FAISS.load_local(faiss_path, embeddings, allow_dangerous_deserialization=True)
+                vs = _load_faiss(faiss_path, embeddings)
             except Exception as e:
                 print(f"Warning: could not load FAISS index '{collection}': {e}")
 

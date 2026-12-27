@@ -32,7 +32,8 @@ def iso(tmp_path, monkeypatch):
     # load_env_layers -> find_dotenv(usecwd=True)) — chdir so it never picks up the
     # repo's real .env, keeping the wizard's key-present section deterministic.
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    for key in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
     # The user picker's "+ New user (<id>)" row comes from suggest_user_id() →
     # getpass.getuser() — pin it so the baseline never embeds the OS username.
     monkeypatch.setattr("getpass.getuser", lambda: "you")

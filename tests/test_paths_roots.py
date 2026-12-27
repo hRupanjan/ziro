@@ -2,7 +2,7 @@
 
 The resolver *functions* re-read the environment on every call (no import-time
 caching) so a test can `monkeypatch.setenv` and observe the effect. The module
-constants (`DATA_DIR`, `MODELS_DIR`, `WORKSPACE_ROOT`, `USER_ROOT`) are
+constants (`MODELS_DIR`, `WORKSPACE_ROOT`, `USER_ROOT`) are
 import-time snapshots and are asserted only for their dev-checkout value.
 
 Dev-checkout invariant: this repo has a `pyproject.toml` at PACKAGE_ROOT, so
@@ -11,8 +11,9 @@ zero-behavior-change refactor in a dev checkout.
 
 One wrinkle: the repo also ships a checked-in `.ziro/` (it dogfoods ziro on
 itself), which `find_project_root()` discovers. A discovered project wins over
-the dev-checkout fallback, so per-project data resolves to `<repo>/.ziro/data`
-while the per-user sinks still collapse to `<repo>/data`.
+the dev-checkout fallback, so per-project data resolves to the home copy
+`<user root>/projects/<key>/data` (`data.location: home`, the default) while the
+per-user sinks still collapse to `<repo>/data`.
 """
 from __future__ import annotations
 
@@ -44,7 +45,7 @@ def test_dev_checkout_collapses_all_roots(monkeypatch) -> None:
     assert paths.resolve_workspace_root() == paths.PACKAGE_ROOT
     # The checked-in `.ziro/` makes the repo a discovered project, so per-project
     # data lives under it; the per-user sinks still collapse to the repo root.
-    assert paths.resolve_workspace_data_dir() == paths.PACKAGE_ROOT / ".ziro" / "data"
+    assert paths.resolve_workspace_data_dir() == paths.home_data_dir(paths.PACKAGE_ROOT)
     assert paths.resolve_user_data_dir() == paths.PACKAGE_ROOT / "data"
     assert paths.resolve_models_dir() == paths.PACKAGE_ROOT / "data" / "models"
 
@@ -55,17 +56,17 @@ def test_ziro_home_redirects_user_data(monkeypatch, tmp_path: Path) -> None:
     # Per-user sinks follow the user, even in a dev checkout.
     assert paths.resolve_user_data_dir() == home.resolve()
     assert paths.resolve_models_dir() == home.resolve() / "models"
-    # Per-project data is NOT redirected by ZIRO_HOME.
+    # Per-project data follows the user root too: it lives in the home copy.
     monkeypatch.delenv("ZIRO_WORKSPACE", raising=False)
-    assert paths.resolve_workspace_data_dir() == paths.PACKAGE_ROOT / ".ziro" / "data"
+    assert paths.resolve_workspace_data_dir() == home.resolve() / "projects" / paths.workspace_key(paths.PACKAGE_ROOT) / "data"
 
 
 def test_ziro_workspace_redirects_project_data(monkeypatch, tmp_path: Path) -> None:
     ws = tmp_path / "proj"
     monkeypatch.setenv("ZIRO_WORKSPACE", str(ws))
     assert paths.resolve_workspace_root() == ws.resolve()
-    # Per-project data lands under the workspace's .ziro/data.
-    assert paths.resolve_workspace_data_dir() == ws.resolve() / ".ziro" / "data"
+    # Per-project data lands in the home copy for this workspace, never in its folder.
+    assert paths.resolve_workspace_data_dir() == paths.resolve_project_dir(ws.resolve()) / "data"
     # Per-user data is NOT redirected by ZIRO_WORKSPACE.
     monkeypatch.delenv("ZIRO_HOME", raising=False)
     assert paths.resolve_user_data_dir() == paths.PACKAGE_ROOT / "data"
@@ -143,6 +144,7 @@ def test_skill_roots_layers_project_user_bundled(monkeypatch, tmp_path: Path):
     (home / "skills").mkdir(parents=True)
     monkeypatch.setenv("ZIRO_WORKSPACE", str(proj))
     monkeypatch.setenv("ZIRO_HOME", str(home))
+    monkeypatch.setenv("ZIRO_TRUST_ALL", "1")
 
     roots = paths.skill_roots()
     assert roots[0] == (proj / ".ziro" / "skills").resolve()

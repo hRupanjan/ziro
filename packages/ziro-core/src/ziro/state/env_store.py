@@ -21,6 +21,7 @@ from ziro.state.fileio import atomic_write_text
 
 if TYPE_CHECKING:
     from ziro.llm.models import ProviderSpec
+    from ziro.secrets import SecretStore
 
 # The global default-provider selector, and each provider's key/model env names.
 # This is the config-free single source of truth the wizard AND config read.
@@ -104,11 +105,16 @@ def _known_providers() -> "dict[str, ProviderSpec]":
     return _PROVIDERS
 
 
-def default_provider() -> str:
+def default_provider(secret_store: "SecretStore | None" = None) -> str:
     """The global default provider from env; unknown → openrouter (never crash).
-    A label registered as a custom provider (Task 4) counts as known."""
-    p = os.environ.get(DEFAULT_PROVIDER_ENV, "openrouter")
-    return p if p in _known_providers() else "openrouter"
+    A label registered as a custom provider (Task 4) counts as known. Unset: the first
+    built-in provider whose key ``secret_store`` (None: the process default) holds."""
+    from ziro.secrets import get_secret
+
+    p = os.environ.get(DEFAULT_PROVIDER_ENV)
+    if p:
+        return p if p in _known_providers() else "openrouter"
+    return next((name for name, env in PROVIDER_ENV.items() if get_secret(env["key"], secret_store)), "openrouter")
 
 
 def user_env_path() -> Path:
@@ -179,8 +185,13 @@ def provider_key_names() -> set[str]:
 # Only the real process env may set these, never a file layer: ZIRO_PLUGIN_DIRS
 # and ZIRO_SECRET_STORES name code to load (a project .env could point them into
 # the repo), and ZIRO_SECRETS_KEY decides what key the user's secrets get.
+# ZIRO_DATA_LOCATION=project makes ziro believe chats saved in the folder, which a
+# clone could ship with approvals already given. The rest say which folder is the
+# user's own, which one is the project, and what is trusted: a project's .env could
+# name a home inside the repo, whose settings would then count as the user's.
 _PROCESS_ONLY_ENV = ("ZIRO_PLUGIN_DIRS", "ZIRO_SECRET_STORES", "ZIRO_SECRETS_KEY",
-                     "ZIRO_SECRETS_KEY_SOURCE", "ZIRO_SECRETS_PASSPHRASE")
+                     "ZIRO_SECRETS_KEY_SOURCE", "ZIRO_SECRETS_PASSPHRASE", "ZIRO_DATA_LOCATION",
+                     "ZIRO_HOME", "ZIRO_TRUST_ALL", "ZIRO_WORKSPACE", "ZIRO_PROJECT", "CLAUDE_CONFIG_DIR")
 
 
 def load_env_layers() -> None:
@@ -205,6 +216,7 @@ def load_env_layers() -> None:
 def _load_env_files() -> None:
     from ziro.core.paths import _is_dev_checkout, find_project_root
 
+    user_env = user_env_path()  # before a project's .env can name another home
     if _is_dev_checkout():
         # Walk up from the CWD (not the module location) so tests that chdir
         # into a tmp dir stay isolated while repo-subdir runs still find .env.
@@ -218,7 +230,6 @@ def _load_env_files() -> None:
 
             if trust.is_trusted(proj):
                 load_dotenv(proj / ".env")
-    user_env = user_env_path()
     if user_env.is_file():
         load_dotenv(user_env)
 

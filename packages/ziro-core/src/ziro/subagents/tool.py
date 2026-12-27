@@ -193,7 +193,7 @@ def _check_route(
     store = getattr(spawn_ctx, "secret_store", None)
     if raw is None and effort is None and not requires:
         return None
-    parent = (config.get("configurable") or {}).get("provider") or get_default_provider()
+    parent = (config.get("configurable") or {}).get("provider") or get_default_provider(store)
     inherited = (config.get("configurable") or {}).get("route")
     default_model = None
     if raw is None and isinstance(inherited, Route):

@@ -1527,7 +1527,7 @@
             }
           ],
           "default": null,
-          "description": "LLM provider id. Unset uses ZIRO_LLM_PROVIDER, else openrouter.",
+          "description": "LLM provider id. Unset uses ZIRO_LLM_PROVIDER, else the first provider with an API key.",
           "title": "Provider"
         },
         "reasoning_effort": {

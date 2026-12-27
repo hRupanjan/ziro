@@ -202,7 +202,7 @@ class CapabilityManager:
         path = _policy_path(self.ctx, patch)
         data = _read_yaml(path)
         _set_dotted(data, patch.key, patch.on_value if on else patch.off_value)
-        _write_yaml(path, data)
+        _write_config(path, data)
         return Step("policy", f"{patch.policy_file}:{patch.key}={'on' if on else 'off'}")
 
     # ---- flavour policy override (F22 public entry over _apply_policy) -----
@@ -213,7 +213,7 @@ class CapabilityManager:
         path = self.ctx.layer_root / "agents" / agent_id / policy_file
         data = _read_yaml(path)
         _set_dotted(data, key, value)
-        _write_yaml(path, data)
+        _write_config(path, data)
         return Step("policy", f"{agent_id}/{policy_file}:{key}={value!r}")
 
     # ---- audit ------------------------------------------------------------
@@ -234,13 +234,16 @@ def build_session_manager(
     rebuild: Optional[Any] = None,
 ) -> CapabilityManager:
     """Build a manager bound to a live session/agent (F22/F23). The write layer is
-    the project ``.ziro`` if present, else the user root (``~/.ziro``) — both are
-    read back through the layer chain, so a flip is observed. Models land under
+    the project ``.ziro`` if present and trusted (an untrusted one's policy is
+    ignored), else the user root (``~/.ziro``) — both are read back through the
+    layer chain, so a flip is observed. Models land under
     ``resolve_models_dir()``."""
     from ziro.capabilities.registry import build_capability_registry
+    from ziro.core.agent_profiles import _untrusted_project_ziro
     from ziro.core.paths import project_config_dir, resolve_models_dir, resolve_user_root
 
-    layer_root = project_config_dir() or resolve_user_root()
+    project = project_config_dir() if _untrusted_project_ziro() is None else None
+    layer_root = project or resolve_user_root()
     ctx = CapabilityContext(
         profile=profile,
         registry=registry,
@@ -253,6 +256,19 @@ def build_session_manager(
 
 
 # --- module helpers (shared read/write path is C8's fix) -------------------
+
+
+def _write_config(path: Path, data: dict) -> None:
+    """``_write_yaml`` that keeps a trusted project trusted: trust is bound to the
+    config's hash, so ziro's own edit would otherwise make its next read ignore it."""
+    from ziro.core import trust
+    from ziro.core.paths import find_project_root
+
+    project = find_project_root()
+    trusted = project is not None and trust.is_recorded_current(project)
+    _write_yaml(path, data)
+    if trusted and project is not None:
+        trust.record_trust(project)
 
 
 def _policy_path(ctx: CapabilityContext, patch: PolicyPatch) -> Path:

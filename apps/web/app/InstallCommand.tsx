@@ -26,6 +26,7 @@ export default function InstallCommand() {
   }, [copied]);
 
   const command = COMMANDS[os];
+  const [before, host, after] = command.split(/(https:.*\/)/);
 
   return (
     <div className="install">
@@ -47,8 +48,13 @@ export default function InstallCommand() {
 
       <div className="cmd">
         <code>
-          <span className="sigil">$ </span>
-          {command}
+          <span className="sigil">{os === "Windows" ? "> " : "$ "}</span>
+          {/* On a narrow screen the line wraps around the host. What is copied is
+              always the one-line command. */}
+          {before}
+          <span className="host">{host}</span>
+          <wbr />
+          {after}
         </code>
         <button
           type="button"
@@ -65,11 +71,10 @@ export default function InstallCommand() {
       </div>
 
       <p className="install-note">
-        Needs Python 3.11.9 or newer. Nothing else.{" "}
+        Python 3.11.9 or newer.{" "}
         <a href={os === "Windows" ? "/install.ps1" : "/install.sh"}>
-          Read the script
-        </a>{" "}
-        before you run it.
+          Read the script first
+        </a>
       </p>
     </div>
   );

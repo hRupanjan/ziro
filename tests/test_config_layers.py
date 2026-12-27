@@ -54,7 +54,7 @@ def test_walk_up_finds_ancestor(tmp_path: Path) -> None:
 
 def test_workspace_data_dir_under_project(layers_env) -> None:
     proj, _ = layers_env
-    assert paths.resolve_workspace_data_dir() == proj / ".ziro" / "data"
+    assert paths.resolve_workspace_data_dir() == paths.resolve_project_dir(proj) / "data"
 
 
 # --- trust -----------------------------------------------------------------
@@ -123,6 +123,8 @@ def test_project_shadows_bundled_agent(layers_env) -> None:
     proj, _ = layers_env
     d = _project_agent(proj, "researcher")
     (d / "meta.yaml").write_text("name: Project Researcher\n")
+    assert ap.get_agent_profile("researcher").name == "Researcher"  # not until the project is trusted
+    trust.record_trust(proj)
     prof = ap.get_agent_profile("researcher")
     assert prof.config_dir == d              # most-specific layer wins
     assert prof.name == "Project Researcher"  # project meta shadows bundled

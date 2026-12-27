@@ -277,7 +277,7 @@ def test_shell_form_does_not_inject_through_a_hostile_project_dir(tmp_path, plug
 
 
 def test_powershell_form_uses_env_variables_not_paths(plug, monkeypatch):
-    monkeypatch.setattr(cc.shutil, "which", lambda n: "/usr/bin/pwsh" if n == "pwsh" else None)
+    monkeypatch.setattr(cc, "which_on_path", lambda n: "/usr/bin/pwsh" if n == "pwsh" else None)
     spec = _spec(plug, HookEvent.pre_tool, "PreToolUse", command={"command": 'echo "${CLAUDE_PLUGIN_ROOT}/x"',
                                                                   "shell": "powershell"})
     ctx = hook_context(HookEvent.pre_tool, {"configurable": {"workspace": "/w"}}, tool_name="x")

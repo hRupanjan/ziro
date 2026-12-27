@@ -12,8 +12,10 @@ Three roots replace the single repo-anchored ``PROJECT_ROOT``:
   so ``PACKAGE_ROOT`` falls back to ``ZIRO_PKG_DIR.parent`` (site-packages).
   This is the old ``PROJECT_ROOT`` value.
 - ``WORKSPACE_ROOT`` — the project / working directory. The **confinement
-  anchor** for the fs tools, ``ShellGate``, and RAG, and the home of
-  *per-project* data (checkpoints, FAISS, audit, logs, transcripts).
+  anchor** for the fs tools, ``ShellGate``, and RAG. Its *per-project* data
+  (checkpoints, FAISS, audit, logs, transcripts) lives under
+  ``~/.ziro/projects/<key>/data`` unless ``data.location: project`` keeps it in
+  ``<workspace>/.ziro/data`` (see :func:`resolve_workspace_data_dir`).
 - ``USER_ROOT`` — ``~/.ziro``. *Per-user* data that follows the user across
   projects: memories, MCP OAuth tokens, the model catalog, UI prefs, and
   downloaded models.
@@ -300,14 +302,18 @@ def skill_roots() -> list[Path]:
     Built on :func:`resolve_config_layers`; only existing dirs are returned. In a
     project → project + user + bundled; at a global root (no project ``.ziro``) →
     user + bundled only. The bottom-to-top model both the skills catalog and the
-    indexer walk: a project/user skill shadows a bundled one of the same id.
+    indexer walk: a project/user skill shadows a bundled one of the same id. An
+    untrusted project's root comes last, so its skills never replace another.
 
     Torch-free (a filesystem walk over the layer chain) — safe to import from the
     catalog and the torch-free TUI shell. If somehow no layer has a ``skills/``
     dir, falls back to the bundled ``SKILLS_DIR`` so callers always get a root.
     """
+    from ziro.core.agent_profiles import _is_within, _untrusted_project_ziro
+
+    untrusted = _untrusted_project_ziro()
     roots: list[Path] = []
-    for layer in resolve_config_layers():
+    for layer in sorted(resolve_config_layers(), key=lambda layer: _is_within(layer, untrusted)):
         r = BUNDLED_SKILLS_DIR if layer == PACKAGE_ROOT else layer / "skills"
         if r.is_dir():
             roots.append(r)
@@ -316,19 +322,102 @@ def skill_roots() -> list[Path]:
     return roots
 
 
+DATA_LOCATION_ENV = "ZIRO_DATA_LOCATION"
+DATA_LOCATIONS = ("home", "project")
+_USES_PROJECT_DATA: dict[tuple[str, ...], bool] = {}
+
+
+def _user_data_setting() -> object:
+    """``data.location`` from the USER's ``settings.yaml`` (never a project's), or None."""
+    path = resolve_user_root() / "settings.yaml"
+    try:
+        import yaml
+
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        section = doc.get("data") if isinstance(doc, dict) else None
+        return section.get("location") if isinstance(section, dict) else None
+    except Exception:  # noqa: BLE001  no file, or a broken one that is the doctor's to report
+        return None
+
+
+def data_location() -> tuple[str, str]:
+    """``(location, source)``: where a project's saved chats live, ``home`` or ``project``,
+    and who chose it (``env``, ``settings`` or ``default``). ``ZIRO_DATA_LOCATION`` wins over
+    the user's ``data.location``; an unknown value is ``home`` (``ziro config doctor`` names it)."""
+    env = os.environ.get(DATA_LOCATION_ENV, "").strip().lower()
+    if env:
+        return (env if env in DATA_LOCATIONS else "home"), "env"
+    value = _user_data_setting()
+    if value is None:
+        return "home", "default"
+    text = str(value).strip().lower()
+    return (text if text in DATA_LOCATIONS else "home"), "settings"
+
+
+def _has_project() -> bool:
+    return bool(os.environ.get("ZIRO_WORKSPACE")) or find_project_root() is not None
+
+
+def project_data_dir(workspace: Path | None = None) -> Path:
+    """The in-folder data dir, ``<workspace>/.ziro/data``: where chats lived before they
+    moved home, and where they live in ``project`` mode."""
+    return (workspace or resolve_workspace_root()) / CONFIG_DIRNAME / "data"
+
+
+def home_data_dir(workspace: Path | None = None) -> Path:
+    """The per-project data dir in the user's home: ``~/.ziro/projects/<key>/data``."""
+    return resolve_project_dir(workspace) / "data"
+
+
+def uses_project_data(workspace: Path | None = None) -> bool:
+    """True when this project's chats live in its own folder. A project's saved chat can
+    carry approvals, so the folder copy is believed only when the person running ziro
+    chose it: the env var always (they set the process up), the settings key only in a
+    trusted folder (a hostile clone must not inherit a global preference).
+    Decided once per process: an edit to the settings or a trust change must not move the
+    data dir while a session has its DB open."""
+    root = (workspace or resolve_workspace_root()).resolve()
+    key = (str(root), str(resolve_user_root()), *(os.environ.get(n, "") for n in (DATA_LOCATION_ENV, "ZIRO_TRUST_ALL")))
+    if key not in _USES_PROJECT_DATA:
+        location, source = data_location()
+        uses = location == "project"
+        if uses and source != "env":
+            from ziro.core.trust import is_trusted
+
+            uses = is_trusted(root)
+        _USES_PROJECT_DATA[key] = uses
+    return _USES_PROJECT_DATA[key]
+
+
+def forget_data_location() -> None:
+    """Decide the location again (the person just trusted the folder)."""
+    _USES_PROJECT_DATA.clear()
+
+
 def resolve_workspace_data_dir() -> Path:
     """Per-project data (checkpoints, FAISS, audit, logs, transcripts).
 
     - explicit ``ZIRO_WORKSPACE`` or a discovered project ``.ziro`` →
-      ``<workspace>/.ziro/data``;
+      ``~/.ziro/projects/<key>/data`` (``home``, the default), or
+      ``<workspace>/.ziro/data`` when :func:`uses_project_data`;
     - dev checkout (no project) → repo ``./data`` (zero change);
     - installed with no project → per-user ``~/.ziro/data`` (a global run keeps
       its threads under the user root, not the launch directory)."""
-    if os.environ.get("ZIRO_WORKSPACE") or find_project_root() is not None:
-        return resolve_workspace_root() / CONFIG_DIRNAME / "data"
+    if _has_project():
+        root = resolve_workspace_root()
+        return project_data_dir(root) if uses_project_data(root) else home_data_dir(root)
     if _is_dev_checkout():
         return PACKAGE_ROOT / "data"
     return resolve_user_root() / "data"
+
+
+def data_identity() -> str:
+    """The string that tags rows saved outside the data dir (spawn records, the tool
+    journal, subagent transcripts, turn leases). In a project it is the in-folder path
+    whichever location is active, so a chat copied home keeps matching its rows."""
+    if _has_project():
+        return str(project_data_dir())
+    return str(resolve_workspace_data_dir())
 
 
 def resolve_user_data_dir() -> Path:
@@ -356,9 +445,6 @@ def resolve_models_dir() -> Path:
 WORKSPACE_ROOT = resolve_workspace_root()
 USER_ROOT = resolve_user_root()
 
-# Back-compat data constants. Their *value* now honors the partition (DATA_DIR is
-# per-project workspace data; MODELS_DIR is per-user), but in a dev checkout both
-# resolve to the repo dirs exactly as before. Per-USER sinks (ui_prefs, model
-# catalog, OAuth tokens) import resolve_user_data_dir() directly, not DATA_DIR.
-DATA_DIR = resolve_workspace_data_dir()
+# Per-user; the repo's own folder in a dev checkout. There is no such constant for the
+# per-project data: where it lives can depend on trust, which imports this module.
 MODELS_DIR = resolve_models_dir()

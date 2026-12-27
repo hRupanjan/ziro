@@ -17,7 +17,7 @@ Tests skip (never fail) when `tui-test`, `node` or `uv` is missing.
 
 | Concern | Real Ziro behaviour | How the hermetic run handles it |
 | --- | --- | --- |
-| Model | the bundled `default` agent pins `provider: openrouter`, whose base URL is a constant (`OPENROUTER_BASE_URL`, no env override) | a user-layer agent override `<ZIRO_HOME>/agents/default/settings.yaml` sets `meta.provider: openai`, `meta.model: scripted-1`; the built-in `openai` provider reads `OPENAI_BASE_URL`, so `OPENAI_BASE_URL=http://127.0.0.1:<port>/v1` plus a dummy `OPENAI_API_KEY` reaches `scripted_model.py` |
+| Model | the bundled `default` agent follows the provider with a key, OpenRouter first, whose base URL is a constant (`OPENROUTER_BASE_URL`, no env override) | a user-layer agent override `<ZIRO_HOME>/agents/default/settings.yaml` sets `meta.provider: openai`, `meta.model: scripted-1`; the built-in `openai` provider reads `OPENAI_BASE_URL`, so `OPENAI_BASE_URL=http://127.0.0.1:<port>/v1` plus a dummy `OPENAI_API_KEY` reaches `scripted_model.py` |
 | `-p` key guard | `main.py` refuses `-p` unless `OPENROUTER_API_KEY` is set, whatever the provider | a dummy `OPENROUTER_API_KEY` (the literal word `unused`) satisfies the guard; nothing ever talks to OpenRouter |
 | Model catalogs | OpenRouter and OpenAI catalogs are fetched live (24 h disk cache in `<ZIRO_HOME>`) | the cache files are pre-seeded fresh, so no fetch is attempted |
 | Bundled MCP | `deepwiki` (remote) is enabled in the default agent | disabled by the same user-layer override |

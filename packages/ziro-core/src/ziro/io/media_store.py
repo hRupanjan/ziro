@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Iterable
 from pathlib import Path
 
-from ziro.core.paths import DATA_DIR
+from ziro.core.paths import resolve_workspace_data_dir
 from ziro.core.paths import sanitize_thread_id as _legacy_dir  # the pre-#219 dir name; old keys still point there
 from ziro.core.paths import thread_dirname as thread_dir
 
@@ -22,7 +22,7 @@ _KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[0-9a-f]{64}\.[a-z0-9]+$")
 
 
 def media_root() -> Path:
-    return DATA_DIR / "media"
+    return resolve_workspace_data_dir() / "media"
 
 
 def put(data: bytes, ext: str, thread_id: str) -> str:

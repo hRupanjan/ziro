@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from ziro.core import install_layout as layout
+from ziro.core.safepath import which_on_path
 from ziro.core.update_check import DIST, PYPI_HOST, fetch_latest_version
 
 USAGE = """\
@@ -79,7 +80,7 @@ def _find_uv() -> str | None:
     wheels that actually changed, and builds in seconds instead of minutes. pip
     copies every file, so the fallback is correct but slow.
     """
-    found = shutil.which("uv")
+    found = which_on_path("uv")
     if found:
         return found
     tools = layout.tools_dir()

@@ -1,13 +1,13 @@
 [project]
 name = "ziro-core"
 dynamic = ["version"]
-description = "Ziro SDK — the agent engine (graph, tools, memory, RAG, guardrails, LLM adapters)"
+description = "Python SDK for building AI agents: the engine behind Ziro (tools, memory, RAG, guardrails, subagents, any model)"
 readme = "README.md"
 # The skills vendored from github.com/anthropics/skills are Apache-2.0; each carries its LICENSE.txt.
 license = "MIT AND Apache-2.0"
 license-files = ["LICENSE", "src/ziro/skills/*/LICENSE.txt"]
 authors = [{ name = "hRupanjan", email = "hrupanjan@gmail.com" }]
-keywords = ["agent", "llm", "langgraph", "rag", "memory"]
+keywords = ["ai-agent", "agent-sdk", "llm", "mcp", "subagents", "langgraph", "rag", "memory"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -67,6 +67,8 @@ voice-local = [
 all = ["ziro-core[guardrails-local,voice-local]"]
 
 [project.urls]
+Homepage = "https://ziro-agent.com"
+Documentation = "https://docs.ziro-agent.com"
 Repository = "https://github.com/hRupanjan/ziro"
 Issues = "https://github.com/hRupanjan/ziro/issues"
 

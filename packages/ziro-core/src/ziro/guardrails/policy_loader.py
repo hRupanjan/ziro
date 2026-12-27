@@ -4,7 +4,6 @@ import yaml
 
 from ziro.guardrails.models import PolicyConfig
 
-_POLICY_FILE = "guardrails_policy.yaml"
 
 
 def load_policies(
@@ -29,10 +28,9 @@ def load_policies(
 
         data = copy.deepcopy(data)
     else:
-        path = Path(path) if path is not None else Path(_POLICY_FILE)
         data = {}
-        if path.exists():
-            with path.open() as f:
+        if path is not None and Path(path).exists():
+            with Path(path).open() as f:
                 data = yaml.safe_load(f) or {}
     if overrides:
         data = {**data, **overrides}
