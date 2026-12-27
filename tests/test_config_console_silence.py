@@ -54,7 +54,7 @@ def _broken_project(root: Path) -> Path:
 
 def _run(tmp_path: Path, mode: str) -> subprocess.CompletedProcess[str]:
     project = _broken_project(tmp_path)
-    env = {**os.environ, "ZIRO_PROJECT": str(project), "ZIRO_HOME": str(tmp_path / "home")}
+    env = {**os.environ, "ZIRO_TRUST_ALL": "1", "ZIRO_PROJECT": str(project), "ZIRO_HOME": str(tmp_path / "home")}
     return subprocess.run(
         [sys.executable, "-c", _PROBE, mode],
         cwd=Path(__file__).resolve().parents[1],
@@ -77,7 +77,7 @@ def test_tui_routing_sends_warnings_to_log_file(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == SENTINEL
     assert proc.stderr == ""
-    logs = list((tmp_path / "proj").rglob("tui.log"))
+    logs = list((tmp_path / "home" / "projects").rglob("tui.log"))  # the data dir is in the home folder
     assert len(logs) == 1
     text = logs[0].read_text(encoding="utf-8")
     assert "ignoring invalid agents/bad/settings.yaml[meta].name" in text

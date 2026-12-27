@@ -26,17 +26,19 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from ziro.core.paths import DATA_DIR
+from ziro.core.paths import resolve_workspace_data_dir
 
 if TYPE_CHECKING:
     from ziro.hooks.models import HookContext
 
-_AUDIT_DIR = DATA_DIR / "audit"
-_AUDIT_FILE = _AUDIT_DIR / "shell-audit.jsonl"
+# Tests point these at a temp dir; unset, the sink follows the data dir (it can move after import).
+_AUDIT_DIR: Path | None = None
+_AUDIT_FILE: Path | None = None
 
 
 def _now_iso() -> str:
@@ -49,8 +51,9 @@ def _write(record: dict[str, Any]) -> None:
     Any failure is swallowed — auditing must never crash a turn.
     """
     try:
-        _AUDIT_DIR.mkdir(parents=True, exist_ok=True)
-        with _AUDIT_FILE.open("a", encoding="utf-8") as f:
+        audit_dir = _AUDIT_DIR or resolve_workspace_data_dir() / "audit"
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        with (_AUDIT_FILE or audit_dir / "shell-audit.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("shell-audit file write failed: {}", exc)

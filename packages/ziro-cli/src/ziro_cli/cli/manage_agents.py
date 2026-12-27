@@ -1,24 +1,25 @@
 """Manage agents for the multi-agent system.
 
-Agents are folders under ``agents/``; each carries its own config set and an
-``enabled`` flag in ``meta.yaml`` (per-agent plug-and-play). ``agents/registry.yaml``
-holds only the ``default`` agent id. This CLI scaffolds, lists, removes, and
-toggles individual agents — no code changes required. New agents are seeded from
-an existing template agent (the default agent unless ``--template`` is given).
+Every change goes to the user's own config layer (``~/.ziro/agents/<id>/settings.yaml``),
+which overrides the bundled agents and survives an upgrade. ``agents/registry.yaml`` there
+holds the ``default`` agent id. New agents are copied from an existing template agent (the
+default agent unless ``--template`` is given).
 
 Subagents are different: single-file ``.subagents/<id>.agent.md`` definitions
 (spawn-only, never in the top-level picker), scaffolded with ``add-subagent``.
 
-Usage:
-    python -m ziro_cli.cli.manage_agents list
-    python -m ziro_cli.cli.manage_agents add <agent_id> [--name NAME] [--description DESC] [--template ID] [--no-copy]
-    python -m ziro_cli.cli.manage_agents remove <agent_id>
-    python -m ziro_cli.cli.manage_agents enable <agent_id>
-    python -m ziro_cli.cli.manage_agents disable <agent_id>
-    python -m ziro_cli.cli.manage_agents set-default <agent_id>
-    python -m ziro_cli.cli.manage_agents sync-launch
-    python -m ziro_cli.cli.manage_agents add-subagent <agent_id> [--name N] [--description D] [--model M] [--tools a,b] [--namespaces rag,memory] [--skills x,y]
-    python -m ziro_cli.cli.manage_agents remove-subagent <agent_id>
+Usage (``ziro agents ...`` or ``manage-agents ...``):
+    list
+    add <agent_id> [--name NAME] [--description DESC] [--model M] [--template ID] [--no-copy]
+    remove <agent_id>
+    enable <agent_id>
+    disable <agent_id>
+    set-default <agent_id>
+    set-model <agent_id> <model|none>
+    set-provider <agent_id> <provider|none>
+    sync-launch
+    add-subagent <agent_id> [--name N] [--description D] [--model M] [--tools a,b] [--namespaces rag,memory] [--skills x,y]
+    remove-subagent <agent_id>
 
 The VS Code agent picker in ``.vscode/launch.json`` is kept in sync automatically
 on add/remove/enable/disable/set-default; ``sync-launch`` regenerates it on demand
@@ -36,33 +37,47 @@ import yaml
 
 from ziro.core.agent_profiles import (
     AGENTS_DIR,
-    MANIFEST,
-    SUBAGENTS_DIR,
+    AgentProfile,
     all_agent_profiles,
     all_subagent_profiles,
     default_agent_id,
 )
-from ziro.core.settings_io import dump_config, schema_for
+from ziro.core.paths import resolve_user_root
+from ziro.core.resources import _deep_merge
+from ziro.core.settings_io import SECTION_MAP, dump_config, read_settings, schema_for, write_section
+from ziro.state.fileio import atomic_write_text
 
-_CONFIG_FILES = (
-    "agent_config.yaml",
-    "tool_policy.yaml",
-    "mcp_servers.yaml",
-    "guardrails_policy.yaml",
-    "memory_policy.yaml",
-)
+
+def _agents_root() -> Path:
+    """The user layer's agents. Never the bundled ones: an upgrade replaces those."""
+    return resolve_user_root() / "agents"
+
+
+def _subagents_root() -> Path:
+    return resolve_user_root() / ".subagents"
+
+
+def _bad_id(agent_id: str) -> bool:
+    """True (and says so) for an id that is not a plain folder name."""
+    if agent_id and agent_id == Path(agent_id).name and "\\" not in agent_id and not agent_id.startswith((".", "_")):
+        return False
+    print(f"'{agent_id}' is not a valid agent id: use a plain name.", file=sys.stderr)
+    return True
+
+
+def _effective(agent_id: str) -> AgentProfile | None:
+    return next((p for p in all_agent_profiles() if p.agent_id == agent_id), None)
 
 
 def _read_manifest() -> dict:
-    if not MANIFEST.exists():
-        return {"default": "default"}
-    with MANIFEST.open() as f:
-        return yaml.safe_load(f) or {}
+    path = _agents_root() / "registry.yaml"
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.exists() else {}
 
 
 def _write_manifest(data: dict) -> None:
-    AGENTS_DIR.mkdir(exist_ok=True)
-    MANIFEST.write_text(dump_config(data, schema_for(MANIFEST), allow_unicode=False), encoding="utf-8")
+    path = _agents_root() / "registry.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, dump_config(data, schema_for(path), allow_unicode=False))
 
 
 def _autosync_launch() -> None:
@@ -77,28 +92,29 @@ def _autosync_launch() -> None:
         pass
 
 
-def _read_meta(agent_dir: Path) -> dict:
-    meta_path = agent_dir / "meta.yaml"
-    if meta_path.exists():
-        with meta_path.open() as f:
-            return yaml.safe_load(f) or {}
-    return {}
-
-
-def _write_meta(agent_dir: Path, meta: dict) -> None:
-    path = agent_dir / "meta.yaml"
-    path.write_text(dump_config(meta, schema_for(path), allow_unicode=False), encoding="utf-8")
+def _set_meta(agent_id: str, key: str, value: str | bool | None) -> bool:
+    """Set one ``meta`` key in the user layer; ``None`` clears a value a lower layer pins.
+    False (and says why) when the agent is unknown or this project overrides the key."""
+    if _effective(agent_id) is None:
+        print(f"Agent '{agent_id}' not found.", file=sys.stderr)
+        return False
+    agent_dir = _agents_root() / agent_id
+    legacy = agent_dir / "meta.yaml"  # settings.yaml's section replaces it, so carry it over
+    old = read_settings(agent_dir).get("meta")
+    if old is None and legacy.exists():
+        old = yaml.safe_load(legacy.read_text(encoding="utf-8"))
+    write_section(agent_dir, "meta", {**(old or {}), key: value})
+    now = _effective(agent_id)
+    if now is None or getattr(now, key) != value:
+        print(f"Saved to {agent_dir / 'settings.yaml'}, but this project's .ziro/agents/{agent_id} "
+              f"sets '{key}' itself, so it does not change here.", file=sys.stderr)
+        return False
+    return True
 
 
 def _set_enabled(agent_id: str, enabled: bool) -> int:
-    agent_dir = AGENTS_DIR / agent_id
-    if not agent_dir.exists():
-        print(f"Agent '{agent_id}' not found.", file=sys.stderr)
+    if not _set_meta(agent_id, "enabled", enabled):
         return 1
-    meta = _read_meta(agent_dir)
-    meta.setdefault("name", agent_id)
-    meta["enabled"] = enabled
-    _write_meta(agent_dir, meta)
     _autosync_launch()  # enable/disable changes which agents the picker offers
     print(f"Agent '{agent_id}' is now {'ON' if enabled else 'OFF'}.")
     return 0
@@ -136,45 +152,45 @@ def cmd_list(_args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_add(args: argparse.Namespace) -> int:
-    agent_dir = AGENTS_DIR / args.agent_id
-    if agent_dir.exists():
-        print(f"Agent '{args.agent_id}' already exists at {agent_dir}", file=sys.stderr)
-        return 1
-    agent_dir.mkdir(parents=True)
+def _template_settings(template_id: str) -> dict:
+    """The template's settings, bundled then user. A project's own changes are left out:
+    copying them into the user layer would apply an untrusted project's rules everywhere."""
+    doc: dict = {}
+    for agent_dir in (AGENTS_DIR / template_id, _agents_root() / template_id):
+        layer: dict = {}
+        for filename, section in SECTION_MAP.items():
+            path = agent_dir / filename
+            if path.exists():
+                layer[section] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = _deep_merge(doc, {**layer, **read_settings(agent_dir)})
+    return doc
 
-    meta = {
+
+def cmd_add(args: argparse.Namespace) -> int:
+    if _bad_id(args.agent_id):
+        return 1
+    if _effective(args.agent_id) is not None:
+        print(f"Agent '{args.agent_id}' already exists.", file=sys.stderr)
+        return 1
+    template_id = args.template or default_agent_id()
+    doc: dict = {} if args.no_copy else _template_settings(template_id)
+    if not args.no_copy and not doc:
+        print(f"Template agent '{template_id}' not found among the built-in agents and yours.", file=sys.stderr)
+        return 1
+    doc["meta"] = {
+        **(doc.get("meta") or {}),
         "name": args.name or args.agent_id,
         "description": args.description or "",
         "enabled": True,
     }
     if args.model:
-        meta["model"] = args.model
-    _write_meta(agent_dir, meta)
+        doc["meta"]["model"] = args.model
+    path = _agents_root() / args.agent_id / "settings.yaml"
+    path.parent.mkdir(parents=True)
+    atomic_write_text(path, dump_config(doc, schema_for(path)))
     _autosync_launch()  # the new agent appears in the VS Code picker
-
-    # Seed config files from a template agent (default: the manifest's default
-    # agent), so a new agent starts as a working copy it can then customize.
-    template_id = args.template or default_agent_id()
-    template_dir = AGENTS_DIR / template_id
-    if not args.no_copy:
-        if not template_dir.exists():
-            print(
-                f"Template agent '{template_id}' not found; created '{args.agent_id}' "
-                f"with meta.yaml only. Add config files manually: "
-                + ", ".join(_CONFIG_FILES)
-            )
-            return 0
-        for filename in _CONFIG_FILES:
-            src = template_dir / filename
-            if src.exists():
-                shutil.copy(src, agent_dir / filename)
-        print(f"Created agent '{args.agent_id}' (enabled), seeded from '{template_id}'.")
-    else:
-        print(
-            f"Created agent '{args.agent_id}' (enabled) with meta.yaml only.\n"
-            "Add any of these config files to the folder: " + ", ".join(_CONFIG_FILES)
-        )
+    origin = "with its meta section only" if args.no_copy else f"copied from '{template_id}'"
+    print(f"Created agent '{args.agent_id}' (enabled), {origin}: {path}")
     return 0
 
 
@@ -192,8 +208,10 @@ def cmd_add_subagent(args: argparse.Namespace) -> int:
     persona in the body, metadata + allowed tools/namespaces + scoped skills in the
     frontmatter. All other policies fall back to library defaults.
     """
-    SUBAGENTS_DIR.mkdir(parents=True, exist_ok=True)
-    md_path = SUBAGENTS_DIR / f"{args.agent_id}.agent.md"
+    if _bad_id(args.agent_id):
+        return 1
+    _subagents_root().mkdir(parents=True, exist_ok=True)
+    md_path = _subagents_root() / f"{args.agent_id}.agent.md"
     if md_path.exists():
         print(f"Subagent '{args.agent_id}' already exists at {md_path}", file=sys.stderr)
         return 1
@@ -236,7 +254,9 @@ def cmd_add_subagent(args: argparse.Namespace) -> int:
 
 
 def cmd_remove_subagent(args: argparse.Namespace) -> int:
-    md_path = SUBAGENTS_DIR / f"{args.agent_id}.agent.md"
+    if _bad_id(args.agent_id):
+        return 1
+    md_path = _subagents_root() / f"{args.agent_id}.agent.md"
     if not md_path.exists():
         print(f"Subagent '{args.agent_id}' not found.", file=sys.stderr)
         return 1
@@ -246,17 +266,23 @@ def cmd_remove_subagent(args: argparse.Namespace) -> int:
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
-    agent_dir = AGENTS_DIR / args.agent_id
-    if not agent_dir.exists():
-        print(f"Agent '{args.agent_id}' not found.", file=sys.stderr)
+    if _bad_id(args.agent_id):
+        return 1
+    agent_dir = _agents_root() / args.agent_id
+    if not agent_dir.is_dir():
+        hint = ("it is not one of yours. Turn it off with: ziro agents disable " + args.agent_id
+                if _effective(args.agent_id) else "not found.")
+        print(f"Agent '{args.agent_id}': {hint}", file=sys.stderr)
         return 1
     shutil.rmtree(agent_dir)
-    print(f"Removed agent '{args.agent_id}'.")
-    manifest = _read_manifest()
-    if manifest.get("default") == args.agent_id:
-        manifest["default"] = "default"
-        _write_manifest(manifest)
-        print("Default agent reset to 'default'.")
+    print(f"Removed {agent_dir}.")
+    if _effective(args.agent_id) is not None:
+        print(f"Agent '{args.agent_id}' is back to its built-in or project settings.")
+    else:
+        manifest = _read_manifest()
+        if manifest.pop("default", None) == args.agent_id:
+            _write_manifest(manifest)
+            print(f"Default agent reset to '{default_agent_id()}'.")
     _autosync_launch()  # the removed agent drops out of the VS Code picker
     return 0
 
@@ -269,41 +295,23 @@ def cmd_disable(args: argparse.Namespace) -> int:
     return _set_enabled(args.agent_id, False)
 
 
+def _cleared(value: str) -> bool:
+    return not value or value.lower() in ("none", "null", "default")
+
+
 def cmd_set_model(args: argparse.Namespace) -> int:
-    agent_dir = AGENTS_DIR / args.agent_id
-    if not agent_dir.exists():
-        print(f"Agent '{args.agent_id}' not found.", file=sys.stderr)
+    model = None if _cleared(args.model) else args.model
+    if not _set_meta(args.agent_id, "model", model):
         return 1
-    meta = _read_meta(agent_dir)
-    meta.setdefault("name", args.agent_id)
-    # An empty/"none" value clears the override so the agent uses the env default.
-    if not args.model or args.model.lower() in ("none", "null", "default"):
-        meta.pop("model", None)
-        _write_meta(agent_dir, meta)
-        print(f"Agent '{args.agent_id}' now uses the OPENROUTER_MODEL env default.")
-    else:
-        meta["model"] = args.model
-        _write_meta(agent_dir, meta)
-        print(f"Agent '{args.agent_id}' model set to '{args.model}'.")
+    print(f"Agent '{args.agent_id}' " + (f"model set to '{model}'." if model else "now uses its provider's default model."))
     return 0
 
 
 def cmd_set_provider(args: argparse.Namespace) -> int:
-    agent_dir = AGENTS_DIR / args.agent_id
-    if not agent_dir.exists():
-        print(f"Agent '{args.agent_id}' not found.", file=sys.stderr)
+    provider = None if _cleared(args.provider) else args.provider
+    if not _set_meta(args.agent_id, "provider", provider):
         return 1
-    meta = _read_meta(agent_dir)
-    meta.setdefault("name", args.agent_id)
-    # An empty/"none" value clears the override so the agent uses the default provider.
-    if not args.provider or args.provider.lower() in ("none", "null", "default"):
-        meta.pop("provider", None)
-        _write_meta(agent_dir, meta)
-        print(f"Agent '{args.agent_id}' now uses the default provider (openrouter).")
-    else:
-        meta["provider"] = args.provider
-        _write_meta(agent_dir, meta)
-        print(f"Agent '{args.agent_id}' provider set to '{args.provider}'.")
+    print(f"Agent '{args.agent_id}' " + (f"provider set to '{provider}'." if provider else "now uses the default provider."))
     return 0
 
 
@@ -315,10 +323,11 @@ def cmd_set_default(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    manifest = _read_manifest()
-    manifest["default"] = args.agent_id
-    _write_manifest(manifest)
+    _write_manifest({**_read_manifest(), "default": args.agent_id})
     _autosync_launch()  # the picker's pre-selected default tracks the manifest
+    if default_agent_id() != args.agent_id:
+        print("Saved, but this project's .ziro/agents/registry.yaml sets its own default agent.", file=sys.stderr)
+        return 1
     print(f"Default agent set to '{args.agent_id}'.")
     return 0
 
@@ -336,21 +345,21 @@ def main() -> None:
     p_add.add_argument(
         "--model",
         default=None,
-        help="OpenRouter model id for this agent (omit to use the env default).",
+        help="Model id for this agent (omit to keep the template's).",
     )
     p_add.add_argument(
         "--template",
         default=None,
-        help="Agent id to copy config files from (default: the manifest default agent).",
+        help="Agent id to copy settings from (default: the manifest default agent).",
     )
     p_add.add_argument(
         "--no-copy",
         action="store_true",
-        help="Create with meta.yaml only; add config files manually.",
+        help="Create with a meta section only.",
     )
     p_add.set_defaults(func=cmd_add)
 
-    p_rm = sub.add_parser("remove", help="Delete an agent folder")
+    p_rm = sub.add_parser("remove", help="Delete one of your agents, or your changes to a built-in one")
     p_rm.add_argument("agent_id")
     p_rm.set_defaults(func=cmd_remove)
 
@@ -361,7 +370,7 @@ def main() -> None:
     p_addsub.add_argument("--name", default=None)
     p_addsub.add_argument("--description", default=None)
     p_addsub.add_argument(
-        "--model", default=None, help="OpenRouter model id (omit to use the env default)."
+        "--model", default=None, help="Model id (omit to use the provider's default)."
     )
     p_addsub.add_argument(
         "--tools", default=None,
@@ -395,7 +404,7 @@ def main() -> None:
 
     p_model = sub.add_parser("set-model", help="Set (or clear) an agent's model")
     p_model.add_argument("agent_id")
-    p_model.add_argument("model", help="OpenRouter model id, or 'none' to clear the override")
+    p_model.add_argument("model", help="Model id, or 'none' to clear the override")
     p_model.set_defaults(func=cmd_set_model)
 
     p_provider = sub.add_parser("set-provider", help="Set (or clear) an agent's LLM provider")

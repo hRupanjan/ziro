@@ -73,7 +73,6 @@ def init_project(
     agent_dir.mkdir(parents=True, exist_ok=True)
     (root / ".subagents").mkdir(parents=True, exist_ok=True)
     (root / "skills").mkdir(parents=True, exist_ok=True)
-    (root / "data").mkdir(parents=True, exist_ok=True)
 
     # Seed the starter agent from the bundled agent (the flavour's default_agent, or
     # the plain default) — bundled agents ship one consolidated settings.yaml.

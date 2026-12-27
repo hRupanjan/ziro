@@ -2410,7 +2410,7 @@ async def test_settings_provider_edit_calls_switch_provider_with_compatible_mode
     # Global default provider is DIFFERENT from the one the wizard operated on, so a
     # revert to the old `get_default_provider()` re-read (the bug) would switch to the
     # wrong provider and fail the assertions below.
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     monkeypatch.setattr("ziro.core.config.get_default_model", _fake_default_model)
 
     runner = _FakeRunner(profile=_FakeProfile(model="openrouter/some-pinned-model"))
@@ -2454,7 +2454,7 @@ async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_mod
 
     monkeypatch.setattr("ziro.core.config.get_default_model", _fake_default_model)
     # Global default provider differs from the wizard's selected provider ("anthropic").
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
 
     runner = _FakeRunner(
         profile=_FakeProfile(model="openrouter/pinned-model"),

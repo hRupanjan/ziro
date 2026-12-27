@@ -51,7 +51,11 @@ def is_safe_version(version: str) -> bool:
 
 
 def home() -> Path:
-    """The install root (``~/.ziro``, or ``ZIRO_HOME``)."""
+    """The install root. The environment we run from knows it, so ``ZIRO_HOME`` (which names
+    the settings and data home) never moves it; otherwise ``~/.ziro``, or ``ZIRO_HOME``."""
+    prefix = Path(sys.prefix)
+    if prefix.parent.name == "versions" and (prefix.parent.parent / "current").is_file():
+        return prefix.parent.parent
     return resolve_user_root()
 
 
@@ -211,7 +215,6 @@ def shim_body(name: str, install_home: Path | None = None) -> str:
             "@echo off\r\n"
             "setlocal\r\n"
             f'set "ZIRO_ROOT={root}"\r\n'
-            'if defined ZIRO_HOME set "ZIRO_ROOT=%ZIRO_HOME%"\r\n'
             'if not exist "%ZIRO_ROOT%\\current" goto :broken\r\n'
             'set /p ZIRO_VER=<"%ZIRO_ROOT%\\current"\r\n'
             f'set "ZIRO_EXE=%ZIRO_ROOT%\\versions\\%ZIRO_VER%\\Scripts\\{name}.exe"\r\n'
@@ -226,7 +229,7 @@ def shim_body(name: str, install_home: Path | None = None) -> str:
         )
     return (
         "#!/bin/sh\n"
-        f'ZIRO_ROOT="${{ZIRO_HOME:-{root}}}"\n'
+        f'ZIRO_ROOT="{root}"\n'
         'ZIRO_VER="$(cat "$ZIRO_ROOT/current" 2>/dev/null)"\n'
         f'ZIRO_EXE="$ZIRO_ROOT/versions/$ZIRO_VER/bin/{name}"\n'
         'if [ -z "$ZIRO_VER" ] || [ ! -x "$ZIRO_EXE" ]; then\n'

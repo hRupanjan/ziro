@@ -278,3 +278,17 @@ def test_argument_errors(
     with pytest.raises(SystemExit) as exc:
         upgrade.main(argv)
     assert exc.value.code == code
+
+
+def test_another_ziro_home_does_not_move_the_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "install"
+    (root / "versions" / "1.0").mkdir(parents=True)
+    (root / "current").write_text("1.0", encoding="utf-8")
+    monkeypatch.setattr("sys.prefix", str(root / "versions" / "1.0"))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "work"))
+    assert layout.home() == root
+    # the shims and both installers bake the root in; ZIRO_HOME at run time is the settings home only
+    assert "ZIRO_HOME" not in layout.shim_body("ziro")
+    public = Path(__file__).parents[1] / "apps" / "web" / "public"
+    assert 'ZIRO_ROOT="$ZIRO_HOME"' in (public / "install.sh").read_text(encoding="utf-8")
+    assert "if defined ZIRO_HOME" not in (public / "install.ps1").read_text(encoding="utf-8")

@@ -139,6 +139,8 @@ class Plugin(BaseModel):
     # the canonical hash of the marketplace SOURCE behind the id ("" for a plugin with none): options,
     # keyring secrets and the data dir belong to (id, origin_key), never to the local marketplace alias
     origin_key: str = Field(default="", exclude=True)
+    # found inside a project folder the user has not trusted: off by default, and even a remote server needs consent
+    untrusted_project: bool = Field(default=False, exclude=True)
 
 
 class Marketplace(BaseModel):

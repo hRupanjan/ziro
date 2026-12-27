@@ -667,10 +667,10 @@ class TurnRunner:
                 self.provider_override
                 or provider_of_model(self.model_override)
                 or self.profile.provider
-                or get_default_provider()
+                or get_default_provider(self.secret_store)
             )
             return provider, self.model_override
-        provider = self.provider_override or self.profile.provider or get_default_provider()
+        provider = self.provider_override or self.profile.provider or get_default_provider(self.secret_store)
         return provider, compatible_model(self.profile.model, provider)
 
     def _persist_thread_llm(self) -> None:

@@ -1921,7 +1921,7 @@ def ssh_github_ok() -> bool:
     code. The probe never waits for a human: batch mode, a connect timeout and
     a hard timeout.
     """
-    exe = shutil.which("ssh")
+    exe = which_on_path("ssh")
     if not exe:
         return False
     try:

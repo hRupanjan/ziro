@@ -15,7 +15,7 @@ def test_init_scaffolds_tree(tmp_path: Path) -> None:
     assert (root / "agents" / "registry.yaml").is_file()
     assert (root / ".subagents").is_dir()
     assert (root / "skills").is_dir()
-    assert (root / "data").is_dir()
+    assert not (root / "data").exists()  # chats live in the home folder by default
     assert (root / ".gitignore").read_text().strip() == "data/"
 
 

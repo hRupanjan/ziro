@@ -10,6 +10,13 @@ from ziro.core.paths import BUNDLED_SKILLS_DIR
 from ziro.sources.base import SKIP_DIRS, Origin, UnsafePathError, check_rel_path
 
 
+def _untrusted(skill_dir: Path) -> bool:
+    """A skill of a project the user has not trusted: any other skill of the same id wins."""
+    from ziro.core.agent_profiles import _is_within, _untrusted_project_ziro
+
+    return _is_within(skill_dir, _untrusted_project_ziro())
+
+
 class ZiroDefaults:
     id = "ziro-defaults"
 
@@ -22,7 +29,7 @@ class ZiroDefaults:
                 from ziro.plugins import discovery
 
                 # Keep plugin enumeration inert until the host has built the registry.
-                return [*paths.skill_roots(), *discovery.enabled_plugin_skill_roots()]
+                return discovery.with_plugin_skill_roots(paths.skill_roots())
             except Exception:
                 pass
         return list(paths.skill_roots())
@@ -47,11 +54,11 @@ class ZiroDefaults:
             return {}
 
     def _skill_dir(self, skill_id: str) -> Path | None:
-        for root in self.skill_roots():
-            if (root / skill_id / "SKILL.md").is_file():
-                return root / skill_id
+        found = next((root / skill_id for root in self.skill_roots() if (root / skill_id / "SKILL.md").is_file()), None)
+        if found is not None and not _untrusted(found):
+            return found
         single = self._skill_dirs().get(skill_id)
-        return single if single is not None and (single / "SKILL.md").is_file() else None
+        return single if single is not None and (single / "SKILL.md").is_file() else found
 
     def _skill_root(self, skill_id: str) -> Path | None:
         d = self._skill_dir(skill_id)
@@ -99,7 +106,7 @@ class ZiroDefaults:
                     if skill_id not in selected and (skill_dir / "SKILL.md").is_file():
                         selected[skill_id] = skill_dir
             for skill_id, skill_dir in self._skill_dirs().items():
-                if skill_id not in selected and (skill_dir / "SKILL.md").is_file():
+                if (skill_id not in selected or _untrusted(selected[skill_id])) and (skill_dir / "SKILL.md").is_file():
                     selected[skill_id] = skill_dir
             prefix_parts = prefix.split("/")
             skill_ids = [prefix_parts[1]] if prefix.startswith("skills/") and len(prefix_parts) > 1 and prefix_parts[1] else selected

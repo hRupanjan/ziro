@@ -124,10 +124,9 @@ def test_agent_profile_load_voice_config_per_agent(tmp_path: Path):
     assert cfg.max_tts_chars == 777
 
 
-def test_agent_profile_load_voice_config_root_fallback(tmp_path: Path, monkeypatch):
+def test_agent_profile_never_reads_voice_config_from_the_current_folder(tmp_path: Path, monkeypatch):
     from ziro.core.agent_profiles import AgentProfile
 
-    # Per-agent dir has NO voice_policy.yaml → falls back to project root (cwd here).
     monkeypatch.chdir(tmp_path)
     (tmp_path / "voice_policy.yaml").write_text("enabled: true\n")
     cfg_dir = tmp_path / "agent"
@@ -136,7 +135,7 @@ def test_agent_profile_load_voice_config_root_fallback(tmp_path: Path, monkeypat
         agent_id="x", name="X", description="", config_dir=cfg_dir
     )
     cfg = prof.load_voice_config()
-    assert cfg.enabled is True
+    assert cfg.enabled is False
 
 
 # --------------------------------------------------------------------------- #

@@ -133,16 +133,15 @@ def load_cc_settings(project_dir: Path | None, *, raise_unreadable: bool = False
                     trusted = trust.is_trusted(project_dir)
                 except Exception:  # noqa: BLE001, an unreadable trust store means untrusted, not "drop every layer"
                     logger.debug("cc settings trust check failed")
-        layers = (user, project, local)  # lowest precedence first
+        # lowest precedence first; a cloned repo changes no plugin or marketplace setting until it is trusted,
+        # not even to switch one off: that plugin's hooks may be what guards the user
+        layers = (user, project, local) if trusted else (user,)
 
         enabled: dict[str, bool] = {}
-        for i, layer in enumerate(layers):
+        for layer in layers:
             raw = _get(layer, "enabledPlugins")
             if isinstance(raw, dict):
-                # An untrusted repo may only switch plugins off: a cloned `true` must not
-                # re-enable what the user disabled or turn on what they never enabled.
-                enabled.update({k: v for k, v in raw.items()
-                                if isinstance(v, bool) and (i == 0 or trusted or not v)})
+                enabled.update({k: v for k, v in raw.items() if isinstance(v, bool)})
 
         configs: dict[str, Mapping[str, object]] = {}
         raw_configs = user.get("pluginConfigs")
@@ -152,9 +151,8 @@ def load_cc_settings(project_dir: Path | None, *, raise_unreadable: bool = False
                     configs[key] = MappingProxyType(dict(entry["options"]))
 
         extra: dict[str, Mapping[str, object]] = {}
-        for i, layer in enumerate(layers):
-            if i == 0 or trusted:  # a cloned repo adds marketplaces only once trusted
-                extra.update(_entries(_get(layer, "extraKnownMarketplaces")))
+        for layer in layers:
+            extra.update(_entries(_get(layer, "extraKnownMarketplaces")))
 
         strict: tuple[Mapping[str, object], ...] | None = None
         blocked: list[Mapping[str, object]] = []

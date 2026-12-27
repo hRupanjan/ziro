@@ -79,12 +79,12 @@ class IndexMarker:
 
     def _claim(self) -> None:
         """Take the root lease or raise ``TurnBusy``, before the marker is touched: a live owner's marker stays."""
-        from ziro.core.paths import resolve_workspace_data_dir
+        from ziro.core.paths import data_identity
         from ziro.subagents.leases import OwnerId, keeper_for
 
         records = cast("SpawnRecordStore", self.records)
         keeper = keeper_for(records)
-        root = {"data_dir": str(resolve_workspace_data_dir()), "user_id": self.user_id, "session_id": self.thread_id}
+        root = {"data_dir": data_identity(), "user_id": self.user_id, "session_id": self.thread_id}
         if not records.claim_root(self.thread_id, keeper.owner_key, root):
             # not expired, but its owner may be provably gone (a crash a moment ago): take it from the dead one
             held_by = records.owner_of(self.thread_id)
@@ -276,7 +276,7 @@ async def offer_cut_off(
     ``TurnScope`` to replace; ``recovered`` means only children were offered and are driving. ``left``
     abandons the children, closes the round and the marker."""
     from ziro.graph.interrupts import InterruptKind, InterruptRequest
-    from ziro.graph.journal import close_round, finished_calls
+    from ziro.graph.journal import close_round, round_calls
     from ziro.state.threads_index import take_over, turn_marker
 
     marker = turn_marker(thread_id)
@@ -290,11 +290,12 @@ async def offer_cut_off(
         return "none"
     proceed = False
     try:
+        finished, pending = await round_calls(graph, config, store) if claimed is not None else ([], [])
         request = InterruptRequest(
             kind=InterruptKind.RESUME_TURN,
             reason=("The last turn on this thread was cut off. Continue it?" if claimed is not None
                     else "Subagents were still running when ziro stopped. Continue them?"),
-            payload={"finished_calls": await finished_calls(graph, config, store) if claimed is not None else []},
+            payload={"finished_calls": finished, "pending_calls": pending},
             options=["continue", "leave"], default_action="leave",
         )
         response = await asyncio.wrap_future(queue.push(request, scope="session"))

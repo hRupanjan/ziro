@@ -496,14 +496,14 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
                 # agent_node substituted a canned reply; say why the model gave none.
                 line += f" [model fallback: {fallback or 'empty response'}]"
             rendered.append(line)
-        from ziro.core.paths import resolve_workspace_data_dir
+        from ziro.core.paths import data_identity
 
         store.put(
             ("subagent_runs", parent_thread),
             run_id,
             # data_dir: the store is per user, threads per workspace; a thread delete drops only its own runs
             {"agent_id": agent_id, "run_id": run_id, "transcript": "\n".join(rendered),
-             "data_dir": str(resolve_workspace_data_dir())},
+             "data_dir": data_identity()},
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("subagent transcript persist failed for {}: {}", run_id, exc)
@@ -705,11 +705,11 @@ def _record_fields(
     depth: int, attempt: int, model: str, provider: str, route: "Route | None", effort: str | None,
     fmt: dict[str, object] | None, child_config: "RunnableConfig", ceiling_rights: set[str], session_id: str | None,
 ) -> dict[str, object]:
-    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import data_identity
 
     conf = cast("dict[str, object]", child_config["configurable"])
     return {
-        "data_dir": str(resolve_workspace_data_dir()), "user_id": str(cfg.get("user_id", "default")),
+        "data_dir": data_identity(), "user_id": str(cfg.get("user_id", "default")),
         "session_id": session_id, "root_thread": str(cfg.get("root_thread", parent_thread)),
         "parent_thread": parent_thread, "parent_ai_message_id": call["ai"], "parent_position": call["pos"],
         "task_index": call["index"], "parent_agent_id": cfg.get("agent_id"), "agent_id": agent_id, "task": task,
@@ -979,7 +979,8 @@ async def run_subagent(
     route = route or cfg.get("route")
     # A parent-chosen route (already validated by the spawn tool) moves the child
     # to that instance and runs the model the check saw.
-    active_provider = route.instance if route is not None else (cfg.get("provider") or get_default_provider())
+    active_provider = route.instance if route is not None else (
+        cfg.get("provider") or get_default_provider(getattr(spawn_ctx, "secret_store", None)))
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
     # F45 phase 5: an SDK-supplied prebuilt graph runs in place of a ziro-compiled one. Depth, caps,
     # allowlist and the ceiling still apply; the graph is bound already, so it has one candidate and no model.
@@ -1495,7 +1496,7 @@ async def mark_detached(spawn_ctx: SpawnContext, run_id: str) -> None:
 async def orphaned_children(spawn_ctx: SpawnContext, root_thread: str, user_id: str) -> list[dict[str, object]]:
     """The root's ``running`` children that no live process holds: lease expired or owner provably dead
     (never this process's own), deepest first. Scoped to this workspace and user."""
-    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import data_identity
     from ziro.subagents.leases import OwnerId, keeper_for, owner_is_dead
 
     records = _records(spawn_ctx)
@@ -1504,7 +1505,7 @@ async def orphaned_children(spawn_ctx: SpawnContext, root_thread: str, user_id: 
     keeper = keeper_for(records)
     now = time.time()
     orphans = []
-    for row in await records.running_for_root(root_thread, str(resolve_workspace_data_dir()), user_id):
+    for row in await records.running_for_root(root_thread, data_identity(), user_id):
         if row["owner"] == keeper.owner_key:
             continue
         try:

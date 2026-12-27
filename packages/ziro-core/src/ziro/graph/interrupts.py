@@ -375,14 +375,13 @@ def render_interactive(
     ``console`` is a ``rich.Console`` (optional); falls back to builtin ``input()``.
     """
     line_reader = read_line or (console.input if console is not None else input)
-    if req.kind == InterruptKind.RESUME_TURN and console is not None:
-        console.print("The last turn on this thread was cut off.")
+    if req.kind == InterruptKind.RESUME_TURN:
+        say = (lambda text: console.print(text, markup=False)) if console is not None else print
+        say("The last turn on this thread was cut off.")
         for call in req.payload.get("finished_calls", []):
-            console.print(f"  {call}")
-    elif req.kind == InterruptKind.RESUME_TURN:
-        print("The last turn on this thread was cut off.")
-        for call in req.payload.get("finished_calls", []):
-            print(f"  {call}")
+            say(f"  {call}")
+        for call in req.payload.get("pending_calls", []):
+            say(f"  not finished: {call}")
     if req.kind == InterruptKind.ASK_USER_QUESTION:
         return _render_ask_user_question(req, console, read_line=line_reader)
     if req.kind == InterruptKind.PLAN_APPROVAL:

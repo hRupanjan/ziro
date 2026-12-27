@@ -173,7 +173,7 @@ async def test_compiled_child_recovery_fails_closed(tmp_path, monkeypatch):
     record error instead of recompiling it as a normal profile."""
     import ziro.subagents.orchestrator as orch
 
-    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import data_identity, resolve_workspace_data_dir
     from ziro.subagents.records import SqliteSpawnRecords
 
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
@@ -199,7 +199,7 @@ async def test_compiled_child_recovery_fails_closed(tmp_path, monkeypatch):
     )
     run_id = "root::sub::helper::1-abc"
     await saver.spawn_records.put({
-        "run_id": run_id, "data_dir": str(resolve_workspace_data_dir()), "user_id": "u1",
+        "run_id": run_id, "data_dir": data_identity(), "user_id": "u1",
         "session_id": "root", "root_thread": "root", "parent_thread": "root", "parent_ai_message_id": "ai1",
         "parent_position": 0, "task_index": 0, "parent_agent_id": "default", "agent_id": "helper", "task": "go",
         "depth": 1, "attempt": 0, "model": "", "provider": "", "route": None, "effort": None,

@@ -248,7 +248,7 @@ def test_load_policies_reads_yaml(tmp_path, monkeypatch):
         "output_rules": [],
     }
     (tmp_path / "guardrails_policy.yaml").write_text(yaml.dump(data))
-    policies = load_policies()
+    policies = load_policies(tmp_path / "guardrails_policy.yaml")
     assert policies.enable_input_guard is False
     assert policies.backends["default"].model == "llama3.2:3b"
 

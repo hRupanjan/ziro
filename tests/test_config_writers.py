@@ -83,27 +83,10 @@ def test_init_policy_merge_writes_modeline(tmp_path: Path) -> None:
     assert yaml.safe_load(text) == {"enabled": False, "max_bytes": 10}
 
 
-def test_manage_agents_meta_stays_ascii(tmp_path: Path) -> None:
+def test_manage_agents_manifest() -> None:
     import ziro_cli.cli.manage_agents as manage_agents
 
-    agent = tmp_path / "agents" / "demo"
-    agent.mkdir(parents=True)
-    manage_agents._write_meta(agent, {"name": "Café", "enabled": True})
-    raw = (agent / "meta.yaml").read_bytes()
-    # Readers open meta.yaml without an explicit encoding (cp1252 on Windows),
-    # so the file must stay ASCII.
-    assert raw.isascii()
-    assert raw.decode("ascii").splitlines()[0] == _modeline("sections/meta")
-    assert manage_agents._read_meta(agent) == {"name": "Café", "enabled": True}
-
-
-def test_manage_agents_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import ziro_cli.cli.manage_agents as manage_agents
-
-    agents = tmp_path / "agents"
-    monkeypatch.setattr(manage_agents, "AGENTS_DIR", agents)
-    monkeypatch.setattr(manage_agents, "MANIFEST", agents / "registry.yaml")
     manage_agents._write_manifest({"default": "coder"})
-    text = (agents / "registry.yaml").read_text(encoding="utf-8")
+    text = (manage_agents._agents_root() / "registry.yaml").read_text(encoding="utf-8")
     assert text.splitlines()[0] == _modeline("registry")
     assert manage_agents._read_manifest() == {"default": "coder"}
