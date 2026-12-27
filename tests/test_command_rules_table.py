@@ -410,7 +410,8 @@ def test_judging_a_network_path_does_not_touch_it(cmd, ws, monkeypatch):
 
     def guard(fn):
         def call(path=".", *a, **kw):
-            assert not str(path).replace("\\", "/").startswith("//"), "the check connected to the host"
+            # elsewhere //host is a local path, so looking at it connects to nothing
+            assert os.name != "nt" or not str(path).replace("\\", "/").startswith("//"), "the check connected to the host"
             return fn(path, *a, **kw)
         return call
 
