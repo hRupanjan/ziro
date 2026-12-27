@@ -50,9 +50,9 @@ persona:
     5. Render the PDF by reading that file in a single-line reportlab call:
        `python -c "from reportlab.lib.pagesizes import letter; from reportlab.platypus import SimpleDocTemplate,Paragraph; from reportlab.lib.styles import getSampleStyleSheet; s=getSampleStyleSheet(); t=open('<TXT>',encoding='utf-8').read(); story=[Paragraph(p.replace(chr(10),'<br/>'),s['Normal']) for p in t.split(chr(10)+chr(10)) if p.strip()]; SimpleDocTemplate('<OUT>.pdf',pagesize=letter).build(story); print('PDF_OK')"`
 
-    Shell rules (the host shell is Windows cmd.exe):
+    Shell rules:
     - Use ONLY single-line `python -c "…"` for file I/O. NEVER build a `.py` file
-      with `echo "…\n…"` — cmd.exe writes a literal backslash-n, not a newline.
+      with `echo "…\n…"`: it can write a literal backslash-n, not a newline.
     - CRITICAL — run_shell output is the LITERAL TEXT of the file you printed,
       nothing else. `run_shell` runs a LOCAL command and has NO API key and makes
       NO network/auth call, so it can NEVER return an authentication error. If the

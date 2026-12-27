@@ -19,4 +19,4 @@ class WebFetchConfig(BaseModel):
     block_private_hosts: bool = True
     # Extra host/substring denylist (matched case-insensitively against the hostname).
     denylist_hosts: list[str] = []
-    user_agent: str = "ziro-webfetch/1.0 (+https://example.invalid/bot)"
+    user_agent: str = "ziro-webfetch/1.0 (+https://ziro-agent.com)"

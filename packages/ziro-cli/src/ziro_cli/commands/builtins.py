@@ -607,8 +607,7 @@ def _offer_voice_setup(session: ChatSession, console: Console) -> None:
         answer = "n"
     if answer != "y":
         console.print(
-            "[dim]Skipped. Run `ziro capability add voice-local` (or "
-            "/capability add voice-local) any time to try again.[/dim]"
+            "[dim]Skipped. Run `/capability add voice-local` any time to try again.[/dim]"
         )
         return
 
@@ -625,7 +624,7 @@ def _offer_voice_setup(session: ChatSession, console: Console) -> None:
             # REPL loop — the exact dead-end this feature exists to prevent.
             console.print(
                 f"[red]voice setup failed: {exc}[/red] [dim]- you can retry "
-                "with /voice or run `ziro capability add voice-local`.[/dim]"
+                "with /voice or run `/capability add voice-local`.[/dim]"
             )
             return
         console.print(f"[green]add voice-local:[/green] " + _fmt_steps(add.steps))
