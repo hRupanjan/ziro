@@ -1668,8 +1668,13 @@ def main() -> None:
             sys.exit(EXIT_STEP_LIMIT)
         return
 
-    # Interactive only: offer to trust a project .ziro/ before building the engine.
+    # Interactive only: offer to trust a project .ziro/ before building the engine, then (trusted
+    # folders only) to copy the chats it saved in the folder before they moved home.
     _maybe_prompt_trust()
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from ziro_cli.cli.config import ask_copy
+
+        ask_copy()
 
     try:
         # 2) TUI — default on a real terminal when Textual is importable. Runs the

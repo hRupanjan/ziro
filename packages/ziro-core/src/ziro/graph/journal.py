@@ -49,9 +49,9 @@ def _serde():
 
 def thread_namespace(thread_id: str, checkpoint_ns: str = "") -> tuple[str, str]:
     """The thread's rows, apart from another project's thread of the same id (the store is per user)."""
-    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import data_identity
 
-    digest = hashlib.sha256(f"{resolve_workspace_data_dir()}\0{thread_id}\0{checkpoint_ns}".encode()).hexdigest()[:32]
+    digest = hashlib.sha256(f"{data_identity()}\0{thread_id}\0{checkpoint_ns}".encode()).hexdigest()[:32]
     return (NAMESPACE, digest)
 
 
@@ -209,20 +209,36 @@ async def close_round(graph: "CompiledStateGraph", config: "RunnableConfig", sto
     return len(closed)
 
 
-async def finished_calls(graph: "CompiledStateGraph", config: "RunnableConfig", store: "BaseStore | None") -> list[str]:
-    """Names of the cut-off round's calls that already finished (a ToolMessage, or a ``done`` journal row)."""
+async def round_calls(
+    graph: "CompiledStateGraph", config: "RunnableConfig", store: "BaseStore | None",
+) -> tuple[list[str], list[str]]:
+    """``(finished, pending)`` of the cut-off round: finished calls by name (a ToolMessage, or a ``done``
+    journal row); the others as ``name: command`` when they carry one (a shell call), control and
+    invisible characters removed, so the prompt shows what continuing would still run."""
     from langchain_core.messages import AIMessage, ToolMessage
+
+    from ziro.plugins.text import clean_text
 
     snapshot = await graph.aget_state(config)
     messages = list((snapshot.values or {}).get("messages", [])) if snapshot else []
     index = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)), None)
     if index is None:
-        return []
+        return [], []
     answered = {m.tool_call_id for m in messages[index + 1:] if isinstance(m, ToolMessage)}
     journal = CallJournal.open(store, config, messages[: index + 1])
-    names = []
+    finished, pending = [], []
     for call in messages[index].tool_calls:
         entry = journal.entry(journal.key(str(call["id"]), str(call["name"]))) if journal is not None else None
         if call["id"] in answered or (entry is not None and entry["state"] == "done"):
-            names.append(str(call["name"]))
-    return names
+            finished.append(str(call["name"]))
+            continue
+        args = call.get("args")
+        command = args.get("command") if isinstance(args, Mapping) else None
+        name = clean_text(call["name"], 120)
+        pending.append(f"{name}: {clean_text(command, 300)}" if isinstance(command, str) else name)
+    return finished, pending
+
+
+async def finished_calls(graph: "CompiledStateGraph", config: "RunnableConfig", store: "BaseStore | None") -> list[str]:
+    """Names of the cut-off round's calls that already finished (a ToolMessage, or a ``done`` journal row)."""
+    return (await round_calls(graph, config, store))[0]

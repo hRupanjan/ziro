@@ -35,7 +35,7 @@ def _sandbox(tmp_path, monkeypatch):
     from ziro.io import media_store, references
     monkeypatch.setattr(fst, "WORKSPACE_ROOT", ws)
     monkeypatch.setattr(references, "WORKSPACE_ROOT", ws)
-    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(media_store, "media_root", lambda: tmp_path / "data" / "media")
     from ziro.core.embeddings import EmbeddingsProvider
     monkeypatch.setattr(EmbeddingsProvider, "start_warming", lambda self: None)
 

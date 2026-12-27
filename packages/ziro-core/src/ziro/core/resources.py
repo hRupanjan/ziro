@@ -18,6 +18,7 @@ import logging
 import math
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
@@ -83,6 +84,19 @@ class SecurityConfig(BaseModel):
         default_factory=list,
         description="Path globs added to the built-in fs deny list for every agent. "
         "The built-in entries can never be removed, and every layer's list adds to the others.",
+    )
+
+
+class DataConfig(BaseModel):
+    """The ``data`` section, read from the USER's ``~/.ziro/settings.yaml`` only
+    (``paths.data_location``). A project's own settings file cannot set it."""
+
+    location: Literal["home", "project"] = Field(
+        default="home",
+        description="Where a project's saved chats live. home (default): ~/.ziro/projects/<key>/data. "
+        "project: <project>/.ziro/data, used only in a trusted folder. A chat saved in the folder can "
+        "carry approvals, so pick project only for folders whose chats you made. The env var "
+        "ZIRO_DATA_LOCATION wins and applies in any folder. Ignored in a project's settings.",
     )
 
 

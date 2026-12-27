@@ -179,8 +179,10 @@ def provider_key_names() -> set[str]:
 # Only the real process env may set these, never a file layer: ZIRO_PLUGIN_DIRS
 # and ZIRO_SECRET_STORES name code to load (a project .env could point them into
 # the repo), and ZIRO_SECRETS_KEY decides what key the user's secrets get.
+# ZIRO_DATA_LOCATION=project makes ziro believe chats saved in the folder, which a
+# clone could ship with approvals already given.
 _PROCESS_ONLY_ENV = ("ZIRO_PLUGIN_DIRS", "ZIRO_SECRET_STORES", "ZIRO_SECRETS_KEY",
-                     "ZIRO_SECRETS_KEY_SOURCE", "ZIRO_SECRETS_PASSPHRASE")
+                     "ZIRO_SECRETS_KEY_SOURCE", "ZIRO_SECRETS_PASSPHRASE", "ZIRO_DATA_LOCATION")
 
 
 def load_env_layers() -> None:

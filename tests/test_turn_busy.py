@@ -127,7 +127,7 @@ def test_sdk_raises_turn_busy_and_documents_it(monkeypatch):
     from ziro import create_agent
     from ziro.agent import Agent
     from ziro.core.embeddings import EmbeddingsProvider
-    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import data_identity, resolve_workspace_data_dir
     from ziro.subagents.leases import OwnerId
     from ziro.subagents.records import SqliteSpawnRecords
 
@@ -143,7 +143,7 @@ def test_sdk_raises_turn_busy_and_documents_it(monkeypatch):
         other = OwnerId(os.uname().nodename, os.getpid(), None, "another-process")
         records = SqliteSpawnRecords(resolve_workspace_data_dir() / "checkpoints.db")
         assert records.claim_root(agent.thread_id, other.encode(),
-                                  {"data_dir": str(resolve_workspace_data_dir()), "user_id": "alice",
+                                  {"data_dir": data_identity(), "user_id": "alice",
                                    "session_id": agent.thread_id})
         with pytest.raises(TurnBusy) as exc:
             agent.turn("again")

@@ -30,7 +30,7 @@ def tools(tmp_path, monkeypatch):
     # patch the globals of the module that actually owns make_fs_tools: another
     # test re-imports ziro.fs.tools, so `import ziro.fs.tools` may be a newer copy
     monkeypatch.setitem(make_fs_tools.__globals__, "WORKSPACE_ROOT", root)
-    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(media_store, "media_root", lambda: tmp_path / "data" / "media")
     return {t.name: t for t in make_fs_tools(FsConfig())}
 
 

@@ -125,7 +125,14 @@ pyproject.toml                 # virtual workspace root: publishes nothing; dev 
 
 ## Runtime modes (by `DATABASE_URL` env)
 
-- **Dev** (unset): `SqliteStore` (`./data/memories.db`) + `RetainingSqliteSaver` (`./data/checkpoints.db`), FAISS.
+- **Dev** (unset): `SqliteStore` (`./data/memories.db`) + `RetainingSqliteSaver` (`<data dir>/checkpoints.db`), FAISS.
+  The data dir (`paths.resolve_workspace_data_dir`) of a project is `~/.ziro/projects/<key>/data` (`data.location: home`,
+  the default), never `<project>/.ziro/data`: a chat saved in the folder can carry approvals (grants, pending calls, a
+  turn marker, spawn records) and a clone can ship one. `project` keeps it in the folder: from `ZIRO_DATA_LOCATION`
+  (process env only, `env_store._PROCESS_ONLY_ENV`) always, from the user's own `~/.ziro/settings.yaml` only in a
+  trusted folder; a project's settings never set it. Rows saved outside the data dir (spawn records, tool journal,
+  subagent transcripts, leases) are tagged with `paths.data_identity()`, the in-folder path in either mode, so a chat
+  copied home (`ziro/state/chat_copy.py`, the launch question, `ziro config copy-chats`) keeps matching them.
   The saver (`memory/checkpointer.py`, #241) keeps only each turn's end once the next turn starts (resume
   reads the newest row, fork reads turn ends), deletes `<id>::sub::*` with the thread, and sweeps + VACUUMs
   an older DB once (`PRAGMA user_version`). Subagent children run `durability="sync"` for crash recovery and are deleted after the run.
@@ -327,7 +334,8 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   an "on" is stored per folder, `discovery._folder_key`). Its agents, skills and plugin names come last, so they never replace
   another one, and for an agent the user already has its `meta` is ignored. A config loader given no path returns the
   defaults: never fall back to a file in the current folder (a cloned repo's root `hooks.yaml` ran that way).
-  `.ziro/data` can come with a clone too, so nothing read from it may run code: the document index goes through
+  `.ziro/data` can come with a clone too. It is read only with `data.location: project` (see Runtime modes), and
+  then nothing read from it may run code: the document index goes through
   `retriever._IndexUnpickler`, checkpoints through `checkpointer._SERDE` (list a new state class there), and a
   `threads.json` ziro did not write (`threads_index._seal`) loses its mode, plugin and model choices.
   `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`, which also covers shell, `tools` and `meta` keys) and

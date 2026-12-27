@@ -386,6 +386,8 @@ def check_layer(f: ConfigFile, ctx: Context) -> list[Issue]:
         section = str(p.loc[0]) if p.loc else ""
         issues.append(_issue(f, parsed, p.loc, "error", p.message,
                              E.layer_effect(section, unknown_key=p.unknown_key)))
+    if "data" in doc and f.layer != "user":
+        issues.append(_issue(f, parsed, ("data",), "warning", f"data in the {f.layer} settings", E.DATA_PROJECT))
     if f.untrusted:
         for section in ("mcp", "skills"):
             if section in doc:
@@ -643,6 +645,19 @@ def check_mcp_env() -> list[Issue]:
                              "one, add secrets: [NAME] (set the value with `ziro secrets set NAME`), or "
                              "inherit_env: true to keep the old behaviour for now.", E.MCP_MINIMAL_ENV))
     return out
+
+
+def check_data_location() -> list[Issue]:
+    """An unknown ``ZIRO_DATA_LOCATION`` (the settings key is checked with its file)."""
+    import os
+
+    from ziro.core.paths import DATA_LOCATION_ENV, DATA_LOCATIONS
+
+    value = os.environ.get(DATA_LOCATION_ENV, "").strip()
+    if not value or value.lower() in DATA_LOCATIONS:
+        return []
+    return [Issue(DATA_LOCATION_ENV, None, "env", "error", "",
+                  f"{DATA_LOCATION_ENV}={value!r} is not one of: {', '.join(DATA_LOCATIONS)}", E.DATA_LOCATION)]
 
 
 def check_plugin_mcp() -> list[Issue]:

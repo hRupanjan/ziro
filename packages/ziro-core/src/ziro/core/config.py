@@ -351,12 +351,12 @@ def load_mcp_config(
     if data is None:
         return McpSelector()
 
-    from ziro.core.paths import PROJECT_ROOT, AGENTS_DIR, SKILLS_DIR, DATA_DIR
+    from ziro.core.paths import PROJECT_ROOT, AGENTS_DIR, SKILLS_DIR, resolve_workspace_data_dir
     tokens = {
         "${PROJECT_ROOT}": str(PROJECT_ROOT),
         "${AGENTS_DIR}": str(AGENTS_DIR),
         "${SKILLS_DIR}": str(SKILLS_DIR),
-        "${DATA_DIR}": str(DATA_DIR),
+        "${DATA_DIR}": str(resolve_workspace_data_dir()),
     }
 
     def _interp(value: str) -> str:

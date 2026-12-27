@@ -12,7 +12,7 @@ from ziro.agents_md import AgentsMdConfig
 from ziro.clarify.models import ClarifyConfig
 from ziro.compaction.models import CompactionConfig
 from ziro.core.agent_models import MetaConfig, PersonaConfig, ToolPolicy
-from ziro.core.resources import ResourcesConfig, SecurityConfig, SkillsConfig
+from ziro.core.resources import DataConfig, ResourcesConfig, SecurityConfig, SkillsConfig
 from ziro.fs.models import FsConfig
 from ziro.guardrails.models import PolicyConfig
 from ziro.handoff.models import HandoffConfig
@@ -74,3 +74,4 @@ class LayerSettings(BaseModel):
     security: SecurityConfig | None = None
     skills: SkillsConfig | None = None
     mcp: McpCatalog | None = None
+    data: DataConfig | None = None

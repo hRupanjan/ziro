@@ -17,7 +17,7 @@ _PNG = base64.b64decode(
 
 @pytest.fixture(autouse=True)
 def _store(tmp_path, monkeypatch):
-    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(media_store, "media_root", lambda: tmp_path / "data" / "media")
 
 
 def test_classify_by_extension_and_content(tmp_path: Path):

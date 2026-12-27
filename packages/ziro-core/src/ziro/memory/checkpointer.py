@@ -9,7 +9,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from loguru import logger
 
 from ziro.core import config
-from ziro.core.paths import resolve_workspace_data_dir
+from ziro.core.paths import data_identity, resolve_workspace_data_dir
 
 SWEPT = 1  # ``PRAGMA user_version`` once a DB had its one-time retention sweep (#241)
 
@@ -28,7 +28,10 @@ async def get_checkpointer():
             await cp.spawn_records.setup()
             yield cp
     else:
+        from ziro.state.chat_copy import log_notice_once
         from ziro.subagents.records import SqliteSpawnRecords
+
+        log_notice_once()
 
         async with RetainingSqliteSaver.from_conn_string(str(data_dir / "checkpoints.db")) as cp:
             await cp.maintain(data_dir)
@@ -53,13 +56,15 @@ async def _running_children(saver: object, thread_id: str) -> set[str]:
         from ziro.state.threads_index import load_index
 
         user = (load_index().get(thread_id) or {}).get("user")  # the records of this workspace and user only
-        await records.delete_root(thread_id, str(resolve_workspace_data_dir()), user if isinstance(user, str) else None)
+        await records.delete_root(thread_id, data_identity(), user if isinstance(user, str) else None)
         return set()
     return await records.running_child_threads()
 
 
-# The DB lives in the project folder, so a cloned repo can ship one. The default serializer calls any
-# function a row names; this one builds LangGraph's own safe types and the sentinels tools return.
+# With data.location: project the DB lives in the project folder, so a cloned repo can ship one (home,
+# the default, keeps it in ~/.ziro/projects; this still guards a DB copied from the folder). The default
+# serializer calls any function a row names; this one builds LangGraph's own safe types and the
+# sentinels tools return.
 _SERDE = JsonPlusSerializer(allowed_msgpack_modules=[
     ("ziro.tasks.reducer", "ReplaceTodos"), ("ziro.graph.state", "ReplaceActiveTools"),
     ("ziro.graph.state", "_ReplaceRuns"), ("ziro.graph.interrupts", "InterruptKind")])
@@ -300,7 +305,7 @@ def _clear_transcripts(store, thread_id: str) -> None:
     try:
         # the store is per user: another project's thread of the same id (``--thread main``) shares the
         # namespace, and an untagged pre-#223 run may be its; keep both
-        mine = {"data_dir": str(resolve_workspace_data_dir())}
+        mine = {"data_dir": data_identity()}
         owners: list[tuple[str, ...]] = []
         while page := store.list_namespaces(prefix=("subagent_runs",), max_depth=2, limit=100, offset=len(owners)):
             owners += page

@@ -25,7 +25,7 @@ def ws(tmp_path, monkeypatch) -> Path:
     import ziro.fs.tools as fst
     monkeypatch.setattr(fst, "WORKSPACE_ROOT", root)
     monkeypatch.setattr(references, "WORKSPACE_ROOT", root)
-    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(media_store, "media_root", lambda: tmp_path / "data" / "media")
     return root
 
 

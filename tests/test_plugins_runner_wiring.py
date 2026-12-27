@@ -244,7 +244,7 @@ def test_the_auto_update_thread_never_writes_stderr_in_the_repl(tmp_path):
     assert done.returncode == 0, done.stderr
     assert "from the update thread" not in done.stderr and done.stdout == ""
     assert "from anywhere else" in done.stderr
-    log = next((tmp_path / "ws").rglob("plugin-autoupdate.log"))
+    log = next((tmp_path / "home" / "projects").rglob("plugin-autoupdate.log"))
     assert "from the update thread" in log.read_text(encoding="utf-8")
 
 
@@ -267,7 +267,7 @@ def test_the_lsp_thread_never_writes_stderr_in_the_repl(tmp_path):
     assert done.returncode == 0, done.stderr
     assert "from the lsp thread" not in done.stderr and done.stdout == ""
     assert "from anywhere else" in done.stderr
-    assert "from the lsp thread" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")
+    assert "from the lsp thread" in next((tmp_path / "home" / "projects").rglob("lsp.log")).read_text(encoding="utf-8")
 
 
 def test_the_lease_keeper_thread_never_writes_stderr_in_the_repl(tmp_path):
@@ -288,7 +288,7 @@ def test_the_lease_keeper_thread_never_writes_stderr_in_the_repl(tmp_path):
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
     assert done.returncode == 0, done.stderr
     assert "lease renewal failed" not in done.stderr and "from anywhere else" in done.stderr
-    assert "lease renewal failed" in next((tmp_path / "ws").rglob("leases.log")).read_text(encoding="utf-8")
+    assert "lease renewal failed" in next((tmp_path / "home" / "projects").rglob("leases.log")).read_text(encoding="utf-8")
 
 
 def test_an_lsp_module_never_writes_stderr_from_any_worker_thread_in_the_repl(tmp_path):
@@ -309,7 +309,7 @@ def test_an_lsp_module_never_writes_stderr_from_any_worker_thread_in_the_repl(tm
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
     assert done.returncode == 0, done.stderr
     assert "from a lsp worker" not in done.stderr and "from anywhere else" in done.stderr
-    assert "from a lsp worker" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")
+    assert "from a lsp worker" in next((tmp_path / "home" / "projects").rglob("lsp.log")).read_text(encoding="utf-8")
 
 
 def test_stop_auto_update_ends_the_wait_without_blocking(monkeypatch):
@@ -391,4 +391,4 @@ def test_a_language_servers_log_lines_never_reach_the_stderr_of_a_print_run(tmp_
     assert done.returncode == 0, done.stderr
     assert "from lsp server" not in done.stderr and "ok" in done.stdout
     assert "from anywhere else" in done.stderr
-    assert "from lsp server" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")
+    assert "from lsp server" in next((tmp_path / "home" / "projects").rglob("lsp.log")).read_text(encoding="utf-8")

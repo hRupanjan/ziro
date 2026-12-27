@@ -54,7 +54,7 @@ def test_walk_up_finds_ancestor(tmp_path: Path) -> None:
 
 def test_workspace_data_dir_under_project(layers_env) -> None:
     proj, _ = layers_env
-    assert paths.resolve_workspace_data_dir() == proj / ".ziro" / "data"
+    assert paths.resolve_workspace_data_dir() == paths.resolve_project_dir(proj) / "data"
 
 
 # --- trust -----------------------------------------------------------------
