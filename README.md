@@ -11,7 +11,8 @@
   <a href="https://pypi.org/project/ziro/"><img src="https://img.shields.io/pypi/pyversions/ziro" alt="Python versions"></a>
 </p>
 
-A terminal coding and research agent with persistent memory, RAG, progressive tool
+Ziro is an open-source AI agent for coding and research in your terminal, with
+persistent memory, RAG, progressive tool
 loading, subagents, MCP support, a skills library, configurable guardrails, and
 automatic context compaction. Runs on **OpenRouter, Anthropic, OpenAI, or any
 OpenAI/Anthropic-compatible endpoint** you point it at.

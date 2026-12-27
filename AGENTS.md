@@ -101,6 +101,7 @@ JS/TS (`pnpm-workspace.yaml`+`turbo.json`) are managed independently.
 ```
 apps/docs/                     # @ziro/docs — Mintlify docs (docs.ziro-agent.com); docs.json OWNS the sidebar
 apps/web/                      # @ziro/web — Next.js landing (ziro-agent.com)
+apps/launch-video/             # @ziro/launch-video — hand-drawn launch film (`line/`) + og image; masters stay outside the repo
 packages/ziro-core/src/ziro/   # the Python engine (import pkg `ziro`; uv workspace member, own pyproject/wheel)
 packages/ziro-core/src/ziro/skills/  # bundled SKILL.md files (read by path) + the skills index loader
 packages/ziro-cli/src/ziro_cli/      # the CLI front-end (main.py, tui/, commands/, onboarding/, cli/)

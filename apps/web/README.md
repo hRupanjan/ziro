@@ -110,29 +110,103 @@ deploying if `/docs` might later become a page on this site.
 apps/web/
 ├── app/
 │   ├── layout.tsx          # fonts, metadata, Open Graph
-│   ├── page.tsx            # the page, and the "what you get" copy
-│   ├── globals.css         # brand tokens and page styles
-│   ├── Terminal.tsx        # the hero: a scripted replay of a real turn
-│   ├── terminal.css
+│   ├── page.tsx            # the page: words, scene order, feature index
+│   ├── globals.css         # brand tokens, navigation, film, feature index
+│   ├── story.css           # the story's layouts and scroll distances
+│   ├── story.ts            # one timeline from scroll position to picture
+│   ├── scenes/
+│   │   ├── geometry.ts     # the one coordinate system every scene draws in
+│   │   ├── art.tsx         # each scene as server-rendered markup, finished state
+│   │   ├── timelines.ts    # one GSAP timeline per scene, driven by the page
+│   │   └── scenes.css      # how scenes look, shared with the social image
+│   ├── Motion.tsx          # scrubbing, the live gate, the marker, the two buttons
+│   ├── journey.ts          # carries the buttons from the marker to the closing mark
+│   ├── hint.ts             # opens the sound button into a pill, once per visitor
+│   ├── sense.ts            # when the page may be heard and felt
+│   ├── sound.ts            # the voices, computed; loaded after the first click or key
+│   ├── MotionGate.tsx      # loads GSAP and Motion.tsx once the page is readable
+│   ├── Dial.tsx            # the scene marker, plain anchor links
+│   ├── SteerRun.tsx        # /steer as one long line, the only sideways scene
+│   ├── Film.tsx            # poster, then the video on click; upright on phones
 │   └── InstallCommand.tsx  # OS tabs and copy button
 ├── next.config.ts          # /docs redirects + headers for the scripts and schemas
 ├── .env.example            # NEXT_PUBLIC_GA_ID template
-└── public/                 # install scripts, config schemas, brand assets, served at /
+└── public/                 # install scripts, config schemas, film, brand assets, served at /
 ```
 
 ## Design notes
 
-The hero is a recreation of the Ziro TUI, not a screenshot: the same header
-(agent, flavour, model), transcript, todo and active-tools side pane, and the
-status footer with its context meter. It replays one real debugging turn. The
-page demonstrates the product instead of describing it.
+One instrument carries the page: the gimbal from the mark. The neon Z is the
+agent. The bone rings are your rules: the segmented ring is permissions, the
+graduated one is the sandbox wall. The hero shows it as an object in 3D. As you
+scroll it levels out, and every scene then happens to those same two rings.
+Between scenes they lift back into the object, turn over, and lock down as the
+rings of the next one. The Z only sways while they turn: it is a stack of flat
+layers, and side-on it would come apart. Keep the colours honest: neon is the
+agent and what it may do, bone is a rule, muted is anything standing by.
 
-Type is Space Grotesk for display and JetBrains Mono for anything that is
-terminal or data. Colours are the brand tokens, mirrored from
-`apps/docs/style.css`; keep the two in sync.
+The words only finish a thought the scene has shown. A caption is a sentence; a
+note is there only when a limit has to be said, such as the sandbox being opt-in.
+The page stays under 180 words outside the mock-ups.
 
-Motion respects `prefers-reduced-motion`: the replay renders its final state
-immediately instead of animating.
+What the scenes show is real: the settings file works as written, the buttons
+are the ones the approval dialog has, and the subagent and tool names exist.
+Check a claim against the code before changing one. The agents differ: `default`
+asks before it runs commands or writes files, `coder` does so only when
+configured, so never write that Ziro always asks.
+
+Type is Space Grotesk for words and JetBrains Mono for anything a terminal would
+print. Colours are the brand tokens, mirrored from `apps/docs/style.css`; keep
+the two in sync.
+
+### Motion
+
+- `art.tsx` renders every scene finished. `timelines.ts` rewinds it and plays it
+  to exactly that state. So no JavaScript, reduced motion and the pause button
+  all show the same complete picture, with nothing pinned.
+- The scroll position is the clock. `story.ts` builds one timeline measured in
+  pixels of scrolling, and `Motion.tsx` scrubs it. Scrolling back rewinds. Only
+  the hero gimbal and the closing one move by themselves.
+- Scrolling stays native. Each scene is a CSS `position: sticky` frame in a tall
+  section, so anchors, reload and the back button need no help. The distances are
+  the `--h`, `--p` and `--k` variables in `story.css` and nowhere else; the script
+  reads them from there. The media query for the long layout is written twice, in
+  `story.css` and as `LONG` in `Motion.tsx`, and the two have to match.
+- The gate is real. Scrolling brings the call to the ring and only a button
+  decides it. Scroll on without deciding and it goes on waiting. A decision
+  survives scrolling on; scrolling back past the call rewinds it.
+- GSAP with ScrollTrigger is the only motion library, and it loads after the
+  page is readable. If it fails, the still page stays. Until it arrives the
+  frames are opaque cards that slide over one another.
+- Drawings are sized from the width and the height of the window (`svh`), so none
+  is ever cut. The closing one shares the last window with the footer, and on a
+  phone on its side the whole install command is in the first. Fixed controls have
+  a reserved strip of their own.
+- Animate `transform` and `opacity` only.
+
+### Sound and touch
+
+- Sounds belong to moments, not to scroll distance. Each scene in `timelines.ts`
+  has a list of cues in its own seconds (`story.ts` for `/steer` and the
+  handovers), played when that timeline passes them, softer and lower on the way
+  back. When a tween moves, move its cue.
+- Scrolling faster than anyone can watch, or a jump through the marker, plays one
+  whoosh and the arrival. At most 8 voices at once and 10 a second. Nothing plays
+  while the page is being placed: on load, on resize, on play.
+- Browsers allow sound only after a click, a tap or a key. Until then nothing is
+  downloaded or created and the speaker has no waves. Off is remembered. Pause,
+  a hidden tab and the film playing with sound all silence the page.
+- Once per visitor, soon after they begin to scroll, the sound button opens into a
+  pill, "Turn on sound", for about six seconds (`hint.ts`). It opens only where it
+  covers no text, link or button, and waits for the next free place otherwise.
+- The strong moments also pulse on phones that can (`navigator.vibrate`), under the
+  same switch. iPhones offer web pages no such thing, so they get sound only.
+- The buttons ride in a lane along the right edge on their way between the marker
+  and the closing mark. Keep it free: 50px on narrow layouts, the page's own margin
+  on wide ones.
+
+The film, its posters and its captions in `public/` are written by
+`apps/launch-video`. That package also makes `og.png` from the hero's gimbal.
 
 ## Deploying to Vercel
 

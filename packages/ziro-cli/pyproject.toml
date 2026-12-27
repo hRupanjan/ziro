@@ -5,12 +5,12 @@
 [project]
 name = "ziro"
 dynamic = ["version"]  # version derived from the git tag by hatch-vcs (see [tool.hatch.version])
-description = "Deep LangGraph agent with memory, RAG, skills, OpenRouter, and Langfuse"
+description = "Open-source AI agent for coding and research in your terminal. Any model, MCP, subagents, memory, and rules you can read."
 readme = "README.md"  # copy of the repo README (PyPI page); tests/test_cli_readme_sync.py keeps it in sync
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "hRupanjan", email = "hrupanjan@gmail.com" }]
-keywords = ["agent", "llm", "langgraph", "rag", "memory", "tui", "cli"]
+keywords = ["ai-agent", "coding-agent", "terminal", "tui", "cli", "llm", "mcp", "subagents", "langgraph", "rag", "memory"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -44,6 +44,8 @@ voice-local = ["ziro-core[voice-local]"]
 all = ["ziro-core[all]"]
 
 [project.urls]
+Homepage = "https://ziro-agent.com"
+Documentation = "https://docs.ziro-agent.com"
 Repository = "https://github.com/hRupanjan/ziro"
 Issues = "https://github.com/hRupanjan/ziro/issues"
 
