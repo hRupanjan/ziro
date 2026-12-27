@@ -203,3 +203,110 @@ a:focus-visible img[src*="/icons/"] {
 .ziro-muted {
   color: var(--z-soft);
 }
+
+/* ---------- pictures (snippets/pictures.jsx) ---------- */
+
+.pic {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0.5rem 0 2rem;
+  fill: none;
+  stroke: var(--z-text);
+  stroke-width: 2.4;
+}
+
+.pic text {
+  font-size: 21px;
+  fill: var(--z-text);
+  stroke: none;
+}
+
+.pic .big {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-weight: 600;
+}
+
+.pic .mute {
+  fill: var(--z-soft);
+}
+
+.pic .hoop {
+  stroke-width: 3.4;
+}
+
+.pic .wall,
+.pic .wire,
+.pic .loop {
+  stroke-width: 1.8;
+}
+
+.pic .wall {
+  stroke-dasharray: 2 7;
+  stroke-linecap: round;
+}
+
+.pic .wall-line {
+  stroke-width: 6;
+}
+
+.pic .stop {
+  stroke-width: 14;
+}
+
+.pic .chip {
+  fill: var(--z-raised);
+}
+
+/* Ziro and what it may do. The ink outline keeps the shape visible on light. */
+.pic .lime {
+  fill: var(--ziro-neon);
+}
+
+.dark .pic .lime {
+  stroke: none;
+}
+
+.pic .go {
+  stroke: var(--z-mark);
+  stroke-width: 5;
+}
+
+.pic .off {
+  stroke-dasharray: 3 5;
+}
+
+/* The lines draw themselves once, in order. */
+@media (prefers-reduced-motion: no-preference) {
+  .pic .go,
+  .pic .loop {
+    stroke-dasharray: 1;
+    animation: pic-draw 0.7s ease-out 0.2s both;
+  }
+
+  .pic .loop {
+    animation-delay: 0.9s;
+  }
+
+  .pic .go-2,
+  .pic .loop-2 {
+    animation-delay: 1.4s;
+  }
+
+  .pic .go-3 {
+    animation-delay: 2s;
+  }
+
+  @keyframes pic-draw {
+    from {
+      stroke-dashoffset: 1;
+    }
+  }
+}
+
+/* A real screen of the terminal UI. */
+.shot {
+  width: 100%;
+  border: 1px solid var(--z-line);
+  border-radius: 6px;
+}

@@ -34,7 +34,8 @@ apps/docs/
 ├── reference/         # CLI, config files, environment, SDK
 ├── icons/             # one icon per page, drawn for Ziro
 ├── logo/              # navbar logos (light/dark)
-└── images/            # svg/, png/, animated/ brand assets
+├── snippets/          # the pictures, as components
+└── images/            # svg/, png/, animated/ brand assets, tui/ screens
 ```
 
 ## Icons
@@ -99,3 +100,14 @@ swap with the theme.
 
 The wordmark in `logo/` is drawn as outlines, because a page cannot lend its fonts to
 an image.
+
+## Pages and pictures
+
+A page opens with one sentence, one picture and the shortest thing to do. Details stay
+on the page in closed accordions, and what only helps an LLM goes in
+`<Visibility for="agents">`, with a text version of each picture. When you turn a
+heading into an accordion, give it the old anchor as `id`, so links keep working.
+
+The pictures are components in `snippets/pictures.jsx`, coloured by the `.pic` rules in
+`style.css`. The screens in `images/tui/` are Textual's own SVG export of the real
+terminal UI with a fake runner, saved as WebP.

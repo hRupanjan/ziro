@@ -1,222 +1,255 @@
 ---
 title: "Architecture"
-description: "How a Ziro turn moves through the LangGraph state machine, where state is stored, and how the engine and frontend packages are split."
+description: "One message from you is one turn. The agent thinks, uses tools as often as it needs, and then answers."
 icon: "/icons/architecture.svg"
 keywords: ["architecture", "langgraph", "agent loop", "graph", "checkpointer", "monorepo"]
 ---
 
-Ziro is a LangGraph agent with persistent memory, RAG, progressive tool loading,
-MCP support, a skills library, guardrails, and automatic context compaction. This
-page describes the shape of a single turn and the runtime that surrounds it.
+import { TurnPicture } from "/snippets/pictures.jsx";
+
+<Visibility for="humans">
+  <TurnPicture />
+</Visibility>
+
+<Visibility for="agents">
+  Picture: a message passes the input guard, gets its context and reaches the agent. The agent
+  calls tools through the permission gate and reads the results, as often as it needs. The
+  reply then passes the output guard and reaches the user.
+</Visibility>
 
 ## The agent loop
 
-Every turn runs through the same state machine:
+1. **Your message comes in.** An input guard can stop it before any model is called.
+2. **Context is added:** your project's `AGENTS.md`, memories, todos.
+3. **The agent decides.** It answers, or it asks for a tool.
+4. **Tools run** behind the [permission gate](/guides/permissions), and the results go back
+   to the agent. Steps 3 and 4 repeat.
+5. **The reply goes out,** past an output guard. Memory is tidied afterwards.
 
-```text
-User input → [input_guard] → expand_refs → [compaction] → context → agent
-                                                                      │
-      agent ⇄ tools         a tool round over the trigger goes through compaction first
-      agent → reprompt      empty reply, asked once more
-      agent → reply_fallback      still empty
-      agent → [output_guard] → [memory_post] → end      done
-```
+If the conversation gets too long on the way, [compaction](/concepts/compaction) shortens the
+older part. Guards, compaction and memory are optional: switched off, they are not in the
+loop at all.
 
-Nodes in brackets are **conditional**. The guards toggle via the `guardrails`
-section, compaction via the `compaction` section, and `memory_post` via the
-`memory` section of `settings.yaml`. When they are disabled they are not in the
-graph at all.
+<Accordion title="The exact graph" id="the-exact-graph">
+  Ziro is a LangGraph state machine. Nodes in brackets exist only when their section of
+  `settings.yaml` is on: `guardrails`, `compaction` and `memory`.
+
+  ```text
+  User input → [input_guard] → expand_refs → [compaction] → context → agent
+                                                                        │
+        agent ⇄ tools         a tool round over the trigger goes through compaction first
+        agent → reprompt      empty reply, asked once more
+        agent → reply_fallback      still empty
+        agent → [output_guard] → [memory_post] → end      done
+  ```
+</Accordion>
 
 ### The nodes
 
 <AccordionGroup>
-  <Accordion title="input_guard">
-    Evaluates the incoming user message against the agent's input guardrail
-    policy. If the guard blocks, the turn ends with a refusal message and **no
-    LLM call is made**. See [Guardrails](/concepts/guardrails).
+  <Accordion title="input_guard" description="Checks your message">
+    Checks your message against the agent's input guardrails. If it blocks, the turn ends with
+    a refusal and **no model is called**. See [Guardrails](/concepts/guardrails).
   </Accordion>
 
-  <Accordion title="expand_refs">
-    Turns each `@path` in your message into a file read, so the content is in the
-    conversation before the model starts. See
-    [File references](/interfaces/file-references).
+  <Accordion title="expand_refs" description="Reads the files you mention">
+    Turns each `@path` in your message into a file read, so the content is there before the
+    model starts. See [File references](/interfaces/file-references).
   </Accordion>
 
-  <Accordion title="compaction">
-    Runs at the start of a turn, and again after any tool round that pushed the
-    request over the trigger, so one long turn can compact its own earlier tool
-    rounds (the request itself is always kept). It folds older messages into a
-    running summary and removes them from both the request and the saved thread.
-    See [Compaction](/concepts/compaction).
+  <Accordion title="compaction" description="Shortens a long conversation">
+    Runs at the start of a turn, and again after a tool round that made the request too
+    large, so one long turn can shorten its own earlier rounds. Your request itself always
+    stays. Older messages become a running summary and leave both the request and the saved
+    thread. See [Compaction](/concepts/compaction).
   </Accordion>
 
-  <Accordion title="context">
-    Sends what the model needs to know about your workspace as a message in the
-    conversation, not in the system prompt:
+  <Accordion title="context" description="Tells the model about your workspace">
+    Sent as a message in the conversation, not in the system prompt:
 
     - your project's `AGENTS.md`
     - the index of long-term and project memories
-    - the todo list and the active execution mode
+    - the todo list and the execution mode
     - text from plugin hooks and monitors
     - the running compaction summary
 
-    It sends everything at the start of a thread and right after compaction, and
-    otherwise only what changed. Keeping the system prompt fixed lets the
-    provider's prompt cache keep working.
+    All of it is sent at the start of a thread and right after compaction. Otherwise only what
+    changed. The system prompt stays the same, so the provider's prompt cache keeps working.
   </Accordion>
 
-  <Accordion title="agent">
-    The LLM call. The system prompt holds the persona (composed with the active
-    flavour's persona; see [Flavours](/concepts/flavours)), the output style, and
-    fixed facts about the environment such as the working directory, platform,
-    and date.
+  <Accordion title="agent" description="Calls the model">
+    The system prompt holds the persona (combined with the persona of the
+    [flavour](/concepts/flavours)), the output style, and fixed facts such as the working
+    directory, the platform and the date.
 
-    The LLM is bound with the core tools, the meta-tools, and whatever deferred
-    tools have been activated for this thread. Text you send with `/steer` enters
-    here, before the next model call.
+    The model gets the core tools, the meta-tools, and the tools loaded in this thread. Text
+    you send with `/steer` enters here, before the next model call.
   </Accordion>
 
-  <Accordion title="tools">
-    Executes the tool calls the LLM requested, then routes back to `agent`.
-    Every call passes the permission gate first: a `deny` becomes an error the
-    model can read, an `ask` pauses the turn for your answer. Tool output is
-    capped (`max_tool_message_tokens`) before it enters the message history.
+  <Accordion title="tools" description="Runs what the model asked for">
+    Every call passes the permission gate first. A `deny` becomes an error the model can read,
+    an `ask` pauses the turn for your answer. The output is cut to `max_tool_message_tokens`
+    before it joins the history.
   </Accordion>
 
-  <Accordion title="reprompt and reply_fallback">
-    A turn that produces no text and no tool calls is re-prompted once. If the
-    reply is still empty, a short fallback message is served instead, so a turn
-    never ends with a blank response.
+  <Accordion title="reprompt and reply_fallback" description="Handles an empty answer">
+    If the model returns no text and no tool call, it is asked once more. If the answer is
+    still empty, you get a short fallback message, so a turn never ends blank.
   </Accordion>
 
-  <Accordion title="output_guard">
-    Evaluates the final assistant message against the output guardrail policy
-    before it reaches you. A block replaces it with a refusal.
+  <Accordion title="output_guard" description="Checks the reply">
+    Checks the final message against the output guardrails before you see it. A block replaces
+    it with a refusal.
   </Accordion>
 
-  <Accordion title="memory_post">
-    Runs after the reply. Every few turns it tidies the stored memories and
-    starts fact extraction in the background, so you do not wait for it. See
-    [Memory](/concepts/memory).
+  <Accordion title="memory_post" description="Tidies the memory">
+    Runs after the reply. Every few turns it tidies the stored memories and starts to collect
+    facts in the background, so you do not wait for it. See [Memory](/concepts/memory).
   </Accordion>
 </AccordionGroup>
 
 ## Storage: two runtime modes
 
-The runtime mode is selected by a single environment variable, `DATABASE_URL`.
+Your data is on your disk. Set `DATABASE_URL` and it goes to PostgreSQL instead. Nothing else
+changes.
 
-| | Local (no `DATABASE_URL`) | PostgreSQL (`DATABASE_URL` set) |
+| | Local (default) | With `DATABASE_URL` |
 |---|---|---|
-| Long-term memory store | SQLite, `~/.ziro/memories.db` | PostgreSQL |
-| Checkpointer | SQLite, `checkpoints.db` in the data folder | PostgreSQL |
-| Vector store | FAISS, in the data folder | PGVector |
+| Memory | SQLite, `~/.ziro/memories.db` | PostgreSQL |
+| Conversations | SQLite, `checkpoints.db` | PostgreSQL |
+| Document index | FAISS | PGVector |
 
-The data folder is `<project>/.ziro/data/`, or `~/.ziro/data/` when you are not in
-a project. Only a source checkout uses `./data/`, for the memory store as well.
+<Accordion title="Where a project's chats are, and how to move them" id="where-chats-are">
+  The conversations and the document index of a project are in
+  `~/.ziro/projects/<key>/data/`, in your home folder and not in the project. Outside a
+  project they are in `~/.ziro/data/`.
 
-Nothing else changes between the two modes: the graph, the tools, and the
-policies are identical. Local is the normal choice for an installed Ziro.
+  To keep them in the project, in `<project>/.ziro/data/`, choose one:
 
-The **checkpointer** is what makes `--thread <THREAD_ID>` resumption work: the
-conversation content lives in checkpoints, and `threads.json` in the same data
-folder holds only the metadata (user, agent, flavour, title, timestamps).
+  - `data: {location: project}` in your own `~/.ziro/settings.yaml`. It works in folders you
+    trust.
+  - `ZIRO_DATA_LOCATION=project` in the environment, for containers, queues and SDK hosts that
+    do not keep `~/.ziro` between runs.
 
-The **store** holds long-term facts, kept per user, per project, and per flavour
-(or per agent when no flavour is active). See [Memory](/concepts/memory).
+  Older versions kept chats in the project folder. In a trusted folder Ziro asks once whether
+  to copy them, and `ziro config copy-chats` does it later. It adds only the chats that are
+  missing and never changes the originals. Say yes only if you made them yourself: a saved
+  chat can carry approvals.
+
+  <Visibility for="agents">
+    `<key>` is the folder name plus 8 hex characters of the SHA-256 of its real path. The
+    `data` setting is read only from the user's own `settings.yaml`, never from a project's.
+    The environment variable wins over it and does not need a trusted folder, but no `.env`
+    file can set it. An unknown value means `home`. The choice is made once per process.
+    Non-interactive runs log where old chats are and copy nothing; `ziro config copy-chats
+    --yes` copies without a prompt. A copied chat starts in the default permission mode with
+    no plugin switched on by the chat. A source checkout without a project uses `./data/`, for
+    the memory store as well unless `ZIRO_HOME` is set.
+  </Visibility>
+</Accordion>
+
+<Accordion title="What is kept in each store">
+  The **checkpointer** holds the conversations. It is what lets `--thread <THREAD_ID>` resume
+  one. `threads.json` in the same data folder holds only facts about them: user, agent,
+  flavour, title and times.
+
+  The **store** holds long-term facts, per user, per project, and per flavour (or per agent
+  when there is no flavour). See [Memory](/concepts/memory).
+
+  The graph, the tools and the policies are the same in both modes. Local is the normal
+  choice for an installed Ziro.
+</Accordion>
 
 ## Package split
 
-Ziro is a `uv` workspace monorepo with a deliberate seam between the engine and
-the frontends.
+The engine and the terminal app are two packages.
 
 <Columns cols={2}>
   <Card title="packages/ziro-core" icon="/icons/architecture.svg">
-    The engine. Import package `ziro`. A workspace member with its own
-    `pyproject.toml` and wheel: the graph, tools, memory, RAG, guardrails,
-    compaction, plugins, and the LLM provider registry.
+    The engine: graph, tools, memory, guardrails, plugins.
   </Card>
   <Card title="packages/ziro-cli" icon="/icons/tui.svg">
-    The CLI front-end. Import package `ziro_cli`: the terminal UI, the slash
-    commands, the first-run setup, and the `ziro` subcommands.
+    The terminal UI, slash commands, setup, and the `ziro` commands.
   </Card>
 </Columns>
 
-The engine never imports the front-end. The CLI member publishes as `ziro`,
-depends on `ziro-core`, and puts the `ziro`, `ziro-once`, and `manage-agents`
-commands on your PATH. Embedding the SDK only needs `pip install ziro-core`.
+The engine never imports the app.
 
-## Code-first agents
+<Accordion title="Import names, commands and wheels">
+  Ziro is a `uv` workspace monorepo.
 
-Alongside the YAML agent folders, `ziro.create_agent(...)` builds an agent in
-Python from pluggable objects: an LLM adapter, guardrail backends, tools, a
-store, a checkpointer, and policy configs.
+  | Folder | Import | Published as | Holds |
+  |---|---|---|---|
+  | `packages/ziro-core` | `ziro` | `ziro-core` | The graph, tools, memory, RAG, guardrails, compaction, plugins and the model providers |
+  | `packages/ziro-cli` | `ziro_cli` | `ziro` | The terminal UI, slash commands, first-run setup and subcommands |
 
-```python
-from ziro import create_agent
+  Each has its own `pyproject.toml` and wheel. `ziro` depends on `ziro-core` and puts `ziro`,
+  `ziro-once` and `manage-agents` on your PATH. To use only the SDK, run
+  `pip install ziro-core`.
+</Accordion>
 
-agent = create_agent(...)
-reply = agent.chat("hi", user="alice")
-```
+<Accordion title="Agents written in Python" id="code-first-agents">
+  `ziro.create_agent(...)` builds an agent in Python from parts you choose: a model adapter,
+  guardrail backends, tools, a store, a checkpointer and policies.
 
-`ziro.profiles.load(<agent-id-or-path>)` turns a YAML agent into the same kind of
-spec. Agents built this way never read project config layers: they use the values
-you pass or library defaults only, and they run outside flavours. See the
-[Python SDK](/reference/sdk).
+  ```python
+  from ziro import create_agent
 
-<Note>
-The old `Ziro` class is a deprecated alias for the spec-driven `Agent`.
-</Note>
+  agent = create_agent(...)
+  reply = agent.chat("hi", user="alice")
+  ```
 
-## Startup shape
+  `ziro.profiles.load(<agent-id-or-path>)` turns a YAML agent into the same kind of spec. These
+  agents never read project config: they use what you pass or the library defaults, and they
+  run outside flavours. See the [Python SDK](/reference/sdk).
 
-Two properties are worth knowing because they explain otherwise-surprising
-behaviour.
+  <Visibility for="agents">
+    The old `Ziro` class is a deprecated alias for the spec-driven `Agent`.
+  </Visibility>
+</Accordion>
 
-**The TUI paints before the engine is ready.** `ziro` shows the full interface
-(input box, transcript, footer) while the engine builds in the background. Any
-turn you type before the engine is ready is queued and runs, in order, once it
-is. The footer shows `● starting…`, then a count such as `MCP 3/5 connected`
-while tool servers connect, then clears. The first turn waits for those servers,
-so it starts with its tools in place.
+<Accordion title="What happens at startup" id="startup-shape">
+  **The screen appears before the engine is ready.** The engine builds in the background. What
+  you type is queued and runs in order. The footer shows `● starting…`, then a count such as
+  `MCP 3/5 connected`, then clears. The first turn waits for those servers, so it starts with
+  its tools in place.
 
-**No model is loaded until something needs it.** Tool and skill search are plain
-keyword search. The embedding model loads only for `search_rag` and for semantic
-memory. When you have indexed documents it warms up in the
-background, and a search that arrives early waits for the real model rather than
-returning a weaker result.
+  **No model is loaded until something needs it.** Tool and skill search are plain keyword
+  search. The embedding model loads only for `search_rag` and for semantic memory. When you
+  have indexed documents it warms up in the background, and an early search waits for it
+  rather than give a weaker result.
 
-To download the models ahead of time, so the first document search does not wait:
+  To download the models ahead of time:
 
-```bash
-python -m ziro_cli.cli.startup
-```
+  ```bash
+  python -m ziro_cli.cli.startup
+  ```
 
-It also fetches the local guardrail and voice models your install can use; see
-[Pre-cache the local models](/installation#pre-cache-the-local-models).
+  This also gets the local guardrail and voice models your install can use. See
+  [Pre-cache the local models](/installation#pre-cache-the-local-models).
+</Accordion>
 
-## Inspecting the graph
+<Accordion title="Draw the graph of your own agent" id="inspecting-the-graph">
+  ```bash
+  python -m ziro_cli.cli.show_graph                  # ASCII
+  python -m ziro_cli.cli.show_graph --format mermaid
+  python -m ziro_cli.cli.show_graph --format png --output graph.png
+  ```
 
-```bash
-python -m ziro_cli.cli.show_graph                  # ASCII
-python -m ziro_cli.cli.show_graph --format mermaid
-python -m ziro_cli.cli.show_graph --format png --output graph.png
-```
-
-<Note>
-`python` here is the one Ziro is installed in. The script install keeps it off
-your PATH; see [Installation](/installation) for where it is.
-</Note>
+  `python` here is the one Ziro is installed in. The install script keeps it off your PATH.
+  [Installation](/installation) says where it is.
+</Accordion>
 
 ## Next steps
 
 <Columns cols={3}>
   <Card title="Agents" icon="/icons/agents.svg" href="/concepts/agents">
-    What an agent is and how its config resolves.
+    What an agent is made of.
   </Card>
   <Card title="Tools" icon="/icons/tools.svg" href="/concepts/tools">
-    Progressive loading, tiers, and namespaces.
+    How tools are found and loaded.
   </Card>
   <Card title="Compaction" icon="/icons/compaction.svg" href="/concepts/compaction">
-    How long conversations stay inside the context window.
+    How long conversations keep fitting.
   </Card>
 </Columns>

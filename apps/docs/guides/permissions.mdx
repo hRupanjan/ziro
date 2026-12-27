@@ -1,161 +1,281 @@
 ---
 title: "Tool permissions"
-description: "Gate every tool call behind a per-agent policy of allow, deny, and ask globs, with human approval and remembered grants."
+description: "Before an agent uses a tool, a gate decides: allow it, ask you, or deny it."
 icon: "/icons/permissions.svg"
-keywords: ["permissions", "approval", "human in the loop", "deny", "ask", "modes"]
+keywords: ["permissions", "approval", "human in the loop", "deny", "ask", "modes", "command rules"]
 ---
 
-Every tool call passes through a per-agent permission gate before it runs. The
-gate answers `allow`, `ask` or `deny`. You set the rules in the `permissions`
-section of the agent's `settings.yaml`:
+import { GatePicture } from "/snippets/pictures.jsx";
+
+<Visibility for="humans">
+  <GatePicture />
+</Visibility>
+
+<Visibility for="agents">
+  Picture: a command from the agent meets a gate with three ways through. Allow: it runs.
+  Ask: it waits for the user's decision, then runs. Deny: it stops at the gate.
+</Visibility>
+
+You set the rules per agent, in the `permissions` section of its `settings.yaml`. This one
+asks before it writes a file or runs a command:
 
 ```yaml
 permissions:
-  enabled: true
-  default_action: allow              # verdict when no rule matches
-  dangerous_default_deny: ["shell:*"]
-  deny: ["*:*delete*"]
   ask: ["fs_write:*", "shell:run_shell"]
-  allow: ["rag:*", "shell:run_shell"]
-  mcp_default_ask: true              # MCP tools ask unless an allow rule matches
-  remember_default_scope: thread     # once | thread | always
+  allow: ["shell:run_shell"]
 ```
 
-Rules are globs matched against the qualified tool name, `namespace:tool`. See
-[Tools](/concepts/tools) for the names. When you override a shipped agent, a list
-you set **replaces** the shipped list, so repeat the entries you want to keep.
+The shell is denied unless an `allow` rule names it, so it is in both lists. A rule is a pattern for `namespace:tool`. [Tools](/concepts/tools) has the names.
 
-<Note>
-  The `permissions` section can widen authority, so it is **trust-gated**: a copy
-  in an untrusted project layer is ignored wholesale (it falls through to the user
-  and bundled layers) until you trust the folder. See the
+<Accordion title="Every permission key" id="every-permission-key">
+  ```yaml
+  permissions:
+    enabled: true                       # false: the gate is off, everything is allowed
+    default_action: allow               # when no rule matches
+    dangerous_default_deny: ["shell:*"] # denied unless an allow rule names it
+    deny: ["*:*delete*"]
+    ask: ["fs_write:*", "shell:run_shell"]
+    allow: ["rag:*", "shell:run_shell"]
+    mcp_default_ask: true               # MCP tools ask unless an allow rule matches
+    remember_default_scope: thread      # once | thread | always
+    commands: {enabled: false}          # rules by what a shell command does, see below
+  ```
+
+  When you change a shipped agent, a list you set **replaces** its list. Repeat the entries
+  you want to keep.
+</Accordion>
+
+<Accordion title="Which rule wins" id="how-a-verdict-is-reached">
+  The first match decides:
+
+  1. `enabled: false` allows everything. The gate is off.
+  2. A tool in `dangerous_default_deny` that no `allow` rule names is denied.
+  3. A `deny` rule denies. No approval and no `allow` rule changes that.
+  4. An approval you gave earlier allows.
+  5. An `ask` rule asks, even when an `allow` rule matches too.
+  6. An `allow` rule allows.
+  7. An MCP tool asks, unless `mcp_default_ask` is `false`.
+  8. Everything else gets `default_action`.
+
+  Because of step 2, a shell tool needs an `allow` rule before it can run at all. Add an
+  `ask` rule to be asked first. The shipped `default` agent does this for `run_shell`.
+
+  The execution mode, the git checks and the command rules below come on top.
+</Accordion>
+
+<Accordion title="When a rule is ignored: folders you do not trust">
+  A project can carry its own `permissions` and `modes`. Ziro ignores both until you trust
+  the folder, and uses your own settings and the shipped ones. See the
   [trust gate](/guides/configuration#trust-gate).
-</Note>
 
-## How a verdict is reached
-
-The first match wins:
-
-1. `enabled: false` allows everything. The gate is off.
-2. A tool in `dangerous_default_deny` that no `allow` rule names is denied.
-3. A `deny` rule denies. No approval or `allow` rule overrides it.
-4. A remembered approval allows.
-5. An `ask` rule asks, even when an `allow` rule also matches.
-6. An `allow` rule allows.
-7. An MCP tool asks, unless `mcp_default_ask` is `false`.
-8. Everything else gets `default_action`.
-
-Because of step 2, a shell tool needs an `allow` rule before it can run at all.
-Add an `ask` rule as well to be asked first. That pair is how the shipped
-`default` agent handles `run_shell`.
+  <Visibility for="agents">
+    The whole section is dropped, not single keys: a project-layer `permissions` or `modes`
+    section in `settings.yaml`, a split `permissions.yaml` or `modes_policy.yaml`, and the
+    same sections in a project flavour. A mode stored with a thread counts only if Ziro wrote
+    it on this machine or the folder is trusted. Config files outside `.ziro/`, such as a
+    `permissions.yaml` in the folder root, are never read.
+  </Visibility>
+</Accordion>
 
 ## Approval prompts
 
-An `ask` verdict pauses the turn and shows a prompt: a modal in the TUI, a
-question in the REPL. **Headless runs have nobody to answer, so an `ask` becomes
-a deny.**
+<img className="shot" src="/images/tui/approval.webp" alt="The approval prompt in the Ziro terminal. It names the tool shell:run_shell and the command npm test, and offers allow, Allow for session, deny and allow_always." />
 
 | Choice | What it covers |
 | --- | --- |
-| `allow` | This call. With `remember_default_scope: thread` (the default), also every later call of the same tool in this thread |
-| `allow_session` ("Allow for session") | Every call of this tool in this session, by every agent, until the thread is deleted |
-| `allow_always` | Every call of this tool from now on, for this user and agent |
+| `allow` | This tool, for the rest of the thread |
+| Allow for session | This tool, for every agent, until the thread is deleted |
+| `allow_always` | This tool, from now on, for you and this agent |
 | `deny` | Refuses this call |
 
-Set `remember_default_scope: once` to make a plain `allow` cover a single call.
-Only choosing `allow_always` creates a permanent grant.
-
 <Warning>
-  An approval covers the **tool**, not the arguments you saw. If you answer
-  `allow` to one `run_shell` command under the default scope, later shell commands
-  in that thread run without asking. Only the git checks below still apply.
+  You approve the **tool**, not the one command you see. After `allow` for `run_shell`, later
+  shell commands in that thread run without asking. Git checks and command rules still apply.
 </Warning>
 
-The prompt masks arguments whose names look like secrets and **cuts values longer
-than 120 characters**, so you may not see the end of a long command. When a shell
-command receives stored secrets, the prompt names them.
+With `-p` and other headless runs nobody can answer, so **ask becomes deny**.
 
-A trusted plugin's permission hook can also answer a prompt with allow. That
-answer covers one call, and never a git command that can lose work.
+<Accordion title="Approve one call at a time, and other details of the prompt">
+  Set `remember_default_scope: once` and a plain `allow` covers one call. Only `allow_always`
+  gives a permanent approval.
+
+  The prompt hides arguments whose names look like secrets, and **cuts values longer than 120
+  characters**, so you may not see the end of a long command. When a shell command gets
+  stored secrets, the prompt names them.
+
+  The hook of a trusted plugin can also answer a prompt with allow. That covers one call, and
+  never one that must be asked every time, such as a git command that can lose work.
+
+  In the terminal UI the prompt is a window, in the plain chat it is a question. Prompts of
+  subagents come to the same queue.
+
+  <Visibility for="agents">
+    The option id of "Allow for session" is `allow_session`.
+  </Visibility>
+</Accordion>
+
+## Execution modes
+
+A mode changes the policy for a while. Press <kbd>Shift</kbd>+<kbd>Tab</kbd>, type
+`/mode <name>`, or start with `--mode <name>`.
+
+| Mode | Effect |
+| --- | --- |
+| `normal` | The rules as written |
+| `plan` | No file writes, no shell. The agent shows a plan, and your yes ends the mode |
+| `ask` | Asks before every file write and shell call, and remembers nothing |
+| `auto` | Runs without asking. `deny` rules still hold |
+
+<Accordion title="What auto skips, and which agents have modes">
+  Of the shipped agents, `default` and `coder` have modes.
+
+  `auto` skips every question: `ask` rules, the MCP default, both git checks and the command
+  rules. It does so in the terminal UI and in `ziro -p --mode auto`. What is denied stays
+  denied, by a `deny` rule or by a command rule.
+</Accordion>
+
+## Rules for shell commands
+
+A tool rule sees only "a shell command". **Command rules** look at what the command does:
+listing files runs, deleting them asks.
+
+```yaml
+permissions:
+  commands:
+    enabled: true
+    categories:
+      delete: ask
+    rules:
+      - match: "npm run *"
+        action: allow
+```
+
+They are on for `researcher` and off for the other agents.
+
+<Accordion title="Every category and action">
+  | Category | What it is | Default |
+  | --- | --- | --- |
+  | `read` | Known read-only commands, such as `ls`, `cat`, `git status` | `allow` |
+  | `write` | Changes files in the project or the scratch folder | `allow` |
+  | `delete` | Deletes or empties files, or overwrites one by a move | `ask` |
+  | `install` | Installs or runs packages: `pip`, `npm`, `npx`, `uvx`, `brew` | `ask` |
+  | `network` | `curl`, `wget`, `ssh`, git clone, fetch, pull and push | `ask` |
+  | `secrets` | Reads or prints credentials, key files or the environment | `ask` |
+  | `system` | Changes the machine: `sudo`, services, users, `chmod`, `kill` | `ask` |
+  | `outside` | Writes outside the project and the scratch folder | `ask` |
+  | `other` | Not recognised, inline code and scripts | `sandbox` |
+
+  | Action | What happens |
+  | --- | --- |
+  | `allow` | It runs |
+  | `sandbox` | It runs in the [sandbox](/guides/shell-and-files#run-commands-in-a-sandbox), for this one call |
+  | `ask_once` | Asks, and remembers the answer for this conversation and this category or rule |
+  | `ask` | Asks every time |
+  | `deny` | Refused |
+
+  The strictest part of a command line decides. Your `rules` come before the categories, the
+  first match wins, and one rule matches one simple command, not a whole `a && b` line. The
+  paths in `security.fs_deny_paths` count as `secrets`.
+</Accordion>
+
+<Accordion title="Where no sandbox can start: no_sandbox">
+  On Windows, and on Linux without `srt`, no sandbox starts. `no_sandbox` says what then
+  happens to a command whose action is `sandbox`:
+
+  | Value | What happens |
+  | --- | --- |
+  | `ask_once` (default) | Asks once per conversation. Refused when nobody can answer |
+  | `ask` | Asks every time |
+  | `allow` | Runs on your machine without asking, also when nobody is there |
+  | `deny` | Refused |
+
+  So on Windows `researcher` asks once before inline Python or a script, and an unattended run
+  (`-p`, SDK, queue) refuses it. An agent whose own `shell.mode` is `sandbox` never runs on
+  the host, whatever `no_sandbox` says.
+</Accordion>
+
+<Accordion title="What command rules cannot see">
+  They are a safety net, not a wall. They do not see into imported modules, a Makefile, a
+  `package.json` script, or code built while it runs. For a wall, use `shell.mode: sandbox`.
+
+  They only make things stricter: a tool rule that asks or denies still applies. A subagent
+  follows its own rules and those of its parents. Shell blocks and monitors of plugins go
+  through the same check. When nobody can answer, the command is refused and the turn goes on.
+
+  <Visibility for="agents">
+    The line is split at `;`, `&&`, pipes, command substitution, redirects, wrappers, `bash -c`
+    and `find -exec`, and script files are read up to 256 KB. A command rule never asks about
+    `chmod +x` in the project, `kill` of the shell's own job, a delete inside the scratch
+    folder, or a write to the system temp folder when the path is written in full. If a script
+    changes between the approval and the run, the call is refused and must be made again. In a
+    persistent shell session, a function, alias or `PATH` set by an approved command stays.
+    `no_sandbox` covers only the parts whose action is `sandbox`: with `allow`, a delete,
+    install or network command still asks. Prompts from command rules offer only `allow` and
+    `deny`. `auto` mode skips their questions and keeps `deny`, `no_sandbox: deny` included.
+  </Visibility>
+</Accordion>
 
 ## What the shipped agents do
 
 | Agent | Shell | File writes |
 | --- | --- | --- |
 | `default` | Asks | Asks |
-| `researcher`, `coder`, `analyst` | **Runs without asking** | Runs without asking |
-| `writer` | Denied | Runs without asking |
+| `researcher` | Runs routine commands, asks before sensitive ones | Runs |
+| `coder`, `analyst` | **Runs without asking** | Runs |
+| `writer` | Denied | Runs |
 | `architect`, `product_manager` | Denied | Denied |
 
-MCP tools ask in all of them, unless an `allow` rule names the tool.
+<Accordion title="MCP tools and subagents">
+  MCP tools ask in all of them, unless an `allow` rule names the tool.
 
-A subagent is checked against its own policy. It never receives a shell or write
-tool that its parent is denied or would have to ask for, and its other prompts
-appear in the same approval queue. See [Subagents](/concepts/subagents).
-
-## Execution modes
-
-A mode is an overlay on the policy. Switch with `/mode <name>` or Shift+Tab, or
-start in one with `--mode <name>`. Of the shipped agents, only `default` and
-`coder` define modes:
-
-| Mode | Effect |
-| --- | --- |
-| `normal` | The policy as written |
-| `plan` | Denies file writes and shell. The agent presents a plan, and approving it leaves the mode |
-| `ask` | Confirms every file write and shell call, and remembers none of the answers |
-| `auto` | Runs without asking |
-
-<Warning>
-  `auto` lifts every ask, including the one for MCP tools, and skips both git
-  checks below, in the TUI and in `ziro -p --mode auto` alike. Your `deny` rules
-  still hold.
-
-  The `modes` section is **not** trust-gated. A project's own agent settings can
-  define modes and choose the one a new thread starts in, including `auto`, before
-  you trust the folder. In a project you do not know, read its `.ziro/` folder
-  before you start Ziro there.
-</Warning>
+  A subagent is checked against its own policy. It never gets a shell or write tool that its
+  parent is denied or would have to ask for. See [Subagents](/concepts/subagents).
+</Accordion>
 
 ## Git commands
 
-An agent allowed to run the shell can also run git, so the gate looks inside
-every `run_shell` command, even for an agent whose policy allows the shell
-without asking:
+Git can lose your work, so Ziro looks inside every shell command, also for agents that may
+use the shell freely. Commands such as `git reset --hard` or `git push` ask **every time**. A
+plain `git commit` asks once per thread.
 
-- **Commands that can lose work** ask every time, and the approval is never
-  remembered: `git stash`, `reset --hard`, `checkout <path>`, `restore`,
-  `switch --force`/`--discard-changes`, `clean -f`, `rebase`, `commit --amend`,
-  `branch -D`, `push`, `worktree remove --force`, `submodule deinit -f`, and
-  similar. Switching branches with `switch` does not ask. Switching to an existing
-  local branch with `checkout` does not ask when `git checkout <branch>` is the
-  whole command; as part of a longer command, or in a persistent shell session, it
-  asks.
-- **A plain `git commit`** asks once per thread (or for the session with
-  `allow_session`, or for good with `allow_always`).
+<Accordion title="Which git commands ask, and what the check finds">
+  **These ask every time**, and the approval is never remembered: `git stash`,
+  `reset --hard`, `checkout <path>`, `restore`, `switch --force` or `--discard-changes`,
+  `clean -f`, `rebase`, `commit --amend`, `branch -D`, `push`, `worktree remove --force`,
+  `submodule deinit -f`, and similar ones. A subcommand that Ziro does not know, such as an
+  alias from your `.gitconfig`, asks too.
 
-An unrecognized git subcommand (such as an alias from your `.gitconfig`) also
-asks, since it could expand to anything. The check also looks inside scripts the
-command runs (`bash commit.sh`, `python fix.py`), inline code (`bash -c "..."`,
-`python -c "..."`), command substitution, and git run through another program
-(`watch git stash`, `find -exec git ...`). The prompt shows `git status` and
-`git diff --stat`, so you see what the command would touch, or says plainly when
-that could not be read.
+  **A plain `git commit`** asks once per thread. "Allow for session" and `allow_always` also
+  work for it.
 
-<Warning>
-  This is a backstop, not a sandbox. It reads one command at a time, so it can
-  miss git reached another way: a wrapper binary, code assembled at run time,
-  or state an earlier command left behind (with `shell.session: persistent`, an
-  exported `GIT_PAGER` or a `cd` carries over to the next call). If an agent must
-  never touch your history, deny `shell:*` for it.
-</Warning>
+  Changing branches with `switch` does not ask.
 
-## Language server tools
+  The prompt shows `git status` and `git diff --stat`, so you see what is at risk, or it says
+  that they could not be read.
 
-A plugin language server's `lsp:*` tools read source on the agent's behalf, so a
-call is never more permitted than `read_file`: the stricter of the two verdicts
-(deny, then ask, then allow) applies in every mode, front end and subagent.
+  <Visibility for="agents">
+    `git checkout <branch>` of an existing local branch does not ask when it is the whole
+    command. As part of a longer command, or in a persistent shell session, it asks. The check
+    also looks inside scripts the command runs (`bash commit.sh`, `python fix.py`), inline code
+    (`bash -c "..."`, `python -c "..."`), command substitution, and git started by another
+    program (`watch git stash`, `find -exec git ...`).
+  </Visibility>
+</Accordion>
 
-See [Configuration](/guides/configuration) for how the `permissions` section
-resolves across config layers, and [Shell and files](/guides/shell-and-files) for
-what an allowed shell command can reach.
+<Accordion title="What the git check can miss">
+  It is a safety net, not a sandbox. It reads one command at a time, so it can miss git that
+  is reached another way: a wrapper program, code put together while it runs, or something an
+  earlier command left behind. With `shell.session: persistent`, an exported `GIT_PAGER` or a
+  `cd` carries over to the next call.
+
+  If an agent must never touch your history, deny `shell:*` for it.
+</Accordion>
+
+<Accordion title="Language server tools" id="language-server-tools">
+  The `lsp:*` tools of a plugin read source code for the agent, so they are never more
+  permitted than `read_file`. The stricter of the two answers applies, in every mode and for
+  every subagent.
+</Accordion>
+
+Next: [Configuration](/guides/configuration) shows how layers combine, and
+[Shell and files](/guides/shell-and-files) what an allowed command can reach.
