@@ -1,151 +1,183 @@
 ---
 title: "MCP servers"
-description: "Connect external Model Context Protocol servers over stdio, SSE, streamable HTTP, or websocket, with OAuth and a live control panel."
+description: "An MCP server gives your agent more tools, such as your issue tracker, a browser or a database."
 icon: "/icons/mcp.svg"
-keywords: ["mcp", "stdio", "sse", "streamable_http", "oauth", "control panel"]
+keywords: ["mcp", "stdio", "sse", "streamable_http", "oauth", "control panel", "secrets", "inherit_env"]
 ---
 
-An MCP server gives an agent more tools. You define servers once in a shared
-catalog, and each agent picks the ones it uses.
+import { McpPicture } from "/snippets/pictures.jsx";
+
+<Visibility for="humans">
+  <McpPicture />
+</Visibility>
+
+<Visibility for="agents">
+  Picture: the agent reaches three MCP servers through the permission gate. Each server brings its own
+  tools.
+</Visibility>
 
 ## Add a server
 
-Put the definition in `~/.ziro/settings.yaml`, or in `<project>/.ziro/settings.yaml`
-for one project:
+1. Describe it once in `~/.ziro/settings.yaml`:
 
-```yaml
-# ~/.ziro/settings.yaml (the shared catalog)
-mcp:
-  servers:
-    files:
-      transport: stdio
-      command: npx
-      args: ["-y", "@modelcontextprotocol/server-filesystem", "${PROJECT_ROOT}"]
-    github:
-      transport: streamable_http
-      url: https://api.githubcopilot.com/mcp/
-      headers:
-        Authorization: "Bearer ${GITHUB_TOKEN}"
-```
+   ```yaml
+   mcp:
+     servers:
+       issues:
+         command: npx
+         args: ["-y", "my-issues-server"]
+         secrets: [GITHUB_TOKEN]
+   ```
 
-Then enable it for an agent:
+2. Store the key it needs:
 
-```yaml
-# ~/.ziro/agents/<id>/settings.yaml (the per-agent selector)
-mcp:
-  enable: [github, "team-*"]   # globs over catalog ids
-  deny: []
-  servers: {}                  # private servers for this agent (win an id clash)
-```
+   ```bash
+   ziro secrets set GITHUB_TOKEN
+   ```
 
-Without `enable`, the agent takes nothing from the catalog. Servers in its own
-`servers` map and servers from its [plugins](/guides/plugins) still connect.
+3. Give it to an agent, in `~/.ziro/agents/<id>/settings.yaml`:
 
-Ziro ships no shared catalog. The `default` agent defines two servers of its own:
-`deepwiki`, which is on, and `github-pat`, an example that is off.
+   ```yaml
+   mcp:
+     enable: [issues]
+   ```
 
-An untrusted project's catalog and agent `mcp` sections are ignored. See the
-[trust gate](/guides/configuration#trust-gate).
+Without `enable`, an agent takes nothing from your list. In the terminal UI, `/mcp` or
+<kbd>Ctrl</kbd>+<kbd>O</kbd> shows whether it is connected.
 
-## Server settings
-
-| Key | Applies to | Meaning |
-| --- | --- | --- |
-| `transport` | All | `stdio` (default), `sse`, `streamable_http` or `websocket` |
-| `enabled` | All | `false` keeps the definition but does not connect |
-| `timeout_s` | All | Time limit for one tool call. Default 60 seconds |
-| `allowlist` | All | Offer only the tools named here |
-| `command`, `args` | stdio | The program to start |
-| `env` | stdio | Extra environment variables for the server |
-| `secrets` | stdio | Names from the encrypted store, passed as variables |
-| `inherit_env` | stdio | `true` passes your whole environment |
-| `url`, `headers` | Remote | Where to connect, and request headers |
-| `auth` | `sse`, `streamable_http` | OAuth settings |
-
-A server that fails to connect does not stop the session.
-
-### Tokens and variables
-
-`${VAR}` in `command`, `args`, `url`, `env` and `headers` is filled from the
-environment, which includes `~/.ziro/.env` and a trusted project's `.env`. It is
-**not** filled from the encrypted store. A variable that is not set stays as
-written, with a warning.
-
-To give a stdio server a key from the encrypted store, save it with
-`ziro secrets set GITHUB_TOKEN` and name it in `secrets`:
-
-```yaml
-mcp:
-  servers:
-    issues:
-      command: npx
-      args: ["-y", "my-issues-server"]
-      secrets: [GITHUB_TOKEN]
-```
-
-A stdio server does not see the rest of your environment. It gets basic system,
-locale, proxy and certificate variables, common language toolchain variables, and
-what you name in `env` and `secrets`. Provider keys and other tokens are withheld
-unless you set `inherit_env: true`, which passes everything and logs a warning.
-
-### OAuth
-
-```yaml
-mcp:
-  servers:
-    tracker:
-      transport: streamable_http
-      url: https://mcp.example.com/mcp
-      auth:
-        type: oauth
-        client_id: my-client
-        scopes: [read]
-        discovery_url: https://auth.example.com/.well-known/oauth-authorization-server
-        flow: auto        # auto | authorization_code | device_code
-```
-
-Instead of `discovery_url` you can give `authorization_url`, `token_url` and
-`device_authorization_url`. With `flow: auto`, Ziro opens your browser when it can.
-Otherwise it uses the device code flow: open the address it prints and enter the
-code. Ziro caches the token and refreshes it.
-
-A server whose `auth` block is invalid is skipped.
-
-## Using the tools
-
-Tools register under the server's name and join the same discovery as built-in
-tools: the model finds them with `search_tools` and activates them with
-`load_tools`. A loaded tool is offered under its own name, unless another offered
-tool already has that name (two servers that both expose `search`, or a built-in):
-then it is offered as `<server>_<tool>` (`github_search`), so each name calls one
-tool.
-
-**MCP tools ask before they run**, and headless runs deny them. To let one run
-without asking, add an `allow` rule such as `github:search_*` to the agent's
-[permissions](/guides/permissions).
+**MCP tools ask before they run**, and headless runs deny them. To let one run without asking, add an
+`allow` rule such as `issues:search_*` to the agent's [permissions](/guides/permissions).
 
 <Warning>
-  A stdio server is a program on your machine, with your user's access. The
-  [shell sandbox](/guides/shell-and-files#run-commands-in-a-sandbox) does not cover
-  it, and the web fetch address guard does not cover any MCP server. Add only
-  servers you trust.
+  A server you start with `command` is a program on your machine with your access. The
+  [sandbox](/guides/shell-and-files#run-commands-in-a-sandbox) does not cover it. Add only servers you
+  trust.
 </Warning>
 
-## The control panel
+## What a server sees of your environment
 
-Press `Ctrl+O` or type `/mcp` in the TUI. The panel lists each server with its
-state, transport, auth and tool count.
+A server gets only the keys you name in `secrets` or `env`. It does **not** see your other API keys and
+tokens.
 
-| Key | Action |
-| --- | --- |
-| `c` | Connect |
-| `d` | Disconnect |
-| `r` | Reconnect |
-| `f` | Refresh |
-| `Enter` | Show the server's tools |
-| `Esc` | Close |
+<Accordion title="A server that worked before now finds no token">
+  Older versions passed your whole environment to every server. Name what it needs:
 
-In the REPL, `/mcp [server]` prints the same information as a table.
+  ```yaml
+  secrets: [GITHUB_TOKEN]
+  ```
 
-See [Tools](/concepts/tools) for tool discovery and
-[Configuration](/guides/configuration) for how the `mcp` section resolves.
+  `inherit_env: true` brings the old behaviour back for one server, with a warning in the log. Use it only
+  until you have named the keys. `ziro config doctor` shows which servers to look at.
+
+  <Visibility for="agents">
+    A stdio server gets the OS basics, locale, proxy and certificate settings, the names that start
+    with `NPM_CONFIG_`, `NVM_`, `PNPM_`, `BUN_` or `UV_`, and `VIRTUAL_ENV`, `NODE_PATH`, `PYTHONPATH`,
+    `CONDA_PREFIX`, `JAVA_HOME` and `GOPATH`. On top come `secrets` and then `env`, which wins. A
+    secret without a value is logged and left out. A plugin's server gets only the OS basics and its
+    own declared `env`. `secrets` and `inherit_env` have no effect for it.
+  </Visibility>
+</Accordion>
+
+<Accordion title="Every server setting" id="server-settings">
+  | Key | For | Meaning |
+  | --- | --- | --- |
+  | `transport` | All | `stdio` (default), `sse`, `streamable_http` or `websocket` |
+  | `enabled` | All | `false` keeps the entry but does not connect |
+  | `timeout_s` | All | Time limit for one tool call, 60 seconds by default |
+  | `allowlist` | All | Offer only the tools named here |
+  | `command`, `args` | stdio | The program to start |
+  | `env` | stdio | Extra variables for it |
+  | `secrets` | stdio | Names of stored keys, passed as variables |
+  | `inherit_env` | stdio | `true` passes your whole environment |
+  | `url`, `headers` | Remote | Where to connect, and request headers |
+  | `auth` | `sse`, `streamable_http` | OAuth settings |
+
+  A server that cannot connect does not stop the chat.
+</Accordion>
+
+<Accordion title="A server on the internet, with a token" id="tokens-and-variables">
+  ```yaml
+  mcp:
+    servers:
+      github:
+        transport: streamable_http
+        url: https://api.githubcopilot.com/mcp/
+        headers:
+          Authorization: "Bearer ${GITHUB_TOKEN}"
+  ```
+
+  `${GITHUB_TOKEN}` is read from your environment or `~/.ziro/.env`. It is **not** read from the encrypted
+  keys. A name that is not set stays as you wrote it, with a warning.
+
+  <Visibility for="agents">
+    `${VAR}` works in `command`, `args`, `url`, `env` and `headers`. A trusted project's `.env` counts
+    too. `${DATA_DIR}` is the data folder of the project, by default `~/.ziro/projects/<key>/data`.
+    `${PROJECT_ROOT}` is **not** the user's project: it is the folder Ziro is installed in. Write the
+    path of a project in full.
+  </Visibility>
+</Accordion>
+
+<Accordion title="Sign in with OAuth" id="oauth">
+  ```yaml
+  mcp:
+    servers:
+      tracker:
+        transport: streamable_http
+        url: https://mcp.example.com/mcp
+        auth:
+          type: oauth
+          client_id: my-client
+          scopes: [read]
+          discovery_url: https://auth.example.com/.well-known/oauth-authorization-server
+          flow: auto        # auto | authorization_code | device_code
+  ```
+
+  With `flow: auto`, Ziro opens your browser when it can. Otherwise it prints an address and a code. It
+  keeps the token and renews it.
+
+  Instead of `discovery_url` you can give `authorization_url`, `token_url` and
+  `device_authorization_url`. A server with a wrong `auth` is skipped.
+</Accordion>
+
+<Accordion title="Choose servers per agent">
+  ```yaml
+  # ~/.ziro/agents/<id>/settings.yaml
+  mcp:
+    enable: [github, "team-*"]   # names or patterns from your list
+    deny: []
+    servers: {}                  # servers for this agent only; they win over the same name
+  ```
+
+  Servers of its [plugins](/guides/plugins) connect without `enable`. Ziro ships no list of its own. The
+  `default` agent brings two entries: `deepwiki`, which is on, and `github-pat`, an example that is off.
+
+  A project can have a list in `<project>/.ziro/settings.yaml`. It is ignored until you
+  [trust](/guides/configuration#trust-gate) the project.
+</Accordion>
+
+<Accordion title="How the agent finds the tools" id="using-the-tools">
+  They carry the server's name, such as `github:search_issues`, and the agent
+  [finds and loads them](/concepts/tools) like any other tool.
+
+  <Visibility for="agents">
+    A loaded tool is offered under its own name. If another offered tool has that name already (two
+    servers with `search`, or a built-in), it is offered as `<server>_<tool>`, such as `github_search`,
+    so each name calls one tool. The address guard of `web_fetch` does not cover MCP servers.
+  </Visibility>
+</Accordion>
+
+<Accordion title="Keys in the control panel" id="the-control-panel">
+  | Key | What it does |
+  | --- | --- |
+  | `c` | Connect |
+  | `d` | Disconnect |
+  | `r` | Connect again |
+  | `f` | Refresh |
+  | `Enter` | Show the server's tools |
+  | `Esc` | Close |
+
+  The panel shows state, transport, sign-in and number of tools. In the plain chat, `/mcp [server]` prints
+  the same.
+</Accordion>
+
+Next: [Permissions](/guides/permissions) decide which of these tools may run.

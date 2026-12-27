@@ -1,96 +1,112 @@
 ---
 title: "Web search and fetch"
-description: "Search the web with DuckDuckGo or a self-hosted SearXNG, fetch pages as cleaned text, and see which agents hold web tools and a shell together."
+description: "An agent can search the web and read a page, without a key and without any setup."
 icon: "/icons/web-search.svg"
 keywords: ["web_search", "web_fetch", "duckduckgo", "searxng", "ssrf", "prompt injection"]
 ---
 
-Two tools reach the web. `web_search` returns ranked results with a title, URL
-and snippet. `web_fetch` retrieves one http or https page and returns cleaned text,
-cut to a maximum length.
+- `web_search` returns titles, links and short texts.
+- `web_fetch` reads one page and returns clean text.
 
-Both are on by default. Set `enabled: false` in the agent's `websearch` or
-`webfetch` section and that tool is never registered, so the agent cannot find it.
+Both are on. To take them away from an agent:
 
-## Who holds the web tools
+```yaml
+# ~/.ziro/agents/<id>/settings.yaml
+websearch:
+  enabled: false
+webfetch:
+  enabled: false
+```
 
-| Agent | Web tools | Shell |
+## Who can use the web
+
+A page can contain text that tries to steer an agent. That matters most for an agent that can also run
+commands.
+
+| Agent | Web | Shell |
 | --- | --- | --- |
-| `researcher` | Both | **Runs without asking** |
-| `default` | Both | Asks first |
-| `writer`, `architect`, `product_manager` | Both | None |
-| `coder`, `analyst` | None, in the shipped flavours | Runs without asking |
+| `default` | Yes | Asks every time |
+| `researcher` | Yes | Runs routine commands, asks before sensitive ones |
+| `writer`, `architect`, `product_manager` | Yes | None |
+| `coder`, `analyst` | Not in the shipped flavours | Runs without asking |
 
-A web page can carry text written to steer an agent. That is most dangerous for an
-agent that can also run commands without asking you.
+<Accordion title="How researcher is kept in check">
+  `researcher` reads the web and has a shell, so
+  [command rules](/guides/permissions#rules-for-shell-commands) are on for it. Reading and routine
+  commands run. It asks every time before a command that deletes, installs, uses the network, touches
+  secrets, changes the system or writes outside the project. In a headless run these are refused.
 
-<Warning>
-  **`researcher` holds the web tools and an unattended shell together.** Text on a
-  page it reads could lead it to run a command on your machine, and nothing asks
-  you first. Before you use it on pages you do not trust, make its shell ask, in
-  `~/.ziro/agents/researcher/settings.yaml` (or use `deny` to block the shell):
+  To be asked before **every** command, add this to `~/.ziro/agents/researcher/settings.yaml`. With
+  `deny` in place of `ask` it has no shell at all:
 
   ```yaml
   permissions:
     ask: ["shell:run_shell"]
   ```
-</Warning>
+</Accordion>
 
-In the shipped flavours `coder` and `analyst` do not hold the web tools. Their
-teammates read the web and pass on what they found through shared memory. This
-lowers the risk but does not remove it:
+<Accordion title="Why coder and analyst have no web tools, and the limits of that">
+  Their teammates read the web and pass on what they found through the shared memory. This lowers the
+  risk, it does not remove it:
 
-- The rule lives in the flavours `development`, `engineering` and `research`, not
-  in the agents. In another flavour, `coder` and `analyst` can find and load both
-  tools, unless you turn them off in the agent's own settings.
-- What a teammate writes to shared memory can still contain text from a web page.
-- Without the web tools, a shell command such as `curl` still reaches the network.
-  Only a [sandbox](/guides/shell-and-files#run-commands-in-a-sandbox) closes that.
+  - The rule belongs to the flavours `development`, `engineering` and `research`, not to the agents.
+    Elsewhere, `coder` and `analyst` can load both tools, unless you turn them off in the agent's own
+    settings.
+  - What a teammate writes to the shared memory can still contain text from a page.
+  - A command such as `curl` still reaches the network. Only a
+    [sandbox](/guides/shell-and-files#run-commands-in-a-sandbox) closes that.
+</Accordion>
 
-## Search settings
+<Accordion title="Search settings, and your own SearXNG" id="search-settings">
+  ```yaml
+  websearch:
+    enabled: true
+    provider: duckduckgo     # duckduckgo | searxng
+    max_results: 5
+    timeout_seconds: 15
+    max_snippet_chars: 500
+    region: wt-wt            # DuckDuckGo region, for example us-en
+    safesearch: moderate     # on | moderate | off
+  ```
 
-```yaml
-websearch:
-  enabled: true
-  provider: duckduckgo     # duckduckgo | searxng
-  max_results: 5
-  timeout_seconds: 15
-  max_snippet_chars: 500
-  region: wt-wt            # DuckDuckGo region, for example us-en
-  safesearch: moderate     # on | moderate | off
-```
+  DuckDuckGo needs no key. For your own SearXNG, `searxng_url` is required. Ziro does not fall back to
+  DuckDuckGo then.
 
-DuckDuckGo needs no key. To use your own SearXNG instance, set `searxng_url`,
-which that provider requires. It does not fall back to DuckDuckGo.
+  ```yaml
+  websearch:
+    provider: searxng
+    searxng_url: http://localhost:8080
+    searxng_categories: general
+  ```
 
-```yaml
-websearch:
-  provider: searxng
-  searxng_url: http://localhost:8080
-  searxng_categories: general
-```
+  `researcher` ships with `max_results: 8`.
+</Accordion>
 
-## Fetch settings
+<Accordion title="Fetch settings, and addresses it refuses" id="fetch-settings">
+  ```yaml
+  webfetch:
+    enabled: true
+    timeout_seconds: 15
+    max_content_chars: 20000
+    max_redirects: 5
+    allowed_schemes: [http, https]
+    block_private_hosts: true
+    denylist_hosts: []       # block every host whose name contains one of these
+  ```
 
-```yaml
-webfetch:
-  enabled: true
-  timeout_seconds: 15
-  max_content_chars: 20000
-  max_redirects: 5
-  allowed_schemes: [http, https]
-  block_private_hosts: true
-  denylist_hosts: []       # block any host whose name contains one of these
-```
+  `web_fetch` refuses addresses of your own machine and network. It checks every redirect too. This
+  covers `web_fetch` only, not shell commands or MCP servers.
 
-With `block_private_hosts: true`, `web_fetch` resolves the host and refuses
-loopback, private, link-local, shared and reserved addresses. It checks every
-redirect before it follows it, and connects to the address it checked.
+  <Visibility for="agents">
+    With `block_private_hosts: true` the host is resolved, and loopback, private, link-local, shared
+    and reserved addresses are refused. The connection goes to the address that was checked.
+  </Visibility>
+</Accordion>
 
-The guard covers `web_fetch` only, not shell commands or MCP servers. Setting
-`block_private_hosts: false` turns it off, and these sections are not trust-gated:
-a project's own agent settings can change them before you trust the folder.
+<Accordion title="In a project you do not trust">
+  Ziro ignores its `websearch` and `webfetch` sections until you
+  [trust](/guides/configuration#trust-gate) it. So a cloned folder cannot open your local network to
+  `web_fetch` or send your searches to a server of its choice.
+</Accordion>
 
-See [Flavours](/concepts/flavours) for per-agent overlays,
-[Tool permissions](/guides/permissions) for the approval gate, and
-[Configuration](/guides/configuration) for how these sections resolve.
+Next: [Shell and files](/guides/shell-and-files).

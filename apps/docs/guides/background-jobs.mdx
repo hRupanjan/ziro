@@ -1,24 +1,32 @@
 ---
 title: "Background jobs"
-description: "Submit whole turns to a worker queue, poll their status, and set concurrency and queue limits."
+description: "Hand a whole task to a queue from a script, and fetch the result later."
 icon: "/icons/background-jobs.svg"
 keywords: ["queue", "background jobs", "worker pool", "chat_once", "submit"]
 ---
 
-A background job is a whole turn that runs on its own thread, outside your chat.
-Use it from scripts, and use the SDK to run jobs inside your own program.
+import { QueuePicture } from "/snippets/pictures.jsx";
 
-This is separate from two other things in a chat session:
+<Visibility for="humans">
+  <QueuePicture />
+</Visibility>
 
-- Lines you type while a turn runs wait in the **session queue**. It is always on.
-  See [Steering a running turn](/interfaces/commands#steering-a-running-turn).
-- Shell commands and subagents that an agent sends to the background are listed by
-  `/tasks`. See [Subagents](/concepts/subagents).
+<Visibility for="agents">
+  Picture: jobs wait in a line. Two workers take one each. The results are stored, so they can be fetched
+  later.
+</Visibility>
 
-## Turn on the job queue
+```bash
+ziro-once --submit --agent researcher --message "Compare these two libraries"
+ziro-once --status <job-id>
+ziro-once --status all    # your recent jobs
+```
 
-The job queue is off by default. Of the shipped agents, only `researcher` has it
-on. For another agent, set it in that agent's `settings.yaml`:
+`--submit` waits until the job is **finished** and prints it as JSON. To go on working, start it in the
+background of your shell (`&`, or `Start-Process` in PowerShell) and ask with `--status` from another
+terminal.
+
+Of the shipped agents only `researcher` has the queue on. For another one:
 
 ```yaml
 # ~/.ziro/agents/<agent-id>/settings.yaml
@@ -26,82 +34,78 @@ queue:
   enabled: true
 ```
 
-## Submit and poll
-
-```bash
-ziro-once --user <user-id> --agent researcher --message "<message>" --submit
-ziro-once --user <user-id> --status <job-id>
-ziro-once --user <user-id> --status all
-```
-
-`--submit` runs the job and prints its record when it is **finished**. To carry on
-working, run it in the background with your shell (`&`, or `Start-Process` in
-PowerShell) and check on it from another terminal with `--status`. `--status all`
-shows the most recent jobs.
-
-The record is JSON. The fields you will use most:
-
-| Field | Meaning |
-| --- | --- |
-| `job_id` | The id for `--status`. |
-| `status` | `queued`, `running`, `done`, `error`, or `rejected` (the queue was full). |
-| `result` | The reply, when the job is done. |
-| `error` | Why it failed. |
-| `interrupts` | Approvals that came up and were denied. |
-| `thread_id` | The job's thread. Each job gets its own unless you pass `--thread`. |
-
-If the process dies while a job is waiting or running, the next `--submit` for the
-same user runs that job again.
+<Note>
+  This is something else than `/tasks`, which lists the commands and [subagents](/concepts/subagents) an
+  agent sent to the background in your chat.
+</Note>
 
 ## What a job may do
 
-Nobody is there to answer, so a job is stricter than a chat:
+Nobody is there to answer. So a tool call that needs your approval is **denied**, and a job cannot start
+subagents.
 
-- A tool call that needs approval is denied.
-- A job cannot start subagents.
-- Plugin MCP servers that run a local program, and plugin shell hooks, stay off.
+What an agent may do **without** asking, it may also do in a job.
 
-<Warning>
-What an agent may do **without** asking, it may also do in a job. The shipped
-`researcher` can browse the web and run shell commands without approval, so text on
-a web page could try to steer it into running a command. Give it work only where
-you accept that, or restrict its [permissions](/guides/permissions) first.
-</Warning>
+<Accordion title="What that means for the shipped agents">
+  - `coder` and `analyst` write files and run commands freely.
+  - `researcher` reads the web and runs routine commands. A sensitive command is refused by its
+    [command rules](/guides/permissions#rules-for-shell-commands). Scripts and inline code are refused too
+    where no sandbox can start, as on Windows.
+  - `default` can read, but not write files or run commands.
 
-## Settings
+  <Visibility for="agents">
+    Plugin MCP servers that run a local program, and plugin shell hooks, stay off in a job. HTTP servers
+    of plugins connect.
+  </Visibility>
+</Accordion>
 
-Each agent's `queue` section accepts:
+<Accordion title="What the JSON contains" id="submit-and-poll">
+  | Field | Meaning |
+  | --- | --- |
+  | `job_id` | The id for `--status` |
+  | `status` | `queued`, `running`, `done`, `error`, or `rejected` when the queue was full |
+  | `result` | The reply, when the job is done |
+  | `error` | Why it failed |
+  | `interrupts` | Approvals that came up and were denied |
+  | `thread_id` | The job's chat. Each job gets its own, unless you pass `--thread` |
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `enabled` | `false` | Allow `--submit` for this agent. |
-| `workers` | `2` | Jobs that run at the same time. |
-| `max_depth` | `32` | Jobs that may wait. More are rejected. |
-| `job_recursion_limit` | `50` | Step limit for one job. |
-| `requeue_running_on_start` | `true` | Run jobs again that a crash interrupted. |
-| `inflight_max_depth` | `16` | Session queue: lines that may wait during a turn. |
-| `deliver_when` | `turn_end` | Session queue: send a waiting line when the turn ends, or with `all_idle` once the thread's background subagents finish too. |
+  If the process dies while a job waits or runs, the next `--submit` of the same user runs it again.
+  `--status all` shows the most recent jobs.
+</Accordion>
 
-You can set `workers`, `max_depth`, `inflight_max_depth`, and `job_recursion_limit`
-for all agents at once. Put them under `resources.jobs` in `~/.ziro/settings.yaml`
-or `<project>/.ziro/settings.yaml`. A value there wins over the agent's own `queue`
-section:
+<Accordion title="Every queue setting" id="settings">
+  | Key | Default | Meaning |
+  | --- | --- | --- |
+  | `enabled` | `false` | Allow `--submit` for this agent |
+  | `workers` | `2` | Jobs that run at the same time |
+  | `max_depth` | `32` | Jobs that may wait. More are rejected |
+  | `job_recursion_limit` | `50` | Step limit for one job |
+  | `requeue_running_on_start` | `true` | Run jobs again that a crash cut off |
+  | `inflight_max_depth` | `16` | For your chat: lines that may wait during a turn |
+  | `deliver_when` | `turn_end` | For your chat: send a waiting line when the turn ends. `all_idle` also waits for background subagents |
 
-```yaml
-# ~/.ziro/settings.yaml
-resources:
-  jobs:
-    workers: 2
-    max_depth: 32
-    inflight_max_depth: 16
-```
+  To set `workers`, `max_depth`, `inflight_max_depth` or `job_recursion_limit` for all agents at once, put
+  them in `~/.ziro/settings.yaml`. That value wins:
 
-## From Python
+  ```yaml
+  resources:
+    jobs:
+      workers: 2
+      max_depth: 32
+      inflight_max_depth: 16
+  ```
 
-`agent.submit(prompt)` returns a job id at once, and the job runs while your program
-is alive. It does not need `queue.enabled`. See the
-[Python SDK](/reference/sdk#background-jobs).
+  <Visibility for="agents">
+    The two chat keys belong to the session queue, which holds the lines a user types during a turn. It is
+    always on, see [Steering a running turn](/interfaces/commands#steering-a-running-turn). A trusted
+    project's `.ziro/settings.yaml` can set `resources.jobs` too. An untrusted project's `queue` section
+    is ignored, and its `resources.jobs` can only lower the numbers.
+  </Visibility>
+</Accordion>
 
-See [chat_once](/reference/chat-once) for the other flags,
-[Headless runs](/interfaces/headless) for single turns, and
-[Configuration](/guides/configuration) for how settings files combine.
+<Accordion title="From Python" id="from-python">
+  `agent.submit(prompt)` returns a job id at once, and the job runs while your program is alive. It does not
+  need `queue.enabled`. See the [Python SDK](/reference/sdk#background-jobs).
+</Accordion>
+
+Next: [chat_once](/reference/chat-once) lists the other flags of `ziro-once`.

@@ -1,320 +1,282 @@
 ---
 title: "Configuration"
-description: "How Ziro resolves agent config, the top-level resource tier, layered merge, and where session state lives on disk."
+description: "You change an agent with one settings file in your home folder, and a project can add its own on top."
 icon: "/icons/configuration.svg"
-keywords: ["configuration", "settings.yaml", "resources", "agent folder", "resolution order", "flavour overlay"]
+keywords: ["configuration", "settings.yaml", "resources", "agent folder", "resolution order", "trust", "flavour overlay"]
 ---
 
-An agent's configuration lives in a single **`settings.yaml`** per agent, with one
-optional section per concern. Host-level knobs that bound the whole application
-(not a single persona) live one level up, in a **layer-root `settings.yaml`**.
-Ziro reads both across a fixed chain of layers, most specific to least, and falls
-back to built-in defaults when nothing supplies a value.
+import { LayersPicture } from "/snippets/pictures.jsx";
 
-<Note>
-  The older layout of one split file per concern (`shell_policy.yaml`,
-  `permissions.yaml`, ...) still works: Ziro dual-reads a section from
-  `settings.yaml` **or** the matching split file at each layer. The bundled agents
-  now ship as consolidated `settings.yaml`; run `ziro migrate-config` to fold your
-  own split files into one file.
-</Note>
+<Visibility for="humans">
+  <LayersPicture />
+</Visibility>
 
-## The per-agent folder
+<Visibility for="agents">
+  Picture: three layers of settings. This project's settings lie on top, but only when the user
+  trusts the folder. The user's own settings in `~/.ziro` come next. The settings shipped with
+  Ziro are at the bottom. For each key the agent gets the topmost value.
+</Visibility>
 
-An agent is a directory whose name is the agent id. Its `settings.yaml` holds the
-sections it sets; a missing section falls back to the built-in default.
-
-```text
-agents/
-  default/
-    settings.yaml           # all sections: meta, persona, tools, permissions, shell, ...
-  registry.yaml             # holds only `default`: the agent used when none is named
-```
+To change an agent, write only the keys you want to change:
 
 ```yaml
-# agents/default/settings.yaml  (sections are all optional)
-meta:                       # name, description, enabled, model, provider, retry
-  name: Generalist
-  model: ${PLANNING_MODEL}  # a model tier, see Providers
-persona:                    # was agent_config.yaml
-  system_prompt: |
-    You are a capable, autonomous generalist agent...
-tools:                      # was tool_policy.yaml
-  core_tools: [websearch:web_search, fs_write:write_file]
-permissions:                # was permissions.yaml
-  default_action: allow
-shell:                      # was shell_policy.yaml (default OFF unless present)
-  enabled: true
+# ~/.ziro/agents/default/settings.yaml
+shell:
+  timeout_s: 300
 ```
 
-The sample shows the shape, not the shipped file. Each section key is the old file name minus its `_policy` / `_servers` / `_config`
-suffix: `shell_policy.yaml` → `shell`, `mcp_servers.yaml` → `mcp`,
-`agent_config.yaml` → `persona`, `plugin_config.yaml` → `plugins`.
+Everything else stays as it was, also after an upgrade. Then check it:
 
-`registry.yaml` is deliberately tiny: it names the default agent and nothing else.
-Whether an agent is selectable is its own `meta.enabled` flag, not a central list.
+```bash
+ziro config doctor
+```
 
-<Tip>
-  Agent, layer, flavour and theme files have a published JSON Schema, so your editor can
-  flag a typo as you type, and `ziro config doctor` checks every config file at once. See
-  [Validating config](/guides/config-validation).
-</Tip>
+[Agent files](/reference/agent-files) lists every key.
+[Validating config](/guides/config-validation) shows how your editor can check it while you type.
 
-## The resolution chain
+## Which value wins
 
-Config resolves across three layers, most specific first:
+For each key, the first one that has it:
 
-<Steps>
-  <Step title="Project layer">
-    `<project>/.ziro/agents/<id>/`: this repo, this agent.
-  </Step>
-  <Step title="User layer">
-    `~/.ziro/agents/<id>/`: this machine, this agent. This is where you change a
-    built-in agent. Upgrades leave it alone.
-  </Step>
-  <Step title="Bundled package">
-    The `settings.yaml` shipped inside the `ziro` package.
-  </Step>
-  <Step title="Built-in defaults">
-    No layer defines a section: the loader constructs the config object from its
-    model defaults.
-  </Step>
-</Steps>
+1. **The flavour** you started in, if it sets this key
+2. **The project:** `<project>/.ziro/agents/<id>/settings.yaml`, if you trust the project
+3. **You:** `~/.ziro/agents/<id>/settings.yaml`
+4. **Ziro:** the settings shipped with the agent, then the built-in default
 
-Two consequences worth internalising:
+A list replaces the whole list below it, so repeat what you want to keep.
 
-- **Per section, deep-merged across layers.** For each section, every layer that
-  defines it contributes, and the layers **deep-merge** most-specific-last: a
-  project `settings.yaml` that sets only `shell.timeout_s` inherits the rest of
-  the bundled `shell` section. This is safer than a wholesale replace: you cannot
-  silently drop a guardrail by omitting it.
-- **Section or split file, per layer.** At each layer the contribution is that
-  layer's `settings.yaml` section if present, else its legacy split file. So a
-  project split `shell_policy.yaml` still overrides a bundled `shell` section.
+<Accordion title="Exceptions and details" id="the-resolution-chain">
+  - `security.fs_deny_paths` is the one list that adds up: the entries of every layer count.
+  - An agent without a `plugins` section in any layer has no plugins. For every other section,
+    leaving it out means the default.
+  - A config file in the folder you start in, such as `permissions.yaml` or `hooks.yaml` next to
+    your code, is **not read**. Only files in the layers above count.
 
-<Note>
-  A missing section is normal and safe: it degrades to built-in defaults. The one
-  deliberate exception is the `plugins` section: an agent no layer supplies it for
-  surfaces **zero** plugins (absence is opt-out). See [Plugins](/guides/plugins).
-</Note>
+  <Visibility for="agents">
+    Layers merge deeply, per section and key. A flavour can set only `shell`, `guardrails`,
+    `websearch`, `webfetch` and `voice`, under the keys `shell_policy.yaml`,
+    `guardrails_policy.yaml`, `websearch_policy.yaml`, `webfetch_policy.yaml` and
+    `voice_policy.yaml`. Its `policies["<agent>/<file>"]` win over its `shared_policies[<file>]`.
+    The overlay is merged in memory before the config is built. `ziro init --flavour <name>`
+    writes the flavour's `policies` for that agent into the new project agent's `settings.yaml`.
+  </Visibility>
+</Accordion>
+
+<Accordion title="What is in an agent's folder" id="the-per-agent-folder">
+  ```text
+  agents/
+    default/
+      settings.yaml      # all sections: meta, persona, tools, permissions, shell, ...
+    registry.yaml        # one key, default: the agent used when you name none
+  ```
+
+  ```yaml
+  # the shape, not the shipped file
+  meta:
+    name: Generalist
+    model: ${PLANNING_MODEL}    # a model tier, see Providers
+  persona:
+    system_prompt: |
+      You are a capable, autonomous generalist agent...
+  tools:
+    core_tools: [websearch:web_search, fs_write:write_file]
+  permissions:
+    default_action: allow
+  shell:
+    enabled: true
+  ```
+
+  Whether you can choose an agent is its own `meta.enabled`, not a central list. `shell` is off
+  unless a layer turns it on.
+</Accordion>
 
 ### Trust gate
 
-The first interactive run in a folder with project config (`.ziro/`, `.env`, or
-`.claude/settings.json`) asks whether you trust it. Headless runs never ask: a folder you
-have not trusted stays untrusted. Changing any file in the project's `.ziro/`, apart from
-`data/`, ends the trust until you confirm it again.
+A project can bring its own `.ziro/` folder, and that folder can contain anything. So the first time
+you run `ziro` there, it asks: **Trust this directory?** Until you say yes, Ziro ignores
+everything in it that could give an agent more access. If its files change later, it asks again.
 
-Until you trust a project, Ziro ignores these parts of it, and your own or the built-in
-values apply:
+<Accordion title="Everything an untrusted project cannot do">
+  | From an untrusted project | What is ignored |
+  | --- | --- |
+  | Whole sections of an agent or flavour | `permissions`, `modes`, `mcp`, `hooks`, `plugins`, `sandbox`, `fs`, `webfetch`, `websearch`, `guardrails`, `voice`, `memory`, `compaction`, `queue`, `attachments`, `agents_md`, `system_info` |
+  | `shell` | Everything except the three values that tighten: `mode: sandbox`, `enabled: false`, `confine: true` |
+  | `meta` | `model`, `provider`, `reasoning_effort` and `retry`. All of `meta` for an agent you already have |
+  | `tools` | `denylist`, `max_active`, the round budgets and `recursion_limit` |
+  | `subagents` | `routing`, `model_defaults`, `background`, `notify_on_completion`, `transcript_max_chars` |
+  | `.ziro/settings.yaml` | The `mcp` servers, `skills`, `data`, and `ttl_days` and `clear_on_resume` of `resources.scratch` |
+  | `.ziro/models.yaml` | `tiers` and `cache` |
+  | `.ziro/.subagents/` | A subagent named like one you have. In the others: model, provider, thinking level and hooks |
+  | `registry.yaml` | Its choice of default agent |
+  | The project's `.env` | The whole file |
 
-| From an untrusted project | What is ignored |
-| --- | --- |
-| Agent `settings.yaml` | The `permissions`, `mcp`, `hooks`, `plugins`, and `sandbox` sections |
-| `shell` section | `sandbox_launcher`, `sandbox_image`, `workdir`, `env_passthrough`, `secrets`, and any `mode` except `sandbox` |
-| `subagents` section | `routing` and `model_defaults` |
-| `.ziro/settings.yaml` | The `mcp` catalog, `skills`, `resources.scratch.ttl_days`, and `resources.scratch.clear_on_resume` |
-| `.ziro/models.yaml` | `tiers` and `cache` |
-| `.ziro/.subagents/` | A subagent with the same name as one of yours or a built-in one, and `model`, `provider`, and `reasoning_effort` in any other |
-| Project `.env` | The whole file |
+  Its own agents, skills and flavours are offered after yours and never replace them. If the only
+  agents left come from the project, you must name one with `--agent`.
 
-Other limits it may only tighten:
+  Personas, core tools and `fs_deny_paths` still count.
+</Accordion>
 
-- In `subagents`: `enabled`, `max_depth`, `max_spawns_per_thread`, `enable_parallel`,
-  `max_parallel`, `max_background`, `timeout_s`, `auto_reinvoke`,
-  `child_recursion_count_default`, `allowed_children`, and `denylist`. That means lower
-  numbers, switches turned off, fewer allowed children, and more denied ones.
-- In `resources`: it can lower a number, never below 1, and turn
-  `background_shells.persist_default` off.
-- In `models.yaml`: it can turn a model capability off and raise `long_context_tokens`.
+<Accordion title="What it may only make stricter">
+  - `subagents`: lower numbers, switches turned off, fewer allowed children, more denied ones.
+  - `resources`: lower numbers, never below 1, and `background_shells.persist_default` off.
+  - `core_tools`: without the tools that your own `denylist` names.
+  - `models.yaml`: a model capability turned off, and a higher `long_context_tokens`.
 
-Everything else in the project's config still applies, including personas, tool lists, and
-the `fs`, `webfetch`, and `modes` sections. A project can therefore start new threads in the
-`auto` mode, which runs tools without asking, before you trust it. In a project you do not
-know, read its `.ziro/` folder first. See [Permissions](/guides/permissions#execution-modes).
+  <Visibility for="agents">
+    The `subagents` keys are `enabled`, `max_depth`, `max_spawns_per_thread`, `enable_parallel`,
+    `max_parallel`, `max_background`, `timeout_s`, `auto_reinvoke`,
+    `child_recursion_count_default`, `max_child_requests`, `allowed_children` and `denylist`.
+    An empty `allowed_children` would mean any child, so it is ignored. If none of the named
+    children is allowed by the layer below, subagents are turned off.
+  </Visibility>
+</Accordion>
 
-## The top-level resource tier
+<Accordion title="When Ziro asks, and where your answer is">
+  It asks in a normal `ziro` run when the project has a `.ziro/` folder, a `.env`, or a
+  `.claude/settings.json` or `.claude/settings.local.json`. A [headless](/interfaces/headless) run
+  never asks: the project stays untrusted.
 
-Some knobs bound host resources, not a persona: how many subagents fan out, the
-background job pool, scratch and background-shell garbage collection. Because a
-thread can switch agents mid-conversation, these do not belong on any one agent.
-They live in a **layer-root** `settings.yaml` (`~/.ziro/settings.yaml`,
-`<project>/.ziro/settings.yaml`, or bundled):
+  Your answer covers the content of `.ziro/`, without `data/`. It is stored in
+  `~/.ziro/trusted.json`.
 
-```yaml
-# <layer>/settings.yaml
-resources:
-  subagents:
-    max_parallel: 3        # fan-out semaphore
-    max_background: 4       # concurrent detached children
-  jobs:                     # background worker queue
-    workers: 2
-    max_depth: 32
-    inflight_max_depth: 16
-  scratch:
-    ttl_days: 7
-    max_scratch_bytes: 268435456
-  background_shells:
-    ttl_hours: 24
-security:                   # instance-wide floor: agents extend, never shrink
-  fs_deny_paths: []         # ADDED to the shipped secret denials, never subtractable
-```
-
-For `resources`, a project you trust overrides your own values, up or down. A project you
-have not trusted can only lower them.
-
-`security.fs_deny_paths` adds to the shipped list of files the agent may never read or
-write, such as `.env` files and private keys. Nothing can remove a shipped entry. Like any
-list, though, the project's `fs_deny_paths` replaces yours, even in a project you have not
-trusted, so do not count on your own extra entries there.
-
-Where the top-level tier is unset, each knob falls back to the per-agent value
-(`subagents`, `queue`, `fs` sections), so existing configs keep working.
-
-## The flavour overlay
-
-A [flavour](/concepts/flavours) is a top-level container selected once at launch.
-Beyond scoping which agents and threads you see, it can overlay a policy baseline
-onto its member agents, merged **in memory, before the config object is built**:
-
-| Source | Scope |
-| --- | --- |
-| `shared_policies[<file>]` | Every agent in the flavour |
-| `policies["<agent>/<file>"]` | One named agent (wins on a clash) |
-
-`<file>` is one of `shell_policy.yaml`, `guardrails_policy.yaml`, `websearch_policy.yaml`,
-`webfetch_policy.yaml`, or `voice_policy.yaml`. Other names have no effect.
-
-So the full order for any one config value is:
-
-```text
-flavour per-agent overlay
-  → flavour shared overlay
-    → resolved section (project → user → bundled, deep-merged)
-      → built-in default
-```
-
-With no active flavour there is no overlay. `ziro init --flavour <name>` writes the
-flavour's `policies` for that agent into the new project agent's `settings.yaml`.
-
-## Registration gates
-
-Several sections gate registration entirely: when `shell`, `websearch`, or
-`webfetch` has `enabled: false` (or is absent, for the default-off features), the
-tool is never registered. It is invisible to `search_tools` and to the subagent
-permission view. The absence *is* the disable switch.
-
-## Migrating split files
-
-```bash
-ziro migrate-config --dry-run     # report what would fold, write nothing
-ziro migrate-config               # fold each agent's split files into settings.yaml
-ziro migrate-config --path <dir>  # a single agent dir
-```
-
-Folding is safe: an agent resolves identically before and after. The original files are
-renamed to `*.migrated` as backups; `--delete` deletes them instead.
+  <Visibility for="agents">
+    `ZIRO_TRUST_ALL=1` trusts every folder. It counts only as a real environment variable, not from
+    any `.env` file. A source checkout of Ziro trusts its own repository.
+  </Visibility>
+</Accordion>
 
 ## API keys
 
-`ziro setup` and `/settings` save provider API keys in an encrypted file,
-`~/.ziro/secrets.enc`. The key that opens it lives in your operating system's credential
-store (Windows Credential Manager, macOS Keychain, or a Linux keyring). When there is no
-credential store, Ziro falls back to plain text in `~/.ziro/.env`.
+`ziro setup` and `/settings` save your keys encrypted. You can also do it by hand:
 
 ```bash
 ziro secrets list                      # names only, never values
-ziro secrets set OPENROUTER_API_KEY    # asks for the value, or reads it from stdin
+ziro secrets set OPENROUTER_API_KEY    # asks for the value
 ziro secrets delete OPENROUTER_API_KEY
-ziro secrets migrate                   # move provider keys out of an older ~/.ziro/.env
 ```
 
-`migrate` leaves the old file as `.env.bak`. Delete it once Ziro works.
+You can store other keys too, such as `GITHUB_TOKEN`. An [MCP server](/guides/mcp) or the
+[shell](/guides/shell-and-files) gets one only if you list its name there under `secrets`.
 
-An environment variable of the same name wins over the stored key. Langfuse keys and
-`DATABASE_URL` stay in `.env`. You can store other keys too, for example
-`ziro secrets set GITHUB_TOKEN`, and hand them to an [MCP server](/guides/mcp) or to
-[shell commands](/guides/shell-and-files) by listing the name under `secrets` there. For a
-machine without a credential store, see
-[Key storage](/reference/environment#key-storage).
+<Accordion title="How keys are stored, and what that does not protect">
+  The keys are in `~/.ziro/secrets.enc`. What opens the file is in your system's credential store:
+  Windows Credential Manager, macOS Keychain or a Linux keyring. Without one, Ziro falls back to
+  plain text in `~/.ziro/.env`. For other ways, see
+  [Key storage](/reference/environment#key-storage).
 
-<Warning>
-The encryption protects a copied file. It does not protect you from programs running under
-your own user account, which can ask the credential store for the key. That includes shell
-commands an agent runs outside a [sandbox](/guides/shell-and-files).
-</Warning>
+  This protects a copied file. It does **not** protect you from programs that run as you, because
+  they can ask the credential store too. That includes shell commands an agent runs outside a
+  [sandbox](/guides/shell-and-files#run-commands-in-a-sandbox).
 
-## State files
+  `ziro secrets set` can also read the value from standard input. An environment variable with the
+  same name wins over the stored key. Langfuse keys and `DATABASE_URL` stay in `.env`.
 
-Config files describe intent and are yours to edit and commit. **State** files
-record what happened and are written by Ziro.
+  To move keys out of an older `.env`, run `ziro secrets migrate`. It leaves the old file as
+  `.env.bak`. Delete that once Ziro works.
+</Accordion>
 
-<ResponseField name="~/.ziro/.env" type="layered env file">
-  The LLM provider, default models, Langfuse credentials, and `DATABASE_URL`. Written by
-  the setup wizard (`ziro setup`) and by `/settings`; you can also edit it. A trusted
-  project's own `.env` overrides it, and real environment variables override both.
-</ResponseField>
+<Accordion title="Limits for the whole machine" id="the-top-level-resource-tier">
+  Some limits belong to your machine and not to one agent. They are in `~/.ziro/settings.yaml`:
 
-<ResponseField name="~/.ziro/users.json" type="MRU registry">
-  The list of known user ids, `last_user`, and the last flavour each user chose.
-  Drives the launch-time user picker and the `/user` command.
-</ResponseField>
+  ```yaml
+  resources:
+    subagents:
+      max_parallel: 3
+      max_background: 4
+    jobs:                     # the background job queue
+      workers: 2
+      max_depth: 32
+      inflight_max_depth: 16
+    scratch:
+      ttl_days: 7
+      max_scratch_bytes: 268435456
+    background_shells:
+      ttl_hours: 24
+  security:
+    fs_deny_paths: []         # added to the files no agent may read or write
+  data:
+    location: home            # where chats are saved: home or project
+  ```
 
-<ResponseField name="<project>/.ziro/data/threads.json" type="per-project index">
-  Thread metadata: user, agent, flavour, title, timestamps, and any per-thread
-  LLM or plugin overrides. Checkpoints remain the source of truth for
-  conversation *content*. Outside a project the file is in `~/.ziro/data/`.
-</ResponseField>
+  A project you trust can change `resources` in both directions. Nobody can remove a shipped entry
+  from the denied files.
 
-Two more per-project areas are keyed outside the repo by a stable workspace key
-(`<basename>-<hash>`): project memory under `~/.ziro/projects/<key>/memory/` and
-the per-thread scratchpad in a private folder under your system temp directory. See
-[Memory](/concepts/memory).
+  <Visibility for="agents">
+    A key that is unset here falls back to the agent's own `subagents`, `queue`, `fs` or `shell`
+    section. A project and the shipped package can have a layer-root `settings.yaml` too. `data` is
+    read only from the user's file.
+  </Visibility>
+</Accordion>
 
-## Runtime mode
+<Accordion title="Files that Ziro writes itself" id="state-files">
+  | File | What it holds |
+  | --- | --- |
+  | `~/.ziro/.env` | Provider, default models, Langfuse keys, `DATABASE_URL`. Written by `ziro setup` and `/settings`, and you may edit it |
+  | `~/.ziro/users.json` | Users, the last one, and each one's last flavour |
+  | `~/.ziro/projects/<key>/data/threads.json` | The list of a project's chats: user, agent, flavour, title, times, and the model or plugins chosen in a chat |
+  | `~/.ziro/projects/<key>/data/checkpoints.db` | The chats themselves |
+  | `~/.ziro/projects/<key>/memory/` | Project [memory](/concepts/memory) |
 
-One environment variable decides the whole storage backend:
+  `<key>` is the folder name and a short code. Outside a project, the data is in `~/.ziro/data/`.
 
-| `DATABASE_URL` | Store | Checkpointer | Vectors |
-| --- | --- | --- | --- |
-| unset (dev) | SQLite, `~/.ziro/memories.db` | SQLite, `<project>/.ziro/data/checkpoints.db` | FAISS, in `<project>/.ziro/data/` |
-| set (prod) | PostgreSQL | PostgreSQL | pgvector |
+  A real environment variable wins over a trusted project's `.env`, and that wins over
+  `~/.ziro/.env`. Some names count only as [real environment
+  variables](/reference/environment#names-that-no-env-file-can-set).
 
-Outside a project, `~/.ziro/data/` takes the place of `<project>/.ziro/data/`. A source
-checkout uses `./data/` for everything. See
-[Storage modes](/installation#storage-modes).
+  <Visibility for="agents">
+    With `data.location: project` (or `ZIRO_DATA_LOCATION=project`) the data folder is
+    `<project>/.ziro/data/`. A source checkout uses `./data/`.
+  </Visibility>
+</Accordion>
 
-## Inspecting and editing
+<Accordion title="SQLite or PostgreSQL" id="runtime-mode">
+  One variable decides:
 
-```bash
-ziro config doctor                  # every problem in every config file
-ziro agents list                    # agents and their on/off state
-ziro agents add my_agent --name "My Agent"
-ziro agents set-model my_agent anthropic/claude-sonnet-4
-ziro agents disable my_agent
-ziro setup                          # re-run the setup wizard
-```
+  | `DATABASE_URL` | Memories | Chats | Document index |
+  | --- | --- | --- | --- |
+  | Not set | SQLite, `~/.ziro/memories.db` | SQLite, `checkpoints.db` in the project's data folder | FAISS, in the same folder |
+  | Set | PostgreSQL | PostgreSQL | pgvector |
 
-`ziro agents` saves its changes in `~/.ziro/agents/<id>/settings.yaml`, for built-in
-agents too, so they survive upgrades. See [Manage agents](/reference/manage-agents).
+  See [Storage modes](/installation#storage-modes).
+</Accordion>
 
-In chat, `/settings` edits the provider, API key, models, theme, Langfuse, and database
-settings. A change takes effect right away, except `DATABASE_URL`, which applies the next
-time you start Ziro.
+<Accordion title="Move from the older split files" id="migrating-split-files">
+  Older versions had one file per section. They still work: at each layer Ziro reads the section
+  from `settings.yaml`, or else from the split file.
 
-## Next steps
+  ```bash
+  ziro migrate-config --dry-run     # show what would move, write nothing
+  ziro migrate-config               # fold each agent's split files into settings.yaml
+  ziro migrate-config --path <dir>  # one agent folder
+  ```
 
-<Columns cols={3}>
-  <Card title="Validating config" icon="/icons/config-validation.svg" href="/guides/config-validation">
-    Editor schemas and `ziro config doctor`.
-  </Card>
-  <Card title="Agent file reference" icon="/icons/agent-files.svg" href="/reference/agent-files">
-    Every section of `settings.yaml`.
-  </Card>
-  <Card title="Environment variables" icon="/icons/keys.svg" href="/reference/environment">
-    The variables you can set and what they change.
-  </Card>
-  <Card title="Providers and models" icon="/icons/any-model.svg" href="/guides/providers">
-    Pinning a provider and model per agent.
-  </Card>
-</Columns>
+  The agent behaves the same before and after. The old files are kept as `*.migrated`, or deleted
+  with `--delete`.
+
+  <Visibility for="agents">
+    A section is named like its old file without `_policy`, `_servers` or `_config`:
+    `shell_policy.yaml` is `shell`, `mcp_servers.yaml` is `mcp`. Exceptions: `agent_config.yaml` is
+    `persona`, `plugin_config.yaml` is `plugins`, `attachment_policy.yaml` is `attachments`,
+    `tool_policy.yaml` is `tools`.
+  </Visibility>
+</Accordion>
+
+<Accordion title="Change settings without opening a file" id="inspecting-and-editing">
+  ```bash
+  ziro agents list
+  ziro agents add my_agent --name "My Agent"
+  ziro agents set-model my_agent anthropic/claude-sonnet-4
+  ziro agents disable my_agent
+  ziro setup                          # run the setup again
+  ```
+
+  In a chat, `/settings` edits provider, API key, models, theme, Langfuse and database. It counts
+  at once, except `DATABASE_URL`, which counts from the next start.
+</Accordion>
+
+<Accordion title="Turning a feature off removes its tool" id="registration-gates">
+  With `enabled: false` in `shell`, `websearch` or `webfetch`, the tool does not exist for the agent
+  and its subagents. See [Tools](/concepts/tools#a-disabled-tool-is-not-registered-at-all).
+</Accordion>
+
+Next: [Providers and models](/guides/providers).

@@ -1,15 +1,22 @@
 ---
 title: "Providers and models"
-description: "Choose an LLM provider and model globally, per agent, or per thread, including custom OpenAI- and Anthropic-compatible endpoints."
+description: "Use any model you have a key for, and give hard work and simple work different models."
 icon: "/icons/any-model.svg"
 keywords: ["provider", "model", "openrouter", "anthropic", "openai", "custom provider", "model tiers"]
 ---
 
-Ziro talks to LLMs through a provider registry. Three providers ship live, any
-OpenAI- or Anthropic-compatible endpoint can be registered as a custom provider,
-and provider and model always resolve together as one coupled pair.
+import { TiersPicture } from "/snippets/pictures.jsx";
 
-## The built-in providers
+<Visibility for="humans">
+  <TiersPicture />
+</Visibility>
+
+<Visibility for="agents">
+  Picture: an agent names a tier, not a model. The planning tier gets the provider's strongest model,
+  execution its everyday model, fast execution its small one.
+</Visibility>
+
+You need a key for one of these. `ziro setup` asks for it and stores it encrypted.
 
 | Provider | API key | Default model |
 | --- | --- | --- |
@@ -17,386 +24,292 @@ and provider and model always resolve together as one coupled pair.
 | `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` |
 | `openai` | `OPENAI_API_KEY` | `OPENAI_MODEL` |
 
-You need a key for one of them. `ziro setup` and `/settings` save it in an encrypted
-store, and so does `ziro secrets set ANTHROPIC_API_KEY`, which asks for the value. You can
-also export the variable. See [API keys](/guides/configuration#api-keys).
+Any other service that speaks the OpenAI or Anthropic format works as a
+[custom provider](#custom-providers).
 
-Each provider reads its own live source of truth for capabilities (OpenRouter's
-`/models`, Anthropic's `/v1/models`, OpenAI's `/v1/models`), cached on disk with
-a 24-hour TTL. So context windows, max output tokens, and reasoning support stay
-current without a Ziro release. A catalog miss stays conservative rather than
-guessing wrong.
+## Change the model
 
-## Global default
+| Where | How | Counts for |
+| --- | --- | --- |
+| In a chat | `/model` | This chat |
+| In a chat | `/settings` | Every chat without its own choice |
+| For one agent | `ziro agents set-model researcher <id>` | That agent |
+| How much it thinks | `/think high` | This chat |
 
-`ZIRO_LLM_PROVIDER` sets the provider for every agent that does not pin one. When it is
-unset, Ziro uses the first of OpenRouter, Anthropic, and OpenAI that has a key.
+`/model` lists the models of the provider in use. To see another provider's models, change the provider
+in `/settings` first.
+
+With keys for several providers, choose one in `~/.ziro/.env`. If you do not, Ziro takes the first of
+OpenRouter, Anthropic and OpenAI that has a key.
 
 ```bash
-# ~/.ziro/.env
 ZIRO_LLM_PROVIDER=anthropic
 ANTHROPIC_MODEL=claude-sonnet-5
 ```
 
-A name Ziro does not know falls back to `openrouter`. Other settings that apply to every
-provider:
+<Accordion title="A model for one agent" id="per-agent-pinning">
+  ```yaml
+  # ~/.ziro/agents/researcher/settings.yaml
+  meta:
+    provider: openrouter
+    model: google/gemini-2.5-flash
+  ```
 
-| Variable | Effect |
-| --- | --- |
-| `ZIRO_REASONING_EFFORT` | Default reasoning effort |
-| `ZIRO_MAX_RETRIES` | How many times a request is tried in total (default 3) |
-| `ZIRO_RETRY_BASE_DELAY` | Seconds before the first retry; each later wait is longer (default 1.0) |
+  Or without opening a file:
 
-For these three, the older `OPENROUTER_REASONING_EFFORT`, `OPENROUTER_MAX_RETRIES`, and
-`OPENROUTER_RETRY_BASE_DELAY` are still read when the `ZIRO_` name is unset.
+  ```bash
+  ziro agents set-provider researcher openrouter
+  ziro agents set-model researcher anthropic/claude-sonnet-4
+  ziro agents set-model researcher none   # back to the provider's default
+  ```
 
-## Per-agent pinning
+  Leave out `provider` to follow your general choice, and `model` to use the provider's default. The
+  shipped agents name no provider, so they run on the one you have. An agent that names a provider Ziro
+  does not know stops with an error. It is never moved to another one in silence.
+</Accordion>
 
-An agent pins a provider and a model in the `meta` section of its `settings.yaml`:
+<Accordion title="Which provider and model win" id="the-coupling-rule">
+  They always go together, so you never send one provider's model name to another.
 
-```yaml
-# ~/.ziro/agents/researcher/settings.yaml
-meta:
-  provider: openrouter
-  model: google/gemini-2.5-flash
-```
+  1. **You chose a model.** Its provider comes with it.
+  2. **Otherwise the provider decides.** The agent's model is used if it fits that provider, else the
+     provider's default model.
 
-Omit `provider` to use the global default. Omit `model` (or set it to `null`) to use that
-provider's default model. The built-in agents pin no provider, so they run on whichever
-one you have a key for.
+  <Visibility for="agents">
+    When only a model id is known, its shape names the provider: an id with `/` is `openrouter`,
+    `claude-*` is `anthropic`, and `gpt-*`, `o1*`, `o3*` or `o4*` is `openai`. `/model` pins the
+    choice to the thread. It wins over the agent's model and comes back on resume. The provider in
+    `/settings` is the general default for every thread without a pin. A `ZIRO_LLM_PROVIDER` that Ziro
+    does not know falls back to `openrouter`.
+  </Visibility>
+</Accordion>
 
-Change a pin without editing YAML:
+## Model tiers
+
+Most shipped agents and subagents do not name a model. They name a **tier**, and you say once what each
+tier means:
 
 ```bash
-ziro agents set-provider researcher openrouter
-ziro agents set-model researcher anthropic/claude-sonnet-4
-ziro agents set-model researcher none   # clear the pin
+# ~/.ziro/.env
+OPENROUTER_PLANNING_MODEL=anthropic/claude-opus-4
+OPENROUTER_EXECUTION_MODEL=anthropic/claude-sonnet-4
+OPENROUTER_FAST_EXECUTION_MODEL=google/gemini-2.5-flash
 ```
 
-This works for built-in agents too. The change is saved in
-`~/.ziro/agents/<id>/settings.yaml` and survives upgrades. See
-[Manage agents](/reference/manage-agents).
+A tier you do not set uses the provider's default model. `/model info` shows what each one is now, and
+`/settings` can change them.
 
-<Warning>
-  An agent that pins a provider Ziro does not know stops with an error. It is never moved
-  to another provider silently.
-</Warning>
+<Accordion title="Use a tier in your own agent">
+  ```yaml
+  model: ${EXECUTION_MODEL}
+  ```
 
-## The coupling rule
+  The tokens are `${PLANNING_MODEL}`, `${EXECUTION_MODEL}` and `${FAST_EXECUTION_MODEL}`. The token must
+  be the whole value. It follows the provider in use, so the same agent works for you on OpenRouter and
+  for a colleague on Anthropic.
 
-Provider and model are **one coupled pair, never two independent axes.** Treating
-them independently is what produces a provider switch that 404s: you keep the
-old provider's model id and point it at the new provider's endpoint.
+  | Tier | Good for |
+  | --- | --- |
+  | `planning` | Thinking a task through |
+  | `execution` | Most of the work |
+  | `fast_execution` | Many small, cheap tasks |
+</Accordion>
 
-Resolution works like this:
+<Accordion title="Set tiers in a file, and correct what Ziro knows about a model">
+  A `models.yaml` in `~/.ziro/` or in a project's `.ziro/`:
 
-<Steps>
-  <Step title="An explicit model choice wins, and carries its provider">
-    If you pick a model directly, its provider comes with it. When only a model id is
-    known, Ziro infers the provider from its shape: an id containing `/` means
-    `openrouter`, `claude-*` means `anthropic`, and `gpt-*`, `o1*`, `o3*`, or `o4*`
-    means `openai`.
-  </Step>
-  <Step title="Otherwise, provider first">
-    The provider decides. The agent's pinned model is honoured only if it is
-    compatible with that provider; otherwise the provider's default model is
-    used.
-  </Step>
-</Steps>
+  ```yaml
+  tiers:
+    openrouter:
+      planning: anthropic/claude-opus-5-5
+      execution: anthropic/claude-sonnet-5-5
+      fast_execution: anthropic/claude-haiku-5-5
+    openrouter-team:            # a custom provider, written as you named it
+      execution: openai/gpt-6
 
-In a session, `/model` pins your choice to the current thread. The pin overrides the
-agent's own model and is restored when you resume the thread. Changing the provider in
-`/settings` is different: it changes the global default for every thread that has no pin
-of its own.
+  long_context_tokens: 200000   # from this size a model counts as long_context
+  capabilities:
+    my-corp:
+      corp-large:
+        reasoning: true
+        vision: true
+        context_length: 256000
+        max_output: 16000
+  ```
 
-<Note>
-  `/model` lists the **active** provider's catalog, not a merged list across all
-  providers. Switch provider first if you want to see another provider's models.
-</Note>
+  A variable such as `OPENROUTER_PLANNING_MODEL` wins over the file, and a project's file over yours, key
+  by key. In a project you do not [trust](/guides/configuration#trust-gate), `tiers` is ignored.
+
+  <Visibility for="agents">
+    Order for a tier: the variable `<PROVIDER>_<TIER>_MODEL`, the most specific `tiers:` pin, then
+    `<PROVIDER>_MODEL`. For a custom label the variable name is the label in upper case, with every
+    run of other characters turned into `_`: `openrouter-team` reads
+    `OPENROUTER_TEAM_PLANNING_MODEL`. The older form `OPENROUTER-TEAM_PLANNING_MODEL` is not read, and
+    Ziro logs a warning with the right name. `/model info` shows each tier's source: `env`,
+    `config:<layer>` or `default`. The capability switches are `vision`, `reasoning`, `tools` and
+    `long_context`. `ziro config doctor` warns about ignored tiers.
+  </Visibility>
+</Accordion>
 
 ## Custom providers
 
-Any OpenAI- or Anthropic-compatible endpoint becomes a first-class provider by
-adding a label to `~/.ziro/custom_providers.json`. Each label reuses a native
-adapter, pointed at your `base_url`.
-
-The file belongs to the current home. If you run Ziro with `--home work`, it reads
-`~/.ziro-work/custom_providers.json` instead, so copy the file there to keep its labels,
-and add the key with `ziro --home work secrets set MY_CORP_API_KEY`.
+`ziro setup` has **add custom provider**: it asks for everything and checks it. Or write
+`~/.ziro/custom_providers.json` yourself:
 
 ```json
 {
   "my-corp": {
     "style": "openai",
     "base_url": "https://llm.corp.example/v1",
-    "headers": { "X-Org": "platform" },
     "models": ["corp-large", "corp-fast"]
   }
 }
 ```
 
-<ParamField path="style" type='"openai" | "anthropic"' default="openai">
-  Which native adapter to reuse. This is the wire protocol your endpoint speaks,
-  not the vendor behind it.
-</ParamField>
-
-<ParamField path="base_url" type="string" required>
-  Your endpoint's base URL.
-</ParamField>
-
-<ParamField path="headers" type="object">
-  Extra headers sent on every request. A value holding `{thread_id}` (or
-  `{session_id}`) is filled per request with the raw thread id, not a hash, so it
-  can carry local names such as `job::<user>::...` or a subagent's agent id.
-</ParamField>
-
-<ParamField path="models" type="string[]">
-  A typed fallback model list, used when the endpoint's live model list cannot be
-  fetched.
-</ParamField>
-
-<ParamField path="input_modalities" type="string[]" default='["text"]'>
-  What the endpoint's models accept, for example `["text", "image"]`. Without `image`, the
-  model gets a line of text naming an attached image instead of the image itself.
-</ParamField>
-
-The API key never goes in the JSON. Its name comes from the label, in upper case with
-every run of other characters turned into `_`:
+The key does not go in this file. Its name comes from the label:
 
 ```bash
-ziro secrets set MY_CORP_API_KEY       # asks for the key
+ziro secrets set MY_CORP_API_KEY
 ```
 
-Set the label's default model in `~/.ziro/.env`:
+Then use `my-corp` wherever a provider name goes.
 
-```bash
-MY_CORP_MODEL=corp-large
-```
+<Accordion title="Every field">
+  | Field | Default | Meaning |
+  | --- | --- | --- |
+  | `style` | `openai` | `openai` or `anthropic`: the format your service speaks |
+  | `base_url` | required | Its address |
+  | `headers` | none | Extra headers for every request |
+  | `models` | none | Model names to offer when the service's own list cannot be read |
+  | `input_modalities` | `["text"]` | What its models take, for example `["text", "image"]` |
 
-A custom label works everywhere a built-in does: as `provider` in an agent's `meta`
-section, as `ZIRO_LLM_PROVIDER`, and in the provider picker. Ziro fetches the endpoint's
-live model list (`/models` for openai-style, `/v1/models` for anthropic-style),
-caches it for 24 hours, and falls back to your `models` list if it is unreachable or no
-key is set. Other capabilities stay permissive: your endpoint decides.
+  Set its default model in `~/.ziro/.env` as `MY_CORP_MODEL=corp-large`.
 
-A local endpoint that needs no key (Ollama, vLLM) still needs a placeholder, such as
-`unused` stored with `ziro secrets set OLLAMA_API_KEY`: a
-[subagent route](#subagent-routes) reaches a custom label only while its
-`<LABEL>_API_KEY` is set.
+  <Visibility for="agents">
+    A header value with `{thread_id}` (or `{session_id}`) is filled per request with the raw thread id,
+    not a hash, so it can carry local names such as `job::<user>::...` or a subagent's agent id.
+    Without `image` in `input_modalities`, the model gets a line of text that names an attached image.
+    Ziro reads the live model list (`/models` for openai style, `/v1/models` for anthropic style),
+    keeps it for 24 hours, and uses `models` when it cannot be reached or no key is set. Other
+    capabilities stay open: the endpoint decides.
+  </Visibility>
+</Accordion>
 
-A malformed file, a bad entry, or a label that matches a built-in name is skipped
-without a message. If a label does not show up in the provider picker, check the JSON
-first.
+<Accordion title="Ollama, vLLM and other local models">
+  They need no key, but store a placeholder, because a
+  [subagent route](#subagent-routes) uses a custom provider only when its key is set:
 
-<Tip>
-  You do not have to write the JSON by hand. The setup wizard has an
-  **add custom provider** flow that validates your input, writes the file, and
-  saves the API key for you. Run `ziro setup`.
-</Tip>
+  ```bash
+  ziro secrets set OLLAMA_API_KEY     # type: unused
+  ```
+</Accordion>
 
-## Model tiers
+<Accordion title="My provider does not show up">
+  A broken file, a wrong entry, or a label that matches a built-in name is skipped without a message.
+  Check the JSON first.
 
-Different jobs deserve different models. Rather than pinning one model per agent
-and living with it, Ziro defines three role-based tiers, each resolved per
-provider:
+  The file belongs to one home. With `ziro --home work`, Ziro reads
+  `~/.ziro-work/custom_providers.json`. Copy the file there, and add the key with
+  `ziro --home work secrets set MY_CORP_API_KEY`.
+</Accordion>
 
-| Tier | Env var pattern | Typical use |
-| --- | --- | --- |
-| `planning` | `<PROVIDER>_PLANNING_MODEL` | Decomposition, plan construction |
-| `execution` | `<PROVIDER>_EXECUTION_MODEL` | The main working model |
-| `fast_execution` | `<PROVIDER>_FAST_EXECUTION_MODEL` | Cheap high-volume subtasks |
+## Models for subagents
 
-```bash
-OPENROUTER_PLANNING_MODEL=anthropic/claude-opus-4
-OPENROUTER_EXECUTION_MODEL=anthropic/claude-sonnet-4
-OPENROUTER_FAST_EXECUTION_MODEL=google/gemini-2.5-flash
-```
+<Accordion title="Which model a subagent gets" id="subagent-model-resolution">
+  It runs on the provider of the chat. The first of these decides the model:
 
-Tiers can also be pinned in a `models.yaml` file in any config layer (your
-`ZIRO_HOME` or a project's `.ziro/`). Layers merge per provider and tier, so a
-project can pin one tier and inherit the rest:
+  1. `model:` in the subagent's own file
+  2. `model_defaults` in the parent's `subagents` section
+  3. The execution tier
 
-```yaml
-tiers:
-  openrouter:
-    planning: anthropic/claude-opus-5-5
-    execution: anthropic/claude-sonnet-5-5
-    fast_execution: anthropic/claude-haiku-5-5
-  openrouter-team:            # custom provider label, keyed as-is
-    execution: openai/gpt-6
-```
+  <Visibility for="agents">
+    `model_defaults` uses the entry for this child and provider, else the `default` entry for that
+    provider. An entry can list several models. When a run fails, Ziro tries the next one on a fresh
+    thread. A child that hits its step limit is not tried again. A literal model id in `model:` or in
+    `model_defaults` still runs, but logs a deprecation warning and shows in `ziro config doctor`: use a
+    tier token. Per-provider `model_defaults` keys are deprecated too.
+  </Visibility>
+</Accordion>
 
-A tier resolves in this order:
+<Accordion title="Send one task to another provider or tier" id="subagent-routes">
+  An agent can choose where a child runs, with one value `provider:tier`:
 
-1. the env var `<PROVIDER>_<TIER>_MODEL`;
-2. the most specific `models.yaml` `tiers:` pin;
-3. `<PROVIDER>_MODEL`, so partial configuration is fine.
+  ```python
+  spawn_subagent(agent_id="scout", task="...", route="anthropic:planning", effort="high")
+  dispatch_subagents(tasks=[{"agent_id": "scout", "task": "...", "route": "fast_execution"}])
+  ```
 
-For a custom provider label the env var stem is the label uppercased with
-every run of other characters turned into `_`: `openrouter-team` reads
-`OPENROUTER_TEAM_PLANNING_MODEL`. The older name that kept the label as is
-(`OPENROUTER-TEAM_PLANNING_MODEL`) is not read; ziro logs a warning naming the
-one to use. `/model info` shows each tier's model and
-where it came from (`env`, `config:<layer>` or `default`).
+  You can ask for that in words: "let scout do this on the fast tier". A tier alone means the parent's
+  own provider. The provider needs a stored key. A route changes only the model, never what the child may
+  do.
 
-A project you have not trusted cannot pin tiers: its `tiers:` section is ignored
-(and `ziro config doctor` warns), so a cloned repo cannot point a tier at any
-model.
+  Limit it in the parent's `settings.yaml`:
 
-The same file can correct what Ziro believes about a model, which helps with custom
-endpoints whose model list says little:
+  ```yaml
+  subagents:
+    routing:
+      enabled: true            # false: no routes
+      allowed_providers: []    # empty: every provider with a key
+      allowed_tiers: []        # empty: every tier
+  ```
 
-```yaml
-long_context_tokens: 200000     # from this size a model counts as long_context
-capabilities:
-  my-corp:
-    corp-large:
-      reasoning: true
-      vision: true
-      context_length: 256000
-      max_output: 16000
-```
+  <Visibility for="agents">
+    `effort` is `high`, `medium`, `low`, `off`, `xhigh` or `max`. It is refused on a model known not to
+    support reasoning, unless it is `off`, and still accepted with `routing.enabled: false`. A model id
+    in place of a tier, or a third part, is refused. The spawn tool description lists the legal routes
+    with context size and reasoning and vision support (`?` when unknown):
 
-The switches are `vision`, `reasoning`, `tools`, and `long_context`.
+    ```text
+    Routes (route="instance:tier"):
+      anthropic:planning -> claude-opus-5-5 · 200k · reasoning ✓ vision ✓
+      openrouter:fast_execution -> anthropic/claude-haiku-5-5 · 200k · reasoning ✓ vision ✓
+    ```
 
-### The `${TIER_MODEL}` token
+    Each route is checked again at the start, in order: it parses, the instance has a key now, the
+    policy allows it, the model meets the child's `requires:`, the model supports tools, the effort is
+    valid. A failure is a refusal that names the check and lists the legal routes. A route is never
+    changed in silence. `requires:` takes `vision`, `reasoning` and `long_context`. Routes whose model
+    lacks one are hidden and refused, the child's default model is checked too, and an unknown
+    capability never counts as met.
+  </Visibility>
+</Accordion>
 
-Anywhere a `model:` field is accepted, you can write a tier token instead of a
-literal model id. It must be the whole value, not embedded in a longer string.
+<Accordion title="Retries and thinking level for all providers">
+  | Variable | Effect |
+  | --- | --- |
+  | `ZIRO_REASONING_EFFORT` | Default thinking level |
+  | `ZIRO_MAX_RETRIES` | How often a request is tried in total, 3 by default |
+  | `ZIRO_RETRY_BASE_DELAY` | Seconds before the first retry, 1.0 by default. Later waits are longer |
 
-```yaml
-# in a subagent's *.agent.md frontmatter, or an agent's meta section
-model: ${EXECUTION_MODEL}
-```
+  `/think` takes `high`, `medium`, `low`, `off`, `xhigh` or `max`. It warns when the model does not say
+  that it can think, and does not stop you.
 
-The token resolves against whichever provider is active at build time. That is
-what makes a subagent portable: the same definition runs on OpenRouter for you
-and on Anthropic for a colleague, each picking up their own tier configuration.
+  <Visibility for="agents">
+    The older `OPENROUTER_REASONING_EFFORT`, `OPENROUTER_MAX_RETRIES` and
+    `OPENROUTER_RETRY_BASE_DELAY` are still read when the `ZIRO_` name is unset.
+  </Visibility>
+</Accordion>
 
-Tiers are also reachable in the TUI under `/settings` → Planning / Execution /
-Fast Execution Model, prefilled from your env or picked from the live provider
-catalog.
+<Accordion title="Where model facts come from, and prompt caching" id="prompt-cache-routing">
+  Ziro reads each provider's own list of models and keeps it for 24 hours. So the size of the
+  context window and other limits are current without a new Ziro version.
 
-## Subagent model resolution
+  It also sends OpenAI and OpenRouter a hint that lets them reuse work within one chat. The hint is a
+  salted hash, never the id of the chat. To turn it off, in `models.yaml`:
 
-A [subagent](/concepts/subagents) inherits the session's **active** provider. Its
-model candidates come from the first of these that is set:
+  ```yaml
+  cache:
+    routing_hints: false
+  ```
 
-<Steps>
-  <Step title="The subagent's own pin">
-    A `model:` in its `*.agent.md` frontmatter.
-  </Step>
-  <Step title="The parent's defaults">
-    `model_defaults` in the parent's `subagents` section: the entry for this child and
-    provider, or else the `default` entry for that provider. An entry can list several
-    models.
-  </Step>
-  <Step title="The tier fallback">
-    `${EXECUTION_MODEL}` for the active provider.
-  </Step>
-</Steps>
+  <Visibility for="agents">
+    The lists are OpenRouter's `/models`, Anthropic's `/v1/models` and OpenAI's `/v1/models`. A model
+    that is not in the list gets careful defaults. OpenAI requests carry `prompt_cache_key`, OpenRouter
+    requests `x-session-id`. A fork shares its origin's hash. The most specific layer wins, so a
+    trusted project's `routing_hints: true` turns the hints on again over the user's `false`. An
+    untrusted project's `cache:` is ignored. `{thread_id}` headers of custom providers are separate:
+    they send the raw id, and this switch does not turn them off.
+  </Visibility>
+</Accordion>
 
-When an entry lists several models and a run fails, Ziro tries the next one on a fresh
-thread. A child that hits its step limit is not retried on another model.
-
-## Subagent routes
-
-A parent can choose where a child runs with one value, `route="instance:tier"`,
-plus an optional `effort`:
-
-```python
-spawn_subagent(agent_id="scout", task="...", route="anthropic:planning", effort="high")
-dispatch_subagents(tasks=[{"agent_id": "scout", "task": "...", "route": "fast_execution"}])
-```
-
-- **instance** is a provider label configured in the current home whose API key
-  is set: a built-in, or a custom provider (see the placeholder key above for
-  keyless endpoints). A bare tier (`route="planning"`)
-  means that tier on the parent's own provider.
-- **tier** is one of `planning`, `execution`, `fast_execution`. The model is
-  always the tier's model on that instance (see [Model tiers](#model-tiers)), so
-  provider and model resolve as one pair. A model id where a tier belongs, or a
-  third segment, is refused.
-- **effort** is one of `high`, `medium`, `low`, `off`, `xhigh`, `max`. It is
-  refused on a model known not to support reasoning, unless it is `off`.
-
-The spawn tool description lists the legal routes, with each model's context
-size and whether it supports reasoning and vision (`?` when unknown):
-
-```text
-Routes (route="instance:tier"):
-  anthropic:planning -> claude-opus-5-5 · 200k · reasoning ✓ vision ✓
-  openrouter:fast_execution -> anthropic/claude-haiku-5-5 · 200k · reasoning ✓ vision ✓
-```
-
-Every route is re-checked at spawn, in order: it parses, the instance is
-credentialed now, policy allows it, the model meets the child's `requires:`, the
-model supports tools, and the effort is valid. A failure returns a refusal naming
-the check and listing the legal routes; a route is never rewritten silently.
-Routing changes the model only, never the child's tools or permissions.
-
-Limit routes per parent in the `subagents` section of its `settings.yaml`:
-
-```yaml
-subagents:
-  routing:
-    enabled: true            # false: any route is refused; effort is still accepted
-    allowed_providers: []    # empty: every credentialed instance
-    allowed_tiers: []        # empty: every tier
-```
-
-A child can demand capabilities with `requires:` in its `*.agent.md`
-frontmatter (`vision`, `reasoning`, `long_context`). Routes whose model lacks one
-are hidden from the menu and refused, and the child's default model is checked
-too. An unknown capability never satisfies a requirement.
-
-<Note>
-A literal model id in a subagent `model:` field or in `model_defaults` still
-runs, but logs a deprecation warning and shows in `ziro config doctor`. Use a tier
-token and pin the tier in `models.yaml` instead. Per-provider `model_defaults`
-keys stay readable and are deprecated.
-</Note>
-
-## Prompt cache routing
-
-OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`,
-so the provider routes a thread's calls to the same cache. The value is a salted
-hash of the thread (a fork shares its origin's), never the raw id. Turn both off
-in `models.yaml`:
-
-```yaml
-cache:
-  routing_hints: false
-```
-
-The most specific layer wins, so a trusted project's `routing_hints: true` turns
-the hints back on over your user-level `false`. An untrusted project's `cache:`
-section is ignored. `{thread_id}` header templates (see [Custom
-providers](#custom-providers)) are separate: they send the raw id and this switch
-does not turn them off.
-
-## Switching in chat
-
-| Command | Effect |
-| --- | --- |
-| `/model` | Pick a model from the active provider's list, or name one with `/model <id>`. Applies to this thread |
-| `/model info` | Show each tier's model and where it came from |
-| `/settings` | Edit provider, API key, model, tier models, theme, Langfuse, database |
-| `/think <level>` | Set the reasoning effort: `high`, `medium`, `low`, `off`, `xhigh`, or `max` |
-
-`/think` warns rather than blocks when the current model does not advertise
-reasoning support, so you are told without being stopped.
-
-## Next steps
-
-<Columns cols={3}>
-  <Card title="Environment variables" icon="/icons/keys.svg" href="/reference/environment">
-    Provider and tier variables in one place.
-  </Card>
-  <Card title="Configuration" icon="/icons/configuration.svg" href="/guides/configuration">
-    How `settings.yaml` resolves across config layers.
-  </Card>
-  <Card title="Compaction" icon="/icons/compaction.svg" href="/concepts/compaction">
-    How model context windows drive the compaction budget.
-  </Card>
-</Columns>
+Next: [Environment variables](/reference/environment) lists every name.

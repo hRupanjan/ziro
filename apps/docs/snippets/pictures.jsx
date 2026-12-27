@@ -226,9 +226,9 @@ export const TiersPicture = () => (
     <text x="8" y="67">planning</text>
     <text x="8" y="142">execution</text>
     <text x="8" y="217">fast execution</text>
-    <path className="go" pathLength="1" d="M160,60H392" />
-    <path className="go go-2" pathLength="1" d="M160,135H392" />
-    <path className="go go-3" pathLength="1" d="M160,210H392" />
+    <path className="go" pathLength="1" d="M178,60H392" />
+    <path className="go go-2" pathLength="1" d="M178,135H392" />
+    <path className="go go-3" pathLength="1" d="M178,210H392" />
     <rect className="wall" x="392" y="8" width="240" height="234" rx="6" />
     <path className="ink" d="M412,38h44v44h-44zM418,119h32v32h-32zM424,200h20v20h-20z" />
     <text x="474" y="67">strongest</text>
@@ -274,9 +274,9 @@ export const McpPicture = () => (
 
 export const QueuePicture = () => (
   <svg className="pic" viewBox="0 0 640 220" role="img" aria-label="Jobs wait in a line. Two workers take one each. The results are stored, so you can fetch them later.">
-    <text className="mute" x="8" y="30">waiting</text>
-    <text className="mute" x="318" y="30" textAnchor="middle">workers</text>
-    <text className="mute" x="632" y="30" textAnchor="end">stored results</text>
+    <text className="mute" x="8" y="22">waiting</text>
+    <text className="mute" x="318" y="22" textAnchor="middle">workers</text>
+    <text className="mute" x="632" y="22" textAnchor="end">stored results</text>
     <path className="ink" d="M8,92h36v36h-36zM64,92h36v36h-36zM120,92h36v36h-36z" />
     <path className="go" pathLength="1" d="M168,104C220,104 230,70 276,70" />
     <path className="go go-2" pathLength="1" d="M168,116C220,116 230,160 276,160" />
@@ -290,7 +290,7 @@ export const QueuePicture = () => (
 );
 
 export const HomesPicture = () => (
-  <svg className="pic" viewBox="0 0 640 250" role="img" aria-label="Two places. Your home folder, in .ziro, holds your keys, your settings and your chats. A project's .ziro folder holds settings for that project, and counts only when you trust it.">
+  <svg className="pic" viewBox="0 0 640 250" role="img" aria-label="Two places. Your home folder, in .ziro, holds your keys, your settings, your chats and your memory. A project's .ziro folder holds settings for that project, and counts only when you trust it.">
     <rect className="wall" x="8" y="8" width="300" height="234" rx="6" />
     <rect className="wall" x="332" y="8" width="300" height="234" rx="6" />
     <text className="mute" x="28" y="42">~/.ziro</text>
