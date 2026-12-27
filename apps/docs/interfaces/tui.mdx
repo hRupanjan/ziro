@@ -1,73 +1,71 @@
 ---
 title: "Terminal UI"
-description: "The full-screen terminal interface: transcript, input, side pane, footer, approval dialogs, and themes."
+description: "Type ziro in a terminal, and you get a full-screen chat with your agent."
 icon: "/icons/tui.svg"
 keywords: ["tui", "textual", "themes", "streaming", "modals"]
 ---
 
-Running `ziro` in a terminal opens the full-screen interface. Pass `--no-tui` for
-the plain REPL instead; Ziro also uses the REPL when output is not a terminal, or
-when you start it with `--voice`.
+<img className="shot" src="/images/tui/side-pane.webp" alt="The Ziro terminal with the side pane open. On the left the chat with two tool calls, on the right the todo list, the active tools and the active plugins. At the bottom the input and a line with agent, model and thinking level." />
 
-The window appears before the engine has finished loading. You can type at once:
-anything you send early waits in the queue and runs in order. When you quit, Ziro
-prints the command that resumes the thread, `ziro --resume <id>`.
-
-## Screen layout
-
-- **Header.** The Ziro version (and a newer one, if there is an update), the
-  workspace, the flavour and agent, and how much of the context budget is in use.
-  Hover over the context figure to see when
-  [compaction](/concepts/compaction) will run.
-- **Transcript.** The answer streams in as Markdown. Reasoning collapses to a
-  `thought for Ns` line and tool calls show inline.
-- **Queue panel.** Lines you type while a turn runs wait here, above the input.
-  See [Steering a running turn](/interfaces/commands#steering-a-running-turn).
-- **Side pane.** Todos, active tools, active plugins, and language servers. It
-  is hidden at launch; press Ctrl+G or type `/sidebar` to show it.
-- **Footer.** The execution mode, agent, model and provider, reasoning effort,
-  and the number of requests waiting for you. The thread id is optional; turn it
-  on in `/settings`.
+You can type at once, even while Ziro is still loading. What you send early waits in line.
 
 ## Typing a message
 
-Enter sends, and Shift+Enter or Ctrl+J starts a new line. Type `/` for
-[commands](/interfaces/commands), `#` for plugin commands, and `@` to pick a file
-or folder from the project. Ctrl+V pastes text, or attaches an image or file from
-the clipboard. See [File references](/interfaces/file-references).
+| Key | What it does |
+| --- | --- |
+| <kbd>Enter</kbd> | Send |
+| <kbd>Shift</kbd>+<kbd>Enter</kbd> or <kbd>Ctrl</kbd>+<kbd>J</kbd> | New line |
+| `/` | Choose a [command](/interfaces/commands) |
+| `@` | Choose a [file or folder](/interfaces/file-references) |
+| `#` | Choose a command from a plugin |
+| <kbd>Ctrl</kbd>+<kbd>V</kbd> | Paste text, an image or a file |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Stop the running turn |
+| <kbd>Ctrl</kbd>+<kbd>G</kbd> | Show or hide the side pane |
 
-Ctrl+S stops the running turn. The other keys are listed under
-[keyboard equivalents](/interfaces/commands#keyboard-equivalents-in-the-tui).
+[All keys](/interfaces/commands#keyboard-equivalents-in-the-tui)
 
-## Dialogs
+When you quit, Ziro prints the command that brings this chat back: `ziro --resume <id>`.
 
-Ziro stops and asks you in four cases:
+<Accordion title="What you see on the screen" id="screen-layout">
+  - **Top line.** The Ziro version (and a newer one, if there is an update), the folder, the
+    flavour and agent, and how full the chat is. Point at the number to see when
+    [compaction](/concepts/compaction) starts.
+  - **The chat.** The answer appears while it is written. Thinking folds into one line,
+    `thought for Ns`. Tool calls show where they happen.
+  - **Waiting lines.** What you type during a turn waits above the input. See
+    [Steering a running turn](/interfaces/commands#steering-a-running-turn).
+  - **Side pane.** Todos, active tools, active plugins and language servers. It is hidden at the
+    start. `/sidebar` opens it too.
+  - **Bottom line.** Execution mode, agent, model and provider, thinking level, and how many
+    requests wait for you. You can add the thread id in `/settings`.
+</Accordion>
 
-| Dialog | When | Esc means |
+## When Ziro asks you
+
+Choose with the arrow keys and confirm with <kbd>Enter</kbd>.
+
+| Window | When | <kbd>Esc</kbd> means |
 | --- | --- | --- |
-| Approval | A tool call needs permission. Choose with the arrow keys, confirm with Enter. | Deny |
-| Question | The agent asks you to choose between options. **Other** takes free text. | Use the recommended options |
-| Plan | The agent finished a plan and wants to start on it. | Reject the plan |
-| Unfinished turn | You resumed a thread whose last turn was cut off, for example by a crash. | Leave it |
+| Approval | A tool needs your [permission](/guides/permissions) | Deny |
+| Question | The agent wants you to choose. **Other** takes your own text | Use the recommended options |
+| Plan | The agent has a plan and wants to start | Reject the plan |
+| Unfinished turn | The last turn of a resumed chat was cut off, for example by a crash | Leave it |
 
-If you are typing when a request arrives, the dialog does not take over. The footer
-shows how many are waiting, as in `2 requests (ctrl+r)`. Press Ctrl+R when you are
-ready.
-
-[Permissions](/guides/permissions) explains what raises an approval and what each
-answer allows.
+If you are typing, the window waits. The bottom line shows `2 requests (ctrl+r)`. Press
+<kbd>Ctrl</kbd>+<kbd>R</kbd> when you are ready.
 
 ## Themes
 
-Four themes are built in: `ziro` (the default), `carbon`, `nord`, and `gruvbox`.
-Plugins can add more. `/theme` lists them, and `/theme <name>` applies one and
-remembers it. `ziro --theme <name>` uses a theme for one launch only.
+There are four: `ziro`, `carbon`, `nord` and `gruvbox`. `/theme nord` applies one and remembers it.
 
-<Columns cols={2}>
-  <Card title="Slash commands" icon="/icons/modes.svg" href="/interfaces/commands">
-    Every command and key, and what works mid-turn.
-  </Card>
-  <Card title="Permissions" icon="/icons/permissions.svg" href="/guides/permissions">
-    What raises the approval dialog.
-  </Card>
-</Columns>
+<Accordion title="More about themes">
+  `/theme` alone lists them. `ziro --theme <name>` uses a theme for one launch only. Plugins can
+  bring more themes, and you can add your own.
+</Accordion>
+
+<Accordion title="Without the full screen">
+  `ziro --no-tui` gives you a plain chat in the terminal. Ziro also uses it when the output is not
+  a terminal, and when you start with `--voice`.
+</Accordion>
+
+Next: [Slash commands](/interfaces/commands) lists everything you can type.

@@ -1,97 +1,95 @@
 ---
 title: "Headless runs"
-description: "Run one turn from a script with -p and --json, and what happens to approvals when nobody is there to answer."
+description: "With ziro -p you ask one question from a script and get the answer on standard output."
 icon: "/icons/headless.svg"
 keywords: ["headless", "json", "chat_once", "automation", "scripting"]
 ---
 
-`ziro -p` runs one turn without an interactive session and prints the reply:
-
 ```bash
 ziro -p "Summarize README.md"
-git diff | ziro -p                       # no text after -p: read the message from stdin
-ziro -p "List the open TODOs" --json     # one JSON line on stdout
+git diff | ziro -p                     # message from a pipe
+ziro -p "List the open TODOs" --json   # one JSON line
 ```
 
-A headless run never opens the setup wizard or a picker. The user is the one in
-`--user`, or the last one used. If there is no user or no API key, the run fails
-at once and points you to `ziro setup`.
+Errors and notices go to stderr, so stdout only ever holds the answer.
+
+Run `ziro` or `ziro setup` once before: a headless run needs a user and an API key, and never
+opens a wizard or a list.
+
+## Nobody is there to say yes
+
+A run with `-p` has the same tools, plugins and background work as a chat. But nobody can answer
+a question. So a tool call that would ask is **denied**, the turn goes on, and the JSON lists it
+under `interrupts`.
+
+<Warning>
+  `--mode auto` skips the questions, and the agent runs its tools without asking. Use it only
+  where you accept that. Of the shipped agents, `default` and `coder` have this mode.
+</Warning>
+
+<Accordion title="What each agent can still do, and folders you do not trust">
+  - `coder` and `analyst` write files and run commands without asking, here too.
+  - `researcher` reads the web and runs routine commands. Its
+    [command rules](/guides/permissions#rules-for-shell-commands) refuse a sensitive command,
+    because nobody can approve it. Where no sandbox can start, as on Windows, they also refuse
+    scripts and inline code.
+  - A headless run never asks whether you trust a project. Until you have trusted it in a normal
+    `ziro` run, its [settings that could widen access](/guides/configuration#trust-gate) and its
+    plugins are ignored.
+  - If you name a mode the agent does not have, Ziro prints a warning and uses the agent's default
+    mode.
+
+  <Visibility for="agents">
+    Trust the user gave to plugins also counts in `-p`. Setting `ZIRO_STRICT_SECURITY` keeps the
+    dangerous parts of plugins off.
+  </Visibility>
+</Accordion>
 
 ## Useful flags
 
-| Flag | Effect |
+| Flag | What it does |
 | --- | --- |
-| `--user <id>`, `--agent <id>`, `--flavour <name>` | Who is asking, and which agent answers. |
-| `--thread <id>` or `--resume <id>` | Continue an existing thread. |
-| `--fork-session` | With `--resume <id>`: work on a copy and leave the original thread as it is. |
-| `--attach <path>` | Add a file, also one outside the project. Repeatable. |
-| `--mode <name>` | Start in an execution mode. |
-| `--think <level>` | Reasoning effort: `off`, `low`, `medium`, `high`, `xhigh`, or `max`. |
-| `--output-style <name>` | Use an output style from a plugin. `default` means none. |
-| `--plugin-dir <path>` | Load a plugin from a folder for this run. |
+| `--user <id>`, `--agent <id>`, `--flavour <name>` | Who asks, and who answers |
+| `--thread <id>` or `--resume <id>` | Continue a chat |
+| `--fork-session` | With `--resume <id>`: work on a copy, leave the original as it is |
+| `--attach <path>` | Add a file, also from outside the project. Can be repeated |
+| `--mode <name>` | Start in an execution mode |
+| `--think <level>` | `off`, `low`, `medium`, `high`, `xhigh` or `max` |
+| `--output-style <name>` | Use an output style from a plugin. `default` means none |
+| `--plugin-dir <path>` | Load a plugin from a folder for this run |
 
-Slash commands are not read by `-p`; the text goes to the model as it is. You can
-reference files with `@path` in the message. See
-[File references](/interfaces/file-references).
-
-## Approvals
-
-A `-p` run has the same tools, plugins, and background work as a terminal UI
-session, including the trust you gave to plugins. Setting `ZIRO_STRICT_SECURITY`
-keeps the dangerous parts of plugins off.
-
-The difference is that nobody can answer an approval. A tool call that would ask
-is **denied**, the turn goes on, and the JSON lists it under `interrupts`.
-
-<Warning>
-`--mode auto` removes the confirmation step, so the agent runs tools without
-asking. Use it only where you accept that. The shipped agents `default` and
-`coder` have it. For an agent without the mode you name, Ziro prints a warning and
-uses the agent's default mode.
-</Warning>
-
-The shipped `researcher` can browse the web and run shell commands without asking,
-in any run. Text from a web page can try to steer it, so be careful where you run
-it unattended. See [Permissions](/guides/permissions).
+`@path` works in the message, see [File references](/interfaces/file-references). Slash commands
+do not: the text goes to the model as it is. Without `--user`, the last user is taken.
 
 ## JSON output
 
-`--json` prints one object on one line, the same shape that
-[chat_once](/reference/chat-once) prints:
+`--json` prints one object on one line, in the same shape as
+[chat_once](/reference/chat-once):
 
 | Field | Meaning |
 | --- | --- |
-| `thread_id`, `agent_id` | Where the turn ran. Pass `thread_id` to `--thread` to continue. |
-| `reply` | The answer. If a finished background subagent started follow-up turns, their replies are included. |
-| `display_reply` | The answer as plain mode prints it. A plugin hook can change it. |
-| `guardrail_blocked`, `guardrail_reason`, `guardrail_category` | Whether a guardrail refused, and why. |
-| `interrupted`, `interrupts` | Whether approvals came up, and which. |
-| `recursion_limited` | `true` if the turn stopped at its step limit before it finished. |
-| `notices` | Anything skipped or downgraded, such as an attachment. |
+| `thread_id`, `agent_id` | Where the turn ran. Pass `thread_id` to `--thread` to go on |
+| `reply` | The answer, with the replies of follow-up turns that a finished background subagent started |
+| `display_reply` | The answer as printed without `--json`. A plugin hook can change it |
+| `guardrail_blocked`, `guardrail_reason`, `guardrail_category` | Whether a guardrail refused, and why |
+| `interrupted`, `interrupts` | Whether approvals came up, and which |
+| `recursion_limited` | `true` if the turn hit its step limit before it was done |
+| `notices` | What was skipped or changed, such as an attachment |
 
-Notices also go to stderr, as `[ziro] <notice>`.
+Notices also go to stderr as `[ziro] <notice>`.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | The turn finished. A denied approval or a guardrail refusal still counts as finished. |
-| 1 | Error: no user or key, an output style that is not available, the thread is busy in another process, or the run failed. |
-| 2 | Wrong command line, such as an unknown flag or a bad `--plugin-dir`. |
-| 3 | The turn stopped at its step limit. Run the same `--thread` again with `continue`. |
+| 0 | The turn finished. A denied approval or a guardrail refusal counts as finished |
+| 1 | Error: no user or key, an output style that is not there, the chat is busy in another process, or the run failed |
+| 2 | Wrong command line, such as an unknown flag or a bad `--plugin-dir` |
+| 3 | The turn hit its step limit. Run the same `--thread` again with `continue` |
 
-Errors go to stderr, so stdout only ever holds a reply.
+<Accordion title="After a crash">
+  If the last turn of a chat was cut off, a headless run does not continue it. It says so on
+  stderr and runs your message.
+</Accordion>
 
-If the last turn on a thread was cut off, for example by a crash, a headless run
-does not continue it. It says so on stderr and runs your message.
-
-## Next steps
-
-<Columns cols={2}>
-  <Card title="chat_once" icon="/icons/chat-once.svg" href="/reference/chat-once">
-    The JSON-only entry point, with job flags.
-  </Card>
-  <Card title="Background jobs" icon="/icons/background-jobs.svg" href="/guides/background-jobs">
-    Submit and poll whole turns on a worker queue.
-  </Card>
-</Columns>
+Next: [Background jobs](/guides/background-jobs) run whole turns on a queue.
