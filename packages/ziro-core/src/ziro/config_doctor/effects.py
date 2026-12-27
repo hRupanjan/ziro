@@ -64,6 +64,8 @@ def section_effect(section: str, inner: tuple[str | int, ...], *, unknown_key: b
         return PLUGINS_OFF  # strict, unknown keys rejected: the gate fails closed
     if section == "attachments" and inner == ("max_image_bytes",):
         return LEGACY_IMAGE_CAP  # pre-@ key load_attachment_config still honours
+    if section == "permissions" and inner[:1] == ("commands",):
+        return FAILS  # strict: a misspelled rule must not leave a command unguarded
     if unknown_key:
         return IGNORED
     if section == "meta" and inner[:1] == ("retry",):

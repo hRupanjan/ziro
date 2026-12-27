@@ -22,6 +22,7 @@ import httpx
 import pytest
 from rich.console import Console
 
+from tests.monitor_support import _no_command_rules  # noqa: F401  (a fixture)
 from tests.plugin_fx import consent_ledger, plugin_env  # noqa: F401
 from tests.test_plugin_bundles import MANIFEST, _zip
 from tests.test_plugin_fetchers_archive import _Chunks, public_dns  # noqa: F401

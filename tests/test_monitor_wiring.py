@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.monitor_support import _no_command_rules  # noqa: F401  (a fixture)
 from ziro.context.types import TurnContext
 
 

@@ -1085,6 +1085,14 @@ async def run_subagent(
         durable_grants=load_parent_durable_grants(spawn_ctx.store, config, spawn_ctx.ceiling),
         session_grants=frozenset(session_grants),
     )
+    from ziro.permissions.commands import PARENT_COMMANDS_KEY, child_command_rules
+    from ziro.permissions.mode import child_mode_keys, resolve_spec
+
+    # The parent's command rules bind the child's shell too, so delegating is no way round them.
+    parent_spec = resolve_spec(config, spawn_ctx.ceiling.modes_config)
+    command_rules = child_command_rules(spawn_ctx.ceiling.policy, parent_spec, cfg)
+    if compiled is not None and command_rules:  # a foreign graph would not read them: no shell for it
+        withheld_rights |= {q for q in parent_rights if q.endswith(":run_shell")}
     ceiling_rights = parent_rights - withheld_rights
     # D87: a `#` run's disallowed-tools bind spawned children (and their descendants) too.
     turn_exclude = list(cfg.get("turn_exclude_tools") or [])
@@ -1133,11 +1141,9 @@ async def run_subagent(
     code_hooks = getattr(spawn_ctx.runner, "code_hooks", ())
     active_ids = frozenset(_parent_active_ids(cfg))
     file_stop = _file_stop_runner(child_profile)
-    from ziro.permissions.mode import child_mode_keys, resolve_spec
-
     # 8.1: the child's mode is the parent's RESOLVED one (custom rules included) unless its file says otherwise
     child_modes = child_mode_keys(
-        resolve_spec(config, spawn_ctx.ceiling.modes_config), getattr(child_profile, "permission_mode", None),
+        parent_spec, getattr(child_profile, "permission_mode", None),
         untrusted=bool(getattr(child_profile, "untrusted_project", False)))
     if spawn_ctx.runner is not None:
         try:
@@ -1206,6 +1212,7 @@ async def run_subagent(
                 "skill_library": skill_lib,
                 "plugins_headless": cfg.get("plugins_headless", True),
                 **child_modes,
+                **({PARENT_COMMANDS_KEY: command_rules} if command_rules else {}),
                 **({"plugin_gate": cfg["plugin_gate"]} if cfg.get("plugin_gate") is not None else {}),
                 **({"turn_exclude_tools": turn_exclude} if turn_exclude else {}),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active
@@ -1423,6 +1430,12 @@ async def _run_recovered(
     skill_lib = _child_skill_library(root_cfg, spawn_ctx, profile)
     if getattr(profile, "untrusted_project", False) and conf.get("child_mode"):
         conf["child_mode_untrusted"] = True  # the project's trust NOW decides, not what it was when the child started
+    from ziro.permissions.commands import PARENT_COMMANDS_KEY, child_command_rules
+    from ziro.permissions.mode import resolve_spec
+
+    # The rules it was spawned under, plus the recovering agent's own as they are now.
+    if rules := child_command_rules(spawn_ctx.ceiling.policy, resolve_spec(config, spawn_ctx.ceiling.modes_config), conf):
+        conf[PARENT_COMMANDS_KEY] = rules
     conf.update({
         "memory_write_kinds": kinds_from(conf.get("memory_write_kinds")), "skill_library": skill_lib,
         "_wait_clock": wait_clock, CHILD_TOOL_RAN_KEY: tool_ran, OWNS_KEY: durable.owns,
