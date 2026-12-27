@@ -142,8 +142,8 @@ changes.
     The environment variable wins over it and does not need a trusted folder, but no `.env`
     file can set it. An unknown value means `home`. The choice is made once per process.
     Non-interactive runs log where old chats are and copy nothing; `ziro config copy-chats
-    --yes` copies without a prompt. A copied chat starts in the default permission mode with
-    no plugin switched on by the chat. A source checkout without a project uses `./data/`, for
+    --yes` copies without a prompt. A chat copied from the project
+    folder starts in the default permission mode, with no plugin switched on by the chat. A source checkout without a project uses `./data/`, for
     the memory store as well unless `ZIRO_HOME` is set.
   </Visibility>
 </Accordion>
@@ -200,8 +200,9 @@ The engine never imports the app.
   ```
 
   `ziro.profiles.load(<agent-id-or-path>)` turns a YAML agent into the same kind of spec. These
-  agents never read project config: they use what you pass or the library defaults, and they
-  run outside flavours. See the [Python SDK](/reference/sdk).
+  agents never read a project's settings: they use what you pass or the library defaults, and they
+  run outside flavours. Only skills and subagents come from the usual folders, unless you pass
+  your own. See the [Python SDK](/reference/sdk).
 
   <Visibility for="agents">
     The old `Ziro` class is a deprecated alias for the spec-driven `Agent`.

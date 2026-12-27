@@ -17,13 +17,17 @@ meta:
 permissions:
   default_action: allow
   dangerous_default_deny: ["shell:*"]
-  ask: ["fs_write:*", "shell:run_shell"]   # ask before every write and command
-  allow: ["shell:run_shell", "shell:read_shell", "shell:kill_shell"]
+  # ask before every write and every command
+  ask: ["fs_write:*", "shell:run_shell"]
+  allow:
+    - shell:run_shell
+    - shell:read_shell
+    - shell:kill_shell
 shell:
   enabled: true
 fs:
   allow_write: true
-  deny_paths: ["build_secrets"]            # added to the built-in list
+  deny_paths: ["build_secrets"]   # added to the built-in list
 ```
 
 `shell:run_shell` is in two lists on purpose. `allow` lifts the `dangerous_default_deny`, and `ask` still makes
@@ -31,36 +35,65 @@ Ziro ask you.
 
 ## Per-agent sections
 
-"Default" is what an agent gets when nobody sets the section. The last column says which shipped agents set it.
+"Default" is what an agent gets when nobody sets the section.
 
-| Section | Older file | What it controls | Default | Shipped agents |
-| --- | --- | --- | --- | --- |
-| `meta` | `meta.yaml` | [Name, on or off, model](#meta) | On, the provider's default model | All |
-| `persona` | `agent_config.yaml` | [The prompt](#persona) | Empty | All |
-| `tools` | `tool_policy.yaml` | [Which tools are at hand](#tools), and step limits | Up to 20 loaded at once | All |
-| `permissions` | `permissions.yaml` | [Allow, ask or deny](/guides/permissions) per tool, and [rules for shell commands](/guides/permissions#rules-for-shell-commands) | On | All |
-| `modes` | `modes_policy.yaml` | [Execution modes](/guides/permissions#execution-modes) such as `plan` and `auto` | Off | `default`, `coder` |
-| `guardrails` | `guardrails_policy.yaml` | [Guardrails](/concepts/guardrails) on input and output | No rules | `default`, `researcher` |
-| `compaction` | `compaction_policy.yaml` | [Compaction](/concepts/compaction) of long chats | On | `default`, `researcher` |
-| `mcp` | `mcp_servers.yaml` | [Which MCP servers](#shared-mcp-catalog) the agent gets | None | `default` |
-| `hooks` | `hooks.yaml` | [Commands and checks](#hooks) that run on events | None | `default`, `researcher`, `coder`, `analyst` |
-| `memory` | `memory_policy.yaml` | [Memory](/concepts/memory) | On | `default`, `researcher` |
-| `shell` | `shell_policy.yaml` | [Shell commands](/guides/shell-and-files), their limits and `secrets` | **Off** | `default`, `researcher`, `coder`, `analyst` |
-| `sandbox` | `sandbox_policy.yaml` | [The sandbox](/guides/shell-and-files#run-commands-in-a-sandbox): network, folders, `backend` | Used only when a command runs in it. Network off | `default` |
-| `fs` | `fs_policy.yaml` | [File tools](/guides/shell-and-files), `allow_write`, `deny_paths` | On | `default` |
-| `webfetch` | `webfetch_policy.yaml` | [Reading web pages](/guides/web) | On | `default`, `researcher` |
-| `websearch` | `websearch_policy.yaml` | [Web search](/guides/web) | On | `default`, `researcher` |
-| `subagents` | `subagent_policy.yaml` | [Subagents](/concepts/subagents): which, how many, which model | On | All |
-| `handoff` | `handoff_policy.yaml` | [Asking a person to take over](#handoff-clarify-system_info-attachments-agents_md) | On | `default`, `researcher` |
-| `clarify` | `clarify_policy.yaml` | [Asking you a question](#handoff-clarify-system_info-attachments-agents_md) | On | |
-| `system_info` | `system_info_policy.yaml` | [What the agent may know about the machine](#handoff-clarify-system_info-attachments-agents_md) | On, without your user name | |
-| `queue` | `queue_policy.yaml` | [Background jobs](/guides/background-jobs) | **Off** | `researcher` |
-| `voice` | `voice_policy.yaml` | [Voice](/guides/voice) | **Off** | `default`, `researcher` |
-| `attachments` | `attachment_policy.yaml` | [Limits for `@` references and media](#handoff-clarify-system_info-attachments-agents_md) | On | `default`, `researcher` |
-| `agents_md` | `agents_md_policy.yaml` | [Reading `AGENTS.md`](#handoff-clarify-system_info-attachments-agents_md) | On | |
-| `plugins` | `plugin_config.yaml` | [Which plugins](/guides/plugins) the agent may use | **None** | `default` |
+| Section | What it controls | Default |
+| --- | --- | --- |
+| `meta` | [Name, on or off, model](#meta) | On, the provider's default model |
+| `persona` | [The prompt](#persona) | Empty |
+| `tools` | [Which tools are at hand](#tools), and step limits | Up to 20 loaded at once |
+| `permissions` | [Allow, ask or deny](/guides/permissions) per tool, and [rules for shell commands](/guides/permissions#rules-for-shell-commands) | On |
+| `modes` | [Execution modes](/guides/permissions#execution-modes) such as `plan` and `auto` | Off |
+| `guardrails` | [Guardrails](/concepts/guardrails) on input and output | No rules |
+| `compaction` | [Compaction](/concepts/compaction) of long chats | On |
+| `mcp` | [Which MCP servers](#shared-mcp-catalog) the agent gets | None |
+| `hooks` | [Commands and checks](#hooks) that run on events | None |
+| `memory` | [Memory](/concepts/memory) | On |
+| `shell` | [Shell commands](/guides/shell-and-files), their limits and `secrets` | **Off** |
+| `sandbox` | [The sandbox](/guides/shell-and-files#run-commands-in-a-sandbox): network, folders, `backend` | Used only when a command runs in it. Network off |
+| `fs` | [File tools](/guides/shell-and-files), `allow_write`, `deny_paths` | On |
+| `webfetch` | [Reading web pages](/guides/web) | On |
+| `websearch` | [Web search](/guides/web) | On |
+| `subagents` | [Subagents](/concepts/subagents): which, how many, which model | On |
+| `handoff` | [Asking a person to take over](#handoff-clarify-system_info-attachments-agents_md) | On |
+| `clarify` | [Asking you a question](#handoff-clarify-system_info-attachments-agents_md) | On |
+| `system_info` | [What the agent may know about the machine](#handoff-clarify-system_info-attachments-agents_md) | On, without your user name |
+| `queue` | [Background jobs](/guides/background-jobs) | **Off** |
+| `voice` | [Voice](/guides/voice) | **Off** |
+| `attachments` | [Limits for `@` references and media](#handoff-clarify-system_info-attachments-agents_md) | On |
+| `agents_md` | [Reading `AGENTS.md`](#handoff-clarify-system_info-attachments-agents_md) | On |
+| `plugins` | [Which plugins](/guides/plugins) the agent may use | **None** |
 
 Every section is optional. A folder with an empty `settings.yaml` is a valid agent.
+
+<Accordion title="Which shipped agents set a section, and its older file">
+  | Section | Shipped agents that set it | Older split file |
+  | --- | --- | --- |
+  | `meta` | All | `meta.yaml` |
+  | `persona` | All | `agent_config.yaml` |
+  | `tools` | All | `tool_policy.yaml` |
+  | `permissions` | All | `permissions.yaml` |
+  | `modes` | `default`, `coder` | `modes_policy.yaml` |
+  | `guardrails` | `default`, `researcher` | `guardrails_policy.yaml` |
+  | `compaction` | `default`, `researcher` | `compaction_policy.yaml` |
+  | `mcp` | `default` | `mcp_servers.yaml` |
+  | `hooks` | `default`, `researcher`, `coder`, `analyst` | `hooks.yaml` |
+  | `memory` | `default`, `researcher` | `memory_policy.yaml` |
+  | `shell` | `default`, `researcher`, `coder`, `analyst` | `shell_policy.yaml` |
+  | `sandbox` | `default` | `sandbox_policy.yaml` |
+  | `fs` | `default` | `fs_policy.yaml` |
+  | `webfetch` | `default`, `researcher` | `webfetch_policy.yaml` |
+  | `websearch` | `default`, `researcher` | `websearch_policy.yaml` |
+  | `subagents` | All | `subagent_policy.yaml` |
+  | `handoff` | `default`, `researcher` | `handoff_policy.yaml` |
+  | `clarify` |  | `clarify_policy.yaml` |
+  | `system_info` |  | `system_info_policy.yaml` |
+  | `queue` | `researcher` | `queue_policy.yaml` |
+  | `voice` | `default`, `researcher` | `voice_policy.yaml` |
+  | `attachments` | `default`, `researcher` | `attachment_policy.yaml` |
+  | `agents_md` |  | `agents_md_policy.yaml` |
+  | `plugins` | `default` | `plugin_config.yaml` |
+</Accordion>
 
 <Accordion title="Good to know">
   - A list replaces the whole list below it. `security.fs_deny_paths` is the exception: it adds up.
@@ -194,24 +227,24 @@ security:
   fs_deny_paths: ["build_secrets", "*.sqlite"]
 ```
 
-| Section | Key | Default | What it does |
-| --- | --- | --- | --- |
-| `resources.subagents` | `max_parallel` | 3 | Subagents at the same time in one request |
-| | `max_background` | 4 | Subagents in the background. Also the upper limit for `max_parallel` |
-| `resources.jobs` | `workers` | 2 | Background jobs at the same time |
-| | `max_depth` | 32 | Jobs that may wait |
-| | `inflight_max_depth` | 16 | Messages that may wait while a turn runs |
-| | `job_recursion_limit` | 50 | Steps one job may take |
-| | `result_ttl_days` | 7 | Days before a finished job is deleted |
-| `resources.scratch` | `ttl_days` | 7 | Days before old temporary files are deleted |
-| | `clear_on_resume` | `false` | Empty a chat's temporary files when you go back to it |
-| | `max_scratch_bytes` | 256 MB | Limit per chat |
-| `resources.background_shells` | `ttl_hours` | 24 | Hours before an old background command is cleaned up |
-| | `persist_default` | `false` | Let background commands go on after the session |
-| `security` | `fs_deny_paths` | Empty | More files and folders that the file tools refuse |
-| `skills` | `ref_extensions` | Built-in list | File types the agent may read from a skill. Replaces the built-in list |
-| `mcp` | `servers` | Empty | The [MCP servers](#shared-mcp-catalog) agents can choose from |
-| `data` | `location` | `home` | Where chats are saved: `home` or `project`. Counts only in your own file. See [Where state lives](/installation#where-state-lives) |
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `resources.subagents.max_parallel` | 3 | Subagents at the same time in one request |
+| `resources.subagents.max_background` | 4 | Subagents in the background. Also the upper limit for `max_parallel` |
+| `resources.jobs.workers` | 2 | Background jobs at the same time |
+| `resources.jobs.max_depth` | 32 | Jobs that may wait |
+| `resources.jobs.inflight_max_depth` | 16 | Messages that may wait while a turn runs |
+| `resources.jobs.job_recursion_limit` | 50 | Steps one job may take |
+| `resources.jobs.result_ttl_days` | 7 | Days before a finished job is deleted |
+| `resources.scratch.ttl_days` | 7 | Days before old temporary files are deleted |
+| `resources.scratch.clear_on_resume` | `false` | Empty a chat's temporary files when you go back to it |
+| `resources.scratch.max_scratch_bytes` | 256 MB | Limit per chat |
+| `resources.background_shells.ttl_hours` | 24 | Hours before an old background command is cleaned up |
+| `resources.background_shells.persist_default` | `false` | Let background commands go on after the session |
+| `security.fs_deny_paths` | Empty | More files and folders that the file tools refuse |
+| `skills.ref_extensions` | Built-in list | File types the agent may read from a skill. Replaces the built-in list |
+| `mcp.servers` | Empty | The [MCP servers](#shared-mcp-catalog) agents can choose from |
+| `data.location` | `home` | Where chats are saved: `home` or `project`. Counts only in your own file. See [Where state lives](/installation#where-state-lives) |
 
 A project you trust can change `resources` in both directions. One you do not trust can only lower a number, not
 below 1, or turn `persist_default` off. Its `ttl_days`, `clear_on_resume`, `skills`, `mcp` and `data` do not count.
@@ -242,11 +275,12 @@ Then each agent chooses, in its own `settings.yaml`:
 
 ```yaml
 mcp:
-  enable: [github, "team-*"]   # names or patterns. Without it, none
+  enable: [github, "team-*"]   # names or patterns
   deny: []
-  servers: {}                  # servers only this agent has. They win over the same name above
+  servers: {}                  # only for this agent
 ```
 
-See [MCP servers](/guides/mcp).
+Without `enable`, an agent gets none. A server in `servers` wins over one with the same name above. See
+[MCP servers](/guides/mcp).
 
 Next: [Permissions](/guides/permissions).

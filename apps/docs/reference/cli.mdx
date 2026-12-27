@@ -6,10 +6,10 @@ keywords: ["cli", "ziro", "flags", "entry points", "headless"]
 ---
 
 ```bash
-ziro                                          # start a chat
-ziro --agent researcher                       # with this agent
-ziro --resume 3f2a91c4                        # go back to a chat
-ziro -p "summarize today's notes"             # one answer, then exit
+ziro                                # start a chat
+ziro --agent researcher             # with this agent
+ziro --resume 3f2a91c4              # go back to a chat
+ziro -p "summarize today's notes"   # answer and exit
 ```
 
 ## Commands
@@ -45,8 +45,8 @@ A home is the folder with your settings, keys, chats, memory and plugins. It is 
 another. `--home` works with every command, and with `ziro-once`:
 
 ```bash
-ziro --home work                    # a name: uses ~/.ziro-work
-ziro --home ~/clients/acme          # a path
+ziro --home work             # a name: uses ~/.ziro-work
+ziro --home ~/clients/acme   # a path
 ziro --home work secrets list
 ```
 

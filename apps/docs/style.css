@@ -107,6 +107,12 @@ html:root body {
   font-weight: 500;
 }
 
+/* A name in a table wraps at spaces and hyphens, never inside a word. */
+td code {
+  word-break: normal !important;
+  overflow-wrap: normal !important;
+}
+
 /* Links in text keep the text colour on a lime underline. */
 #content .link {
   border-bottom-color: var(--z-mark);

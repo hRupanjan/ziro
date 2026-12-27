@@ -179,8 +179,9 @@ They are on for `researcher` and off for the other agents.
 </Accordion>
 
 <Accordion title="Where no sandbox can start: no_sandbox">
-  On Windows, and on Linux without `srt`, no sandbox starts. `no_sandbox` says what then
-  happens to a command whose action is `sandbox`:
+  Without [a sandbox set up](/guides/shell-and-files#run-commands-in-a-sandbox), none can start.
+  On Windows that means Docker, on Linux and macOS `srt`. `no_sandbox` says what then happens to a
+  command whose action is `sandbox`:
 
   | Value | What happens |
   | --- | --- |
@@ -189,7 +190,7 @@ They are on for `researcher` and off for the other agents.
   | `allow` | Runs on your machine without asking, also when nobody is there |
   | `deny` | Refused |
 
-  So on Windows `researcher` asks once before inline Python or a script, and an unattended run
+  So on Windows, as shipped, `researcher` asks once before inline Python or a script, and an unattended run
   (`-p`, SDK, queue) refuses it. An agent whose own `shell.mode` is `sandbox` never runs on
   the host, whatever `no_sandbox` says.
 </Accordion>

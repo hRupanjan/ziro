@@ -95,7 +95,7 @@ and a key from OpenRouter, Anthropic, OpenAI or your own endpoint. An
     <Accordion title="When each question appears">
       | Question | Appears when |
       |---|---|
-      | Trust this folder? | The folder holds project config, such as a `.ziro` directory |
+      | Trust this directory? | The folder has a `.ziro` folder, a `.env` or Claude Code settings, and you have not trusted it yet |
       | User | There is no `--user` flag and no remembered last user |
       | Flavour | It is not decided yet and two or more are configured |
       | Thread | This user has threads in this flavour |
@@ -106,8 +106,8 @@ and a key from OpenRouter, Anthropic, OpenAI or your own endpoint. An
       `development`, `engineering`, `research` and `safe`. An **agent** is the persona and
       the tool policy that runs the turn.
 
-      Until you trust a folder, its settings can only make yours stricter, and its plugins
-      stay off. See the [trust gate](/guides/configuration#trust-gate).
+      Until you trust a folder, its settings can only make yours stricter, its own agents and
+      skills never replace yours, and its plugins stay off. See the [trust gate](/guides/configuration#trust-gate).
     </Accordion>
   </Step>
 
