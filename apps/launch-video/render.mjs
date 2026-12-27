@@ -1,12 +1,13 @@
 // pnpm --filter @ziro/launch-video render [--draft] [--only landscape|portrait] [--out DIR]
 //
-// Composes the film, renders both cuts with HyperFrames, and writes the web
-// version and its poster into apps/web/public. Masters go to --out, which has to
+// Composes the film, renders both cuts with HyperFrames, and writes their web
+// versions, posters and spoken lines into apps/web/public. Masters go to --out, which has to
 // be outside the repository (default: ../ziro-launch-masters next to it).
 import { spawnSync } from "node:child_process";
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { lasts, LINES } from "./line/cues.mjs";
 
 const HYPERFRAMES = "hyperframes@0.10.74"; // Apache-2.0; run through npx, never installed in the workspace
 const here = dirname(fileURLToPath(import.meta.url));
@@ -29,19 +30,31 @@ const run = (cmd, argv) => {
 };
 const size = (f) => `${(statSync(f).size / 1e6).toFixed(1)} MB  ${f}`;
 
-run("node", [join(here, "compose.mjs")]);
+run("node", [join(here, "line/compose.mjs")]);
 
 const master = (format) => join(out, `ziro-launch-${format}${draft ? "-draft" : ""}.mp4`);
 for (const format of only ? [only] : ["landscape", "portrait"]) {
-  run("npx", ["-y", HYPERFRAMES, "render", join(here, "build", format), "--output", master(format), "--fps", draft ? "30" : "60", "--quality", draft ? "draft" : "delivery", "--workers", process.env.WORKERS ?? "3", "--quiet"]);
+  run("npx", ["-y", HYPERFRAMES, "render", join(here, "build", `line-${format}`), "--output", master(format), "--fps", draft ? "30" : "60", "--quality", draft ? "draft" : "delivery", "--workers", process.env.WORKERS ?? "3", "--quiet"]);
+  // HyperFrames turns this mix down by 2.3 dB; put it back as it was made.
+  const [film, mixed] = [master(format), join(out, `mix-${format}.mp4`)];
+  run("ffmpeg", ["-loglevel", "error", "-y", "-i", film, "-i", join(here, "build", `line-${format}`, "sound.wav"), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", mixed]);
+  renameSync(mixed, film);
   console.log(size(master(format)));
+  if (draft) continue;
+  const web = join(pub, `ziro-launch${format === "portrait" ? "-portrait" : ""}`);
+  // Two passes to about 6 MB. The paper's grain is too fine to keep at that size, so
+  // some of it goes first; the chroma offset keeps the paper from changing colour.
+  const x264 = ["-loglevel", "error", "-y", "-i", master(format), "-vf", "hqdn3d=2:2:4:4", "-c:v", "libx264", "-preset", "slower", "-refs", "4", "-x264-params", "chroma-qp-offset=-6", "-b:v", "585k", "-maxrate", "3M", "-bufsize", "6M", "-pix_fmt", "yuv420p", "-passlogfile", join(out, `pass-${format}`)];
+  run("ffmpeg", [...x264, "-pass", "1", "-an", "-f", "null", "-"]);
+  run("ffmpeg", [...x264, "-pass", "2", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", `${web}.mp4`]);
+  // The wide poster has the play button where the caption would be, so it is from just before the caption.
+  run("ffmpeg", ["-loglevel", "error", "-y", "-ss", format === "portrait" ? "8.4" : "6.17", "-i", master(format), "-vf", `scale=${format === "portrait" ? "810:1440:" : ""}in_color_matrix=bt709:out_color_matrix=bt601:out_range=full`, "-frames:v", "1", "-q:v", "4", `${web}-poster.jpg`]);
+  console.log(size(`${web}.mp4`));
+  console.log(size(`${web}-poster.jpg`));
 }
 
-if (!draft && only !== "portrait") {
-  const web = join(pub, "ziro-launch.mp4");
-  const poster = join(pub, "ziro-launch-poster.jpg");
-  run("ffmpeg", ["-loglevel", "error", "-y", "-i", master("landscape"), "-c:v", "libx264", "-preset", "slow", "-crf", "21", "-maxrate", "3M", "-bufsize", "6M", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", web]);
-  run("ffmpeg", ["-loglevel", "error", "-y", "-ss", "6.2", "-i", master("landscape"), "-vf", "scale=in_color_matrix=bt709:out_color_matrix=bt601:out_range=full", "-frames:v", "1", "-q:v", "4", poster]);
-  console.log(size(web));
-  console.log(size(poster));
+if (!draft) {
+  const at = (t) => new Date(t * 1000).toISOString().slice(11, 23);
+  const cues = LINES.map((l) => `${at(l.at)} --> ${at(l.at + lasts(l.file))} line:0\n<v ${l.who === "you" ? "You" : "Ziro"}>${l.say}`);
+  writeFileSync(join(pub, "ziro-launch.vtt"), `WEBVTT\n\n${cues.join("\n\n")}\n`);
 }
