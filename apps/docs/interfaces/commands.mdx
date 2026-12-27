@@ -20,26 +20,26 @@ The ones you will use most:
 
 ## Control
 
-| Command | Also | What it does |
-| --- | --- | --- |
-| `/help` | `/h` | List every command |
-| `/stop` | `/halt` | Stop the running turn |
-| `/quit` | `/exit`, `/q` | Leave |
+| Command | What it does |
+| --- | --- |
+| `/help` | List every command. Also `/h` |
+| `/stop` | Stop the running turn. Also `/halt` |
+| `/quit` | Leave. Also `/exit` or `/q` |
 
 ## Session
 
-| Command | Also | What it does |
-| --- | --- | --- |
-| `/user [id]` | | List users, or switch. Starts a fresh chat with separate memories |
-| `/agent [id]` | | List the agents of the flavour, or switch. The chat stays |
-| `/thread [n\|id\|new\|delete <n\|id>]` | `/threads`, `/resume` | Browse, resume, start or delete chats |
-| `/new` | | Start a fresh chat with the same agent and model |
-| `/clear` | | The same. The old chat is kept |
-| `/fork [pick\|<n>] [name]` | | Copy this chat and go on in the copy |
-| `/side [question]` | | Ask something about this chat without adding it to the chat |
-| `/compact [instructions]` | | Shorten the chat now, with advice on what to keep |
-| `/steer <message>` | | Correct the running turn |
-| `/queue [drop <id\|all> \| edit <id> <text> \| up <id>]` | | List what waits for the next turn, or change it |
+| Command | What it does |
+| --- | --- |
+| `/user [id]` | List users, or switch. Starts a fresh chat with separate memories |
+| `/agent [id]` | List the agents of the flavour, or switch. The chat stays |
+| `/thread [n\|id\|new\|delete <n\|id>]` | Browse, resume, start or delete chats. Also `/threads` or `/resume` |
+| `/new` | Start a fresh chat with the same agent and model |
+| `/clear` | The same. The old chat is kept |
+| `/fork [pick\|<n>] [name]` | Copy this chat and go on in the copy |
+| `/side [question]` | Ask something about this chat without adding it to the chat |
+| `/compact [instructions]` | Shorten the chat now, with advice on what to keep |
+| `/steer <message>` | Correct the running turn |
+| `/queue [drop <id\|all> \| edit <id> <text> \| up <id>]` | List what waits for the next turn, or change it |
 
 <Accordion title="Browse and delete chats">
   `/thread` shows the chats of the active flavour: a `research` chat is not listed in `chat`. The
@@ -134,20 +134,20 @@ Anything else you type during a turn waits and is sent when the turn ends.
 
 ## Tools
 
-| Command | Also | What it does |
-| --- | --- | --- |
-| `/mcp [server]` | | Show the MCP servers. Opens a panel in the terminal UI |
-| `/lsp [server]` | | Show the language servers of trusted, active plugins. Starts nothing |
-| `/tasks` | | List background commands and subagents of this chat |
-| `/skills` | | Show the skills the agent can use |
-| `/reload-skills` | | Read the skills again |
-| `/memory [search <q>\|show <id>\|forget <id>\|path]` | | List, search, read or delete memories |
-| `/scratch [clear\|path]` | | List the `tmp://` files of this chat, wipe them, or print the folder |
-| `/capability [list\|add <id>\|remove <id>]` | `/cap` | List, add or remove a capability of this agent |
-| `/voice [on\|off]` | | Turn [voice](/guides/voice) on or off |
-| `/plugins [install\|enable\|disable\|…]` | `/plugin` | Manage plugins. Opens a panel in the terminal UI |
-| `/reload-plugins` | | Read the plugins from disk again |
-| `/sidebar` | | Show or hide the side pane, terminal UI only |
+| Command | What it does |
+| --- | --- |
+| `/mcp [server]` | Show the MCP servers. Opens a panel in the terminal UI |
+| `/lsp [server]` | Show the language servers of trusted, active plugins. Starts nothing |
+| `/tasks` | List background commands and subagents of this chat |
+| `/skills` | Show the skills the agent can use |
+| `/reload-skills` | Read the skills again |
+| `/memory [search <q>\|show <id>\|forget <id>\|path]` | List, search, read or delete memories |
+| `/scratch [clear\|path]` | List the `tmp://` files of this chat, wipe them, or print the folder |
+| `/capability [list\|add <id>\|remove <id>]` | List, add or remove a capability of this agent. Also `/cap` |
+| `/voice [on\|off]` | Turn [voice](/guides/voice) on or off |
+| `/plugins [install\|enable\|disable\|…]` | Manage plugins. Opens a panel in the terminal UI. Also `/plugin` |
+| `/reload-plugins` | Read the plugins from disk again |
+| `/sidebar` | Show or hide the side pane, terminal UI only |
 
 To add a file to your message, type `@path`. See [File references](/interfaces/file-references).
 

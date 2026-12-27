@@ -247,7 +247,7 @@ The list stays the same during a turn. A skill you add counts from the next one.
 
 To supply keys yourself, pass `secret_store=`: any object with `get(name) -> str | None` and
 `names() -> list[str]`. The agent then takes every API key from it, not from the environment. For the whole
-process, call `ziro.secrets.set_default_secret_store(store)`.
+process, call `ziro.secrets.set_default_secret_store(store)` once.
 
 ### Events and your own graph
 
