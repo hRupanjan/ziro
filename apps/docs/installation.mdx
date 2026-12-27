@@ -295,17 +295,6 @@ leaves the version you have as it was.
   | Llama Guard 3 1B | Finding harmful content | Always |
   | A Piper voice | Speaking | With `voice-local` |
 
-  <Warning>
-  The Llama Guard step can stop with an error, because it calls `huggingface-cli`, which current
-  Hugging Face versions no longer support. The first models are saved by then. If you want Llama
-  Guard, download it with `hf`, which is in the same folder as Ziro's Python, and run the step again:
-
-  ```bash
-  hf download QuantFactory/Llama-Guard-3-1B-GGUF \
-    --include Llama-Guard-3-1B.Q4_K_M.gguf --local-dir ~/.ziro/models
-  ```
-  </Warning>
-
   <Visibility for="agents">
     In a source checkout the folder is `./data/models`. Only what is missing is downloaded, in the
     order of the table. Once the embedding model and the reranker are cached, Ziro starts in Hugging
