@@ -351,12 +351,9 @@ def _detect_installer() -> Optional[str]:
 
 
 def _hf_download_cmd(art: ModelArtifact, models_dir: Path) -> list[str]:
-    """Prefer the `huggingface-cli` binary; fall back to `python -m huggingface_hub`
-    when it is not on PATH (a venv without the console script)."""
-    base = ["huggingface-cli", "download"] if shutil.which("huggingface-cli") else [
-        sys.executable, "-m", "huggingface_hub", "download",
-    ]
-    cmd = [*base, art.ref]
+    """Run the ``hf`` CLI as a module: ``huggingface-cli`` no longer works, and the
+    console script need not be on PATH."""
+    cmd = [sys.executable, "-m", "huggingface_hub.cli.hf", "download", art.ref]
     if art.include:
         cmd += ["--include", art.include]
     cmd += ["--local-dir", str(models_dir)]

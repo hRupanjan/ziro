@@ -27,7 +27,7 @@ from ziro.guardrails.models import (
 # deps absent. A configured guard that cannot run must **fail closed** (block +
 # name the fix), never wave traffic through — even if ``fail_open`` is set. A
 # genuine runtime/model error still honors ``fail_open``.
-_MISSING_DEP_FIX = "ziro capability add guardrails-local"
+_MISSING_DEP_FIX = "/capability add guardrails-local"
 
 
 def _is_missing_dep(exc: BaseException) -> bool:
@@ -50,7 +50,7 @@ def _backend_load_failure(exc: BaseException, fail_open: bool, label: str) -> "G
             allowed=False,
             reason=(
                 f"{label} requires an optional dependency that is not installed. "
-                f"Run `{_MISSING_DEP_FIX}` to enable it (guard fails closed)."
+                f"Run `{_MISSING_DEP_FIX}` in a chat to enable it (guard fails closed)."
             ),
             category="deps_missing",
         )

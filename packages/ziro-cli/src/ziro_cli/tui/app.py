@@ -3312,7 +3312,7 @@ class ZiroTUI(App):
             log.write(
                 f"[red]voice setup failed: {markup_escape(str(exc))}[/red] "
                 "[dim]You can retry with /voice or run the guided install "
-                "manually (ziro capability add voice-local)[/dim]"
+                "manually (/capability add voice-local)[/dim]"
             )
             return
         if res.deps_pending:
