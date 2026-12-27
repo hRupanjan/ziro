@@ -321,6 +321,7 @@ def test_a_shipped_document_index_runs_nothing(proj: Path, monkeypatch: pytest.M
 def test_a_shipped_checkpoint_runs_nothing(tmp_path: Path):
     import ormsgpack
 
+    from ziro.graph.interrupts import InterruptKind
     from ziro.graph.state import ReplaceActiveTools
     from ziro.memory.checkpointer import RetainingSqliteSaver
 
@@ -330,8 +331,9 @@ def test_a_shipped_checkpoint_runs_nothing(tmp_path: Path):
         payload = ormsgpack.packb(ormsgpack.Ext(code, ormsgpack.packb(("os", "mkdir", args))))
         serde.loads_typed(("msgpack", payload))
     assert not ran.exists()
-    value = ReplaceActiveTools(["a"])
-    assert serde.loads_typed(serde.dumps_typed(value)) == value
+    for value in (ReplaceActiveTools(["a"]), InterruptKind.RESUME_TURN):
+        back = serde.loads_typed(serde.dumps_typed(value))
+        assert back == value and type(back) is type(value)
 
 
 def test_a_shipped_thread_index_switches_nothing_on(proj: Path):

@@ -62,7 +62,7 @@ async def _running_children(saver: object, thread_id: str) -> set[str]:
 # function a row names; this one builds LangGraph's own safe types and the sentinels tools return.
 _SERDE = JsonPlusSerializer(allowed_msgpack_modules=[
     ("ziro.tasks.reducer", "ReplaceTodos"), ("ziro.graph.state", "ReplaceActiveTools"),
-    ("ziro.graph.state", "_ReplaceRuns")])
+    ("ziro.graph.state", "_ReplaceRuns"), ("ziro.graph.interrupts", "InterruptKind")])
 
 
 class RetainingSqliteSaver(AsyncSqliteSaver):
