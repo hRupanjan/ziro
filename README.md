@@ -349,7 +349,7 @@ ziro plugin validate ./my-plugin --strict   # exit 1 on errors (and on warnings 
 
 ziro agents list
 ziro agents add my-agent --name "My Agent"
-ziro agents set-model my-agent anthropic/claude-sonnet-4-5
+ziro agents set-model my-agent anthropic/claude-sonnet-5
 ziro agents add-subagent my-scout --namespaces rag --skills deep-research
 ```
 

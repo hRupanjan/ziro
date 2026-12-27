@@ -417,7 +417,7 @@ class PlanApprovalModal(QueueModal):
             yield Static("⏸  Review plan", id="title", classes="modal-title")
             yield self.counter()
             yield Static(ThemedMarkdown(self.plan), id="plan-body")
-            yield Static("Enter/click Approve · Esc rejects", classes="modal-hint")
+            yield Static("Tab choose · Enter confirm · Esc reject", classes="modal-hint")
             with Horizontal(classes="modal-actions"):
                 yield Button("Reject", id="opt-reject", variant="error")
                 yield Button("Approve", id="opt-approve", variant="primary")

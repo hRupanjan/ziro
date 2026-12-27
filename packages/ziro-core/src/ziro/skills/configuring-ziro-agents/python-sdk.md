@@ -10,7 +10,7 @@ from ziro.permissions.models import PermissionPolicy
 
 agent = create_agent(
     name="reviewer",
-    llm="google/gemini-2.5-flash",
+    llm="google/gemini-3.5-flash",
     system_prompt="Review the code you are given. Report file, line and problem.",
     tools=["fs:read_file", "fs:grep", "fs:glob_files"],
     permissions=PermissionPolicy(deny=["fs_write:*", "shell:*"]),
@@ -87,7 +87,7 @@ class CustomerKeys:
 
 
 def agent_for(values: dict[str, str]):
-    return create_agent(llm="google/gemini-2.5-flash", secret_store=CustomerKeys(values))
+    return create_agent(llm="google/gemini-3.5-flash", secret_store=CustomerKeys(values))
 ```
 
 Fill `values` from your password manager at run time, not from the source code.

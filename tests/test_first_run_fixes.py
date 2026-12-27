@@ -6,11 +6,14 @@ import re
 import subprocess
 from pathlib import Path
 
+import yaml
+
 import ziro
 import ziro_cli
 from ziro.capabilities.manager import _hf_download_cmd
 from ziro.capabilities.models import ModelArtifact
 from ziro.core.agent_profiles import AGENTS_DIR
+from ziro.llm.model_tiers import TIER_TOKENS
 from ziro.webfetch.models import WebFetchConfig
 
 
@@ -31,6 +34,13 @@ def test_no_message_names_a_command_that_does_not_exist() -> None:
 def test_shipped_prompts_do_not_assume_an_operating_system() -> None:
     for f in AGENTS_DIR.glob("*/settings.yaml"):
         assert "cmd.exe" not in f.read_text(encoding="utf-8"), f
+
+
+def test_shipped_agents_use_a_model_tier_not_a_fixed_id() -> None:
+    """A fixed id breaks the agent for everyone when the provider retires that model."""
+    for f in AGENTS_DIR.glob("*/settings.yaml"):
+        model = yaml.safe_load(f.read_text(encoding="utf-8")).get("meta", {}).get("model")
+        assert model is None or model in TIER_TOKENS, f"{f}: {model}"
 
 
 def test_web_fetch_names_ziro() -> None:

@@ -3,11 +3,11 @@
 ## Provider and model
 
 The three built-in providers are `openrouter`, `anthropic` and `openai`. A provider and its model are one
-pair: the id `google/gemini-2.5-flash` means something to OpenRouter and nothing to Anthropic.
+pair: the id `google/gemini-3.5-flash` means something to OpenRouter and nothing to Anthropic.
 
 ```bash
 ziro agents set-provider researcher openrouter
-ziro agents set-model researcher google/gemini-2.5-flash
+ziro agents set-model researcher google/gemini-3.5-flash
 ziro agents set-model researcher none      # back to the default
 ```
 
@@ -17,7 +17,7 @@ or in the file:
 # ~/.ziro/agents/researcher/settings.yaml
 meta:
   provider: openrouter
-  model: google/gemini-2.5-flash
+  model: google/gemini-3.5-flash
   reasoning_effort: "off"
 ```
 
@@ -34,11 +34,11 @@ not break anything. Use tiers for subagents. Set them with `<PROVIDER>_PLANNING_
 # ~/.ziro/models.yaml
 tiers:
   openrouter:
-    planning: anthropic/claude-sonnet-4
-    execution: google/gemini-2.5-flash
+    planning: anthropic/claude-sonnet-5
+    execution: google/gemini-3.5-flash
 capabilities:
   openrouter:
-    google/gemini-2.5-flash:
+    google/gemini-3.5-flash:
       vision: true
 long_context_tokens: 200000
 ```
