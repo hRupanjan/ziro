@@ -1,7 +1,7 @@
 ---
 title: "Compaction"
 description: "Automatic conversation compaction keeps each request inside the model's context window without losing the thread."
-icon: "list-checks"
+icon: "/icons/compaction.svg"
 keywords: ["compaction", "context window", "running summary", "trim", "hybrid", "token budget"]
 ---
 
@@ -82,13 +82,13 @@ compaction:
 `max_tool_message_tokens` cap applies even when compaction is off.
 
 <Columns cols={3}>
-  <Card title="Architecture" icon="layers" href="/concepts/architecture">
+  <Card title="Architecture" icon="/icons/architecture.svg" href="/concepts/architecture">
     Where the compaction node runs in the turn.
   </Card>
-  <Card title="Tools" icon="wrench" href="/concepts/tools">
+  <Card title="Tools" icon="/icons/tools.svg" href="/concepts/tools">
     Why a small `core_tools` list saves budget.
   </Card>
-  <Card title="Providers" icon="cpu" href="/guides/providers">
+  <Card title="Providers" icon="/icons/any-model.svg" href="/guides/providers">
     Where the context-window numbers come from.
   </Card>
 </Columns>

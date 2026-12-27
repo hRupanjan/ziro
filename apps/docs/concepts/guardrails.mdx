@@ -1,7 +1,7 @@
 ---
 title: "Guardrails"
 description: "Input and output guards that check what you send and what the agent replies, and can block a turn before any LLM call is made."
-icon: "shield"
+icon: "/icons/guardrails.svg"
 keywords: ["guardrails", "input guard", "output guard", "settings.yaml", "safety"]
 ---
 
@@ -95,13 +95,13 @@ Guardrails read text. They are not a permission system: what a tool may do is
 decided per call by [Permissions](/guides/permissions).
 
 <Columns cols={3}>
-  <Card title="Architecture" icon="layers" href="/concepts/architecture">
+  <Card title="Architecture" icon="/icons/architecture.svg" href="/concepts/architecture">
     Where the guard nodes sit in the agent loop.
   </Card>
-  <Card title="Permissions" icon="key" href="/guides/permissions">
+  <Card title="Permissions" icon="/icons/permissions.svg" href="/guides/permissions">
     The other gate: per tool call, not per turn.
   </Card>
-  <Card title="Flavours" icon="git-branch" href="/concepts/flavours">
+  <Card title="Flavours" icon="/icons/workspaces.svg" href="/concepts/flavours">
     The `safe` flavour turns both guards on.
   </Card>
 </Columns>

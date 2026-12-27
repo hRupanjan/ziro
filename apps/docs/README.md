@@ -32,9 +32,18 @@ apps/docs/
 ├── interfaces/        # TUI, slash commands, headless
 ├── guides/            # task-oriented how-tos
 ├── reference/         # CLI, config files, environment, SDK
+├── icons/             # one icon per page, drawn for Ziro
 ├── logo/              # navbar logos (light/dark)
 └── images/            # svg/, png/, animated/ brand assets
 ```
+
+## Icons
+
+Every page has its own icon in `icons/`, and a card shows the icon of the page it
+links to. They speak the language of the home page: a dot is the agent, a ring is a
+boundary, a line is something moving. Icons shared with "Also on board" are the
+same drawings as in `apps/web/app/page.tsx`, so change both together. Draw new ones
+on a 24 by 24 grid with 1.9 wide strokes, in plain black: the site colours them.
 
 ## Analytics
 

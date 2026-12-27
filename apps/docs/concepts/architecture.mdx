@@ -1,7 +1,7 @@
 ---
 title: "Architecture"
 description: "How a Ziro turn moves through the LangGraph state machine, where state is stored, and how the engine and frontend packages are split."
-icon: "layers"
+icon: "/icons/architecture.svg"
 keywords: ["architecture", "langgraph", "agent loop", "graph", "checkpointer", "monorepo"]
 ---
 
@@ -130,12 +130,12 @@ Ziro is a `uv` workspace monorepo with a deliberate seam between the engine and
 the frontends.
 
 <Columns cols={2}>
-  <Card title="packages/ziro-core" icon="cpu">
+  <Card title="packages/ziro-core" icon="/icons/architecture.svg">
     The engine. Import package `ziro`. A workspace member with its own
     `pyproject.toml` and wheel: the graph, tools, memory, RAG, guardrails,
     compaction, plugins, and the LLM provider registry.
   </Card>
-  <Card title="packages/ziro-cli" icon="terminal">
+  <Card title="packages/ziro-cli" icon="/icons/tui.svg">
     The CLI front-end. Import package `ziro_cli`: the terminal UI, the slash
     commands, the first-run setup, and the `ziro` subcommands.
   </Card>
@@ -210,13 +210,13 @@ your PATH; see [Installation](/installation) for where it is.
 ## Next steps
 
 <Columns cols={3}>
-  <Card title="Agents" icon="boxes" href="/concepts/agents">
+  <Card title="Agents" icon="/icons/agents.svg" href="/concepts/agents">
     What an agent is and how its config resolves.
   </Card>
-  <Card title="Tools" icon="wrench" href="/concepts/tools">
+  <Card title="Tools" icon="/icons/tools.svg" href="/concepts/tools">
     Progressive loading, tiers, and namespaces.
   </Card>
-  <Card title="Compaction" icon="brain" href="/concepts/compaction">
+  <Card title="Compaction" icon="/icons/compaction.svg" href="/concepts/compaction">
     How long conversations stay inside the context window.
   </Card>
 </Columns>
