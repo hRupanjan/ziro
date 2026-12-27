@@ -349,6 +349,8 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
                    if f.section == "guardrails" else data)
         for p in strict_problems(section_model(f.section), checked):
             effect = E.section_effect(f.section, p.loc, unknown_key=p.unknown_key)
+            if effect == E.FAILS and f.untrusted and f.path.name in DANGEROUS_PROJECT_FILES:
+                effect = E.UNTRUSTED
             issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())
