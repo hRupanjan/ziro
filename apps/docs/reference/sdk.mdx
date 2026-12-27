@@ -98,7 +98,7 @@ A `TurnResult` has these fields:
 `{"type": "state", "values": ...}` has the graph's state:
 
 ```python
-for event in agent.stream("Explain this repository", user="alice"):
+for event in agent.stream("Explain this repo", user="alice"):
     if event["type"] == "token":
         message, _ = event["chunk"]
         print(message.content, end="")
@@ -129,7 +129,10 @@ from ziro.permissions import PermissionPolicy
 
 agent = create_agent(
     tools=["fs:read_file", "fs:grep"],
-    permissions=PermissionPolicy(deny=["fs_write:*"], ask=["webfetch:*"]),
+    permissions=PermissionPolicy(
+        deny=["fs_write:*"],
+        ask=["webfetch:*"],
+    ),
 )
 ```
 
@@ -165,7 +168,10 @@ request and returns the answer:
 
 ```python
 from ziro import create_agent
-from ziro.graph.interrupts import InterruptRequest, InterruptResponse
+from ziro.graph.interrupts import (
+    InterruptRequest,
+    InterruptResponse,
+)
 
 
 def decide(request: InterruptRequest) -> InterruptResponse:
@@ -212,7 +218,10 @@ from ziro import create_agent
 from ziro.sources import DirectorySource, ZiroDefaults
 
 agent = create_agent(
-    sources=[DirectorySource("company/skills", layout="skills"), ZiroDefaults()],
+    sources=[
+        DirectorySource("company/skills", layout="skills"),
+        ZiroDefaults(),
+    ],
 )
 ```
 

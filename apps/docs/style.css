@@ -96,8 +96,11 @@ html:root body {
   height: 32px;
 }
 
-/* Inline code: a quiet chip in the text colour. */
+/* Inline code: a quiet chip in the text colour. It moves to the next line as one
+   piece, so "--flag" is not split, and wraps only when it is wider than the line. */
 :not(pre) > code {
+  display: inline-block;
+  max-width: 100%;
   color: var(--z-text);
   background-color: var(--z-raised);
   border: 1px solid var(--z-line);
@@ -105,6 +108,10 @@ html:root body {
   padding: 0.1em 0.35em;
   font-size: 0.86em;
   font-weight: 500;
+}
+
+#content td {
+  vertical-align: top;
 }
 
 /* A name in a table wraps at spaces and hyphens, never inside a word. */

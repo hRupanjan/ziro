@@ -43,8 +43,8 @@ guardrails:
       backend: presidio
       enabled: true
       severity: block
-      description: Block a reply that exposes personal identifiers.
-      refusal_message: I held that reply back because it contained personal details.
+      description: Personal data in a reply.
+      refusal_message: The reply held personal data.
 ```
 
 `severity: block` stops the reply. `severity: flag` only records the finding. The list

@@ -227,20 +227,27 @@ security:
   fs_deny_paths: ["build_secrets", "*.sqlite"]
 ```
 
+Limits, all under `resources`:
+
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `resources.subagents.max_parallel` | 3 | Subagents at the same time in one request |
-| `resources.subagents.max_background` | 4 | Subagents in the background. Also the upper limit for `max_parallel` |
-| `resources.jobs.workers` | 2 | Background jobs at the same time |
-| `resources.jobs.max_depth` | 32 | Jobs that may wait |
-| `resources.jobs.inflight_max_depth` | 16 | Messages that may wait while a turn runs |
-| `resources.jobs.job_recursion_limit` | 50 | Steps one job may take |
-| `resources.jobs.result_ttl_days` | 7 | Days before a finished job is deleted |
-| `resources.scratch.ttl_days` | 7 | Days before old temporary files are deleted |
-| `resources.scratch.clear_on_resume` | `false` | Empty a chat's temporary files when you go back to it |
-| `resources.scratch.max_scratch_bytes` | 256 MB | Limit per chat |
-| `resources.background_shells.ttl_hours` | 24 | Hours before an old background command is cleaned up |
-| `resources.background_shells.persist_default` | `false` | Let background commands go on after the session |
+| `subagents.max_parallel` | 3 | Subagents at the same time in one request |
+| `subagents.max_background` | 4 | Subagents in the background. Also the upper limit for `max_parallel` |
+| `jobs.workers` | 2 | Background jobs at the same time |
+| `jobs.max_depth` | 32 | Jobs that may wait |
+| `jobs.inflight_max_depth` | 16 | Messages that may wait while a turn runs |
+| `jobs.job_recursion_limit` | 50 | Steps one job may take |
+| `jobs.result_ttl_days` | 7 | Days before a finished job is deleted |
+| `scratch.ttl_days` | 7 | Days before old temporary files are deleted |
+| `scratch.clear_on_resume` | `false` | Empty a chat's temporary files when you go back to it |
+| `scratch.max_scratch_bytes` | 256 MB | Limit per chat |
+| `background_shells.ttl_hours` | 24 | Hours before an old background command is cleaned up |
+| `background_shells.persist_default` | `false` | Let background commands go on after the session |
+
+Everything else:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
 | `security.fs_deny_paths` | Empty | More files and folders that the file tools refuse |
 | `skills.ref_extensions` | Built-in list | File types the agent may read from a skill. Replaces the built-in list |
 | `mcp.servers` | Empty | The [MCP servers](#shared-mcp-catalog) agents can choose from |
