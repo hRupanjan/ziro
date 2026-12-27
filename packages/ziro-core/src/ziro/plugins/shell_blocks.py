@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
 _QNAME = "shell:run_shell"
 _FIRST_LINE_MAX = 200
-_COMMAND_RULES = "permissions.commands"  # `matched_pattern` of a verdict the command rules decided
+_COMMAND_RULES = "permissions.commands"  # starts the `matched_pattern` of a verdict the command rules decided
 
 ApproveFn = Callable[["InterruptRequest"], Awaitable["InterruptResponse"]]
 SubmitFn = Callable[[Coroutine[object, object, str]], Awaitable[str]]
@@ -135,7 +135,7 @@ async def block_verdict(session: MacroSession, command: str) -> PermissionDecisi
     if rules is not None and rules.action in ("ask", "ask_once", "deny"):
         # ask_once asks each time: a block is never remembered
         return PermissionDecision(action="deny" if rules.action == "deny" or spec.ask_denies else "ask",
-                                  reason=rules.judgement.why, scope="once", matched_pattern=_COMMAND_RULES)
+                                  reason=rules.why, scope="once", matched_pattern=f"{_COMMAND_RULES} {rules.token}")
     if spec.preset == "auto":
         return decision
     # shortcut: no `git checkout <branch>` exemption (it needs the shell session's cwd), so it asks.
@@ -199,10 +199,11 @@ def _hook_runner(session: MacroSession):
     return HookRunner(HookRegistry.from_config(cfg))
 
 
-async def run_block(session: MacroSession, command: str) -> str:
+async def run_block(session: MacroSession, command: str, approved: str = "") -> str:
     """Run one already-approved block through the agent's own ``shell:run_shell``
     (foreground, never escalated to a background job) and return its stdout. The
-    ``pre_tool`` hooks run first (a deny or interrupt aborts), ``post_tool`` after."""
+    ``pre_tool`` hooks run first (a deny or interrupt aborts), ``post_tool`` after.
+    ``approved`` is the ``matched_pattern`` of the command rules' verdict the user said yes to."""
     from ziro.hooks import HookEvent
     from ziro.hooks.models import hook_context
 
@@ -214,6 +215,8 @@ async def run_block(session: MacroSession, command: str) -> str:
     conf = dict(session.config.get("configurable") or {})
     conf["interactive"] = False  # a timeout kills the command, it never escalates
     rules = await _command_rules(session, command)
+    if rules is not None and rules.action in ("ask", "ask_once", "deny") and approved != f"{_COMMAND_RULES} {rules.token}":
+        raise MacroAborted("shell step changed after it was approved: a script it runs or a file it names is different now")
     if rules is not None and rules.action == "sandbox":
         from ziro.permissions.commands import FORCE_SANDBOX_KEY
 
@@ -257,15 +260,16 @@ async def run_shell_blocks(
     for i, command in enumerate(commands, 1):
         try:
             decision = await block_verdict(session, command)
+            by_rules = decision.matched_pattern.startswith(_COMMAND_RULES)
             if decision.action == "deny":
                 raise MacroAborted(
                     f"shell step {i} is not permitted by policy ({printable_ascii(decision.reason)})")
             if decision.action == "ask":
                 resp = await approve(shell_request(
-                    plugin_id, command, decision.reason if decision.matched_pattern == _COMMAND_RULES else ""))
+                    plugin_id, command, decision.reason if by_rules else ""))
                 if resp.action != "allow":
                     raise MacroAborted(f"shell step {i} was not approved")
-            outputs.append(await submit(run_block(session, command)))
+            outputs.append(await submit(run_block(session, command, *([decision.matched_pattern] if by_rules else []))))
         except (MacroAborted, asyncio.CancelledError):
             raise
         except Exception:  # noqa: BLE001 - callers only ever see MacroAborted

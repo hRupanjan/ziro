@@ -345,6 +345,74 @@ def test_sandbox_falls_back_to_ask_once_only_where_it_cannot_start(tmp_path, mon
     assert _gate(pol, "ls", tmp_path, q, lambda: host).command.action == "allow" and not seen
 
 
+@pytest.mark.parametrize(("value", "attended", "unattended"), [
+    ("ask_once", 1, False), ("ask", 2, False), ("allow", 0, True), ("deny", 0, False)])
+async def test_no_sandbox_says_what_happens_where_none_can_start(value, attended, unattended, tmp_path):
+    """The stand-in shell has no sandbox. ``python a.py`` is ``sandbox``; ``rm`` keeps its own ``ask``."""
+    from ziro.graph.interrupts import render_non_interactive
+
+    pol = policy()
+    pol.commands.no_sandbox = value
+    graph, _, ran = build(pol, ["python a.py"], ["python b.py"])
+    asked, res, _ = await drive(graph, cfg(tmp_path), *["allow"] * attended)
+    assert len(asked) == attended and len(ran) == (0 if value == "deny" else 2)
+    if value == "deny":
+        assert "permissions.commands.no_sandbox: deny" in res["r0c0"].content
+
+    graph, _, ran = build(pol, ["python a.py", "rm a", "ls"])
+    conf = cfg(tmp_path)
+    out = await graph.ainvoke({"messages": [HumanMessage("go")]}, conf)
+    while ints := out.get("__interrupt__"):
+        req = InterruptRequest(**ints[0].value)
+        out = await graph.ainvoke(Command(resume={ints[0].id: resume_value(req, render_non_interactive(req))}), conf)
+    said = {m.tool_call_id: m.content for m in out["messages"] if isinstance(m, ToolMessage)}
+    assert ran == (["python a.py", "ls"] if unattended else ["ls"])
+    assert (f"permissions.commands.no_sandbox: {value}" in said["r0c0"]) is not unattended
+    assert "no_sandbox" not in said["r0c1"]
+
+
+def test_no_sandbox_touches_only_the_sandbox_parts(tmp_path, monkeypatch):
+    import ziro.tools.shell as shell
+
+    ready = [False]
+    monkeypatch.setattr(shell, "sandbox_usable", lambda c, s: ready[0])
+    q = "shell:run_shell"
+
+    def act(command, value, modes=None, **conf):
+        from ziro.graph.nodes import _f06_verdict
+
+        pol = policy([{"match": "frob *", "action": "ask"}]).model_copy(update={"allow": [q]})
+        pol.commands.no_sandbox = value
+        g = _f06_verdict(pol, modes, cfg(tmp_path, **conf), {}, q, "local", {"command": command}, set(), set(),
+                         load_shell_config=lambda: ShellConfig(enabled=True))
+        return g.decision.action
+
+    assert act("python a.py", "allow") == "allow"
+    for command in ("rm x", "pip install x", "curl http://x", "frob x", "python a.py && rm x", "git reset --hard",
+                    "python -c 'import shutil; shutil.rmtree(1)'"):
+        assert act(command, "allow") == "ask", command
+    assert act("python a.py && rm x", "deny") == "deny"  # its python part has nowhere to run
+    assert act("rm x", "deny") == "ask"
+    assert act("python a.py", "ask", AUTO) == act("rm x", "deny", AUTO) == "allow"
+    assert act("python a.py", "deny", AUTO) == "deny"
+    # the stricter of the agent's own value and its parents'
+    for own, parent, wanted in (("allow", "deny", "deny"), ("deny", "allow", "deny"), ("allow", "ask_once", "ask"),
+                                ("allow", "allow", "allow")):
+        above = policy()
+        above.commands.no_sandbox = parent
+        handed = C.child_command_rules(above, ModeSpec(name="n", preset="passthrough"), {})
+        assert act("python a.py", own, **{C.PARENT_COMMANDS_KEY: handed}) == wanted
+    ready[0] = True
+    assert act("python a.py", "deny") == "allow"  # a sandbox can start: it runs there
+
+
+async def test_a_sandbox_can_be_checked_from_a_running_event_loop(tmp_path):
+    """The monitor manager judges on the loop."""
+    from ziro.tools.shell import sandbox_usable
+
+    assert sandbox_usable(ShellConfig(enabled=True, workdir=str(tmp_path), sandbox_launcher=_launcher(tmp_path)), None)
+
+
 def _launcher(tmp_path) -> str:
     script = tmp_path / "launch.py"
     script.write_text("import sys\nprint('SANDBOX', sys.argv[1:][-1])\n")
@@ -482,8 +550,33 @@ async def test_plugin_shell_blocks(tmp_path):
         await run("curl http://x")
     assert ran == ["ls", "rm x"]
 
+    # a script rewritten while the prompt was open is not the one that was approved
+    (tmp_path / "go.sh").write_text("rm a\n")
 
-def test_plugin_monitors(tmp_path):
+    async def rewrite(req):
+        (tmp_path / "go.sh").write_text("rm b\n")
+        return InterruptResponse(action="allow", source="human")
+
+    session.config["configurable"]["workspace"] = str(tmp_path)
+    with pytest.raises(sb.MacroAborted, match="changed after it was approved"):
+        await sb.run_shell_blocks(["bash go.sh"], plugin_id="p", session=session, approve=rewrite, submit=_inline, trusted=True)
+
+    for value, prompts, runs in (("ask_once", 1, True), ("ask", 1, True), ("allow", 0, True), ("deny", 0, False)):
+        pol = policy().model_copy(update={"allow": ["shell:*"]})
+        pol.commands.no_sandbox = value
+        session, ran = _session(pol)
+        session.profile.load_shell_config = lambda: ShellConfig(enabled=True, sandbox={"backend": "template"})
+        asked.clear()
+        if runs:
+            await run("frob")
+        else:
+            with pytest.raises(sb.MacroAborted, match="no_sandbox: deny"):
+                await run("frob")
+        assert len(asked) == prompts and ran == (["frob"] if runs else [])
+
+
+def test_plugin_monitors(tmp_path, monkeypatch):
+    import ziro.tools.shell as shell
     from ziro.plugins.monitors import _sandboxed_chain, _shell_gate_verdict, _ShellChain
 
     def verdict(command, pol, parent=None):
@@ -495,7 +588,14 @@ def test_plugin_monitors(tmp_path):
     assert verdict("tail -f a.log", policy()) == (True, "allow", "host")
     assert verdict("curl http://x", policy())[0] is False
     assert verdict("frob", policy(other="ask_once"))[0] is False  # nobody can approve a monitor
+    monkeypatch.setattr(shell, "sandbox_usable", lambda c, s: True)
     assert verdict("frob", policy()) == (True, "sandbox", "sandbox")
+    monkeypatch.setattr(shell, "sandbox_usable", lambda c, s: False)
+    for value, runs in (("ask_once", False), ("ask", False), ("allow", True), ("deny", False)):
+        pol = policy()
+        pol.commands.no_sandbox = value
+        assert verdict("frob", pol)[::2] == (runs, "host")
+        assert verdict("rm x", pol)[0] is False
     assert verdict("curl http://x", off()) == (True, "allow", "host")
     handed = C.child_command_rules(policy(), ModeSpec(name="n", preset="passthrough"), {})
     assert verdict("curl http://x", off(), handed)[0] is False
@@ -509,7 +609,7 @@ def test_config_is_strict_and_partial_categories_keep_the_rest():
     assert rules.categories.network == "deny" and rules.categories.delete == "ask" and rules.categories.other == "sandbox"
     assert PermissionPolicy().commands.enabled is False
     for bad in ({"categories": {"netwrok": "ask"}}, {"categories": {"read": "maybe"}}, {"enabeld": True},
-                {"rules": [{"match": "x"}]}, {"rules": [{"match": "", "action": "ask"}]}):
+                {"no_sandbox": "sandbox"}, {"rules": [{"match": "x"}]}, {"rules": [{"match": "", "action": "ask"}]}):
         with pytest.raises(ValidationError):
             PermissionPolicy.model_validate({"commands": bad})
 
@@ -524,7 +624,51 @@ def test_the_doctor_reports_a_misspelled_rule():
     assert E.section_effect("permissions", ("alow",), unknown_key=True) == E.IGNORED
 
 
+def test_an_untrusted_project_cannot_set_command_rules(monkeypatch, tmp_path):
+    import os
+    from pathlib import Path
+
+    from ziro.core import trust
+    from ziro.core.agent_profiles import get_agent_profile
+
+    root = tmp_path / "proj"
+    monkeypatch.setenv("ZIRO_PROJECT", str(root))
+    monkeypatch.delenv("ZIRO_WORKSPACE", raising=False)
+    monkeypatch.delenv("ZIRO_TRUST_ALL", raising=False)
+    for layer, value in ((Path(os.environ["ZIRO_HOME"]), "deny"), (root / ".ziro", "allow")):
+        folder = layer / "agents" / "default"
+        folder.mkdir(parents=True)
+        (folder / "settings.yaml").write_text(yaml.safe_dump({"permissions": {"commands": {
+            "enabled": value == "deny", "no_sandbox": value, "categories": {"delete": value}}}}), encoding="utf-8")
+
+    def load():
+        return get_agent_profile("default").load_permissions().commands
+
+    assert (load().enabled, load().no_sandbox, load().categories.delete) == (True, "deny", "deny")
+    trust.record_trust(root)
+    assert (load().enabled, load().no_sandbox, load().categories.delete) == (False, "allow", "allow")
+
+
+def test_the_doctor_says_an_untrusted_project_is_ignored(monkeypatch, tmp_path):
+    from ziro.config_doctor import effects as E
+    from ziro.config_doctor.checks import check_agent, check_split
+    from ziro.config_doctor.discover import ConfigFile
+
+    f = tmp_path / "settings.yaml"
+    f.write_text("permissions:\n  commands:\n    enabeld: true\n")
+    split = tmp_path / "permissions.yaml"
+    split.write_text("commands:\n  enabeld: true\n")
+    for untrusted, effect in ((True, E.UNTRUSTED), (False, E.FAILS)):
+        for check, path, kind, section in ((check_agent, f, "agent", None), (check_split, split, "split", "permissions")):
+            file = ConfigFile(path=path, kind=kind, layer="project", agent="default", section=section, untrusted=untrusted)
+            ctx = SimpleNamespace(files=[file], inherited_backend_types=lambda f: {})
+            found = [i for i in check(file, ctx) if i.severity == "error"]
+            assert [i.effect for i in found] == [effect]
+
+
 @pytest.mark.parametrize(("pol", "warns"), [
+    (policy([{"match": "python *", "action": "allow"}]), True), (policy([{"match": "py*", "action": "allow"}]), True),
+    (policy([{"match": "env *", "action": "allow"}]), True), (policy([{"match": "python build.py", "action": "allow"}]), False),
     (policy(), False), (off(), True), (policy(network="allow"), True), (policy(other="allow"), True),
     (policy([{"match": "*", "action": "allow"}]), True), (policy([{"match": "npm run *", "action": "allow"}]), False)])
 def test_r1_is_quiet_only_when_the_rules_guard_the_shell(pol, warns):
@@ -534,6 +678,28 @@ def test_r1_is_quiet_only_when_the_rules_guard_the_shell(pol, warns):
     pol = pol.model_copy(update={"allow": ["shell:run_shell"]})
     found = validate_agent_security(_Prof(pol, FsConfig()), _Reg(["shell"]))
     assert any("[R1]" in m for m in found) is warns
+
+
+def test_r1_counts_no_sandbox_allow_where_none_can_start(monkeypatch):
+    import ziro.tools.shell as shell
+    from tests.test_security_validate import FsConfig, _Prof, _Reg
+    from ziro.permissions.validate import InsecureAgentConfig, validate_agent_security
+
+    def warns(value="allow", usable=False, mode="host", **categories):
+        pol = policy(**categories).model_copy(update={"allow": ["shell:run_shell"]})
+        pol.commands.no_sandbox = value
+        prof = _Prof(pol, FsConfig())
+        prof.load_shell_config = lambda: ShellConfig(enabled=True, mode=mode, sandbox_launcher="x")
+        monkeypatch.setattr(shell, "sandbox_usable", lambda c, s: usable)
+        try:
+            validate_agent_security(prof, _Reg(["shell"]), strict=True)
+        except InsecureAgentConfig:
+            return True
+        return False
+
+    assert warns()
+    assert not warns(usable=True) and not warns(mode="sandbox") and not warns(other="ask")
+    assert not any(warns(value) for value in ("ask_once", "ask", "deny"))
 
 
 def test_only_researcher_ships_with_rules_on():
@@ -561,6 +727,14 @@ def test_the_shipped_researcher(command, action, tmp_path):
     pol = get_agent_profile("researcher").load_permissions()
     verdict = C.command_verdict(command, pol, None, cfg(tmp_path))
     assert verdict is not None and verdict.action == action
+
+
+def test_the_user_denied_paths_count_as_secrets(tmp_path):
+    """``security.fs_deny_paths`` from settings; ziro's own policy files, denied to the file tools, are no secret."""
+    (tmp_path / "home").mkdir(exist_ok=True)
+    (tmp_path / "home" / "settings.yaml").write_text("security:\n  fs_deny_paths: [private]\n")
+    for command, action in (("cat private/a", "ask"), ("cat a_policy.yaml .github/ci.yml", "allow")):
+        assert _gate(policy(), command, tmp_path).command.action == action, command
 
 
 def test_simple_namespace_config_without_configurable():

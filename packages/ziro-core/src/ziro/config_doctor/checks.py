@@ -300,6 +300,8 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
             continue
         section = str(p.loc[0]) if p.loc else ""
         effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
+        if effect == E.FAILS and f.untrusted and section in DANGEROUS_SECTIONS:
+            effect = E.UNTRUSTED  # the whole section is dropped before anything reads it
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
@@ -344,6 +346,8 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
                    if f.section == "guardrails" else data)
         for p in strict_problems(section_model(f.section), checked):
             effect = E.section_effect(f.section, p.loc, unknown_key=p.unknown_key)
+            if effect == E.FAILS and f.untrusted and f.path.name in DANGEROUS_PROJECT_FILES:
+                effect = E.UNTRUSTED
             issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())

@@ -709,9 +709,12 @@ a policy ask/deny and the git overlay stand. `command_verdict()` is the ONE entr
 command must call it (today: tool node, `plugins/shell_blocks.py`, `plugins/monitors.py`). A child gets its ancestors' rules
 as plain JSON in `configurable["parent_command_rules"]`; a compiled child with a shell is refused. `ask` is never
 remembered, whatever grant exists; `ask_once` is remembered under `shell:run_shell#command-<category>` in the thread.
-`sandbox` sets `configurable["shell_force_sandbox"]` for that one call, only if the backend is `ready()`; else it is
-`ask_once`. So on Windows, or without `srt`, unattended `python -c` and scripts of `researcher` are REFUSED, and its
-plugin monitors with an unknown command do not start. An approval carries a token of what was judged and is dropped if
+`sandbox` sets `configurable["shell_force_sandbox"]` for that one call, only if the backend is `ready()`; else
+`commands.no_sandbox` decides (`ask_once` by default, `ask`, `allow` = host with no prompt, `deny`; strictest of agent and
+parents; `allow` trips R1). So on Windows, or without `srt`, by default unattended `python -c` and scripts of `researcher` are REFUSED, and its
+plugin monitors with an unknown command do not start. `_Judge.look()` is the ONE check of every path word and
+redirect (share, device, secret, user-denied path) and must never touch a network path. An approval carries a token of
+what was judged (with a hash of the scripts read) and is dropped if
 the command means something else when it runs. `config_doctor` reports a bad key as FAILS (strict models). A backstop, not
 a boundary: spec `docs/superpowers/specs/2026-12-26-command-rules-design.md`.
 

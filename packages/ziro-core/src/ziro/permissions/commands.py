@@ -20,9 +20,12 @@ splitter does not know redirects, here-documents, comments or nested ``$(...)``.
 
 from __future__ import annotations
 
+import codecs
 import fnmatch
+import hashlib
 import os
 import re
+import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -81,8 +84,8 @@ ls ll dir vdir cat bat head tail less more wc nl tac rev cut paste join column f
 diff sdiff colordiff od hexdump strings file stat du df tree pwd dirs echo printf true false test [ [[ : sleep wait
 date cal uname hostname whoami id groups who w uptime ps top free lscpu lsblk nproc locale tty arch which where
 whereis type basename dirname realpath readlink seq expr factor md5sum sha1sum sha256sum sha512sum shasum cksum b2sum
-base64 base32 jq grep egrep fgrep ag ack man help clear cls tput getconf ldd nm size pdfinfo pdffonts mediainfo ffprobe
-exit return break continue shift unset let shopt umask jobs read popd dirs ver tasklist systeminfo findstr fc
+base64 base32 jq grep egrep fgrep ag ack man help clear cls tput getconf nm size pdfinfo pdffonts
+exit return break continue shift unset let shopt umask jobs read popd dirs ver tasklist systeminfo findstr
 get-childitem gci get-content gc select-string sls get-item gi get-itemproperty gp get-location gl test-path
 resolve-path measure-object measure select-object select where-object ? foreach-object % sort-object group-object
 group format-table ft format-list fl format-wide write-output write write-host write-error write-verbose get-process
@@ -143,6 +146,8 @@ _MENTION = {n: c for n, c in _BY_NAME.items() if c != "read" and n not in _AMBIG
 # Package managers judged by subcommand. The first set reads, the second installs; the rest is ``other``.
 _PACKAGE = {
     "pip": ("list show freeze check help config debug inspect", "install uninstall download wheel"),
+    "pipenv": ("graph check verify", "install uninstall update upgrade lock sync"),
+    "playwright": ("show-report --version", "install install-deps uninstall"),
     "npm": ("ls list ll root prefix bin help explain", "install i ci add exec x update up upgrade uninstall un rm "
             "remove create init link rebuild install-test it dedupe prune"),
     "uv": ("tree version help", "add remove sync pip tool x lock python self venv"),
@@ -155,7 +160,7 @@ _PACKAGE = {
     "dotnet": ("--info", "add tool restore workload nuget"),
     "deno": ("info", "install add cache"),
 }
-_PACKAGE_ALIAS = {"pip3": "pip", "pnpm": "npm", "yarn": "npm", "bun": "npm", "mamba": "conda", "micromamba": "conda",
+_PACKAGE_ALIAS = {"pnpm": "npm", "yarn": "npm", "bun": "npm", "mamba": "conda", "micromamba": "conda",
                   "pdm": "poetry", "rye": "poetry", "bundler": "bundle"}
 _PACKAGE_NETWORK = _names("view info search publish login audit outdated whoami owner token adduser")
 _INSTALL_READ = _names("list search show info status policy depends -l -qa -q outdated leaves ls")
@@ -185,13 +190,14 @@ _SYSTEM_BINS = re.compile(
     r"^(/usr(/local)?|/mingw64|/opt/homebrew)?/s?bin/$|^([a-z]:|/[a-z])/(windows/(system32|syswow64)"
     r"(/windowspowershell/v1\.0)?|program files( \(x86\))?/git/(usr/|mingw64/)?bin)/$", re.IGNORECASE)
 _DEVICES = _names("/dev/null /dev/stdout /dev/stderr /dev/stdin /dev/tty nul nul: con $null -")
-_CONTROL_DIRS = {".git", ".ziro", ".claude"}  # files here decide what runs later
+# Files here decide what runs later.
+_CONTROL_DIRS = {".git", ".ziro", ".claude", ".vscode", ".idea", ".devcontainer", ".envrc"}
 # Environment variables that change which program a later "safe" command is.
 _LOADER_VARS = re.compile(
     r"^(PATH|IFS|ENV|BASH_ENV|SHELLOPTS|PROMPT_COMMAND|PAGER|EDITOR|VISUAL|\w*_PAGER|LD_\w+|DYLD_\w+|PYTHON\w+"
     r"|NODE_OPTIONS|NODE_PATH|PERL5\w+|RUBY\w+|GIT_\w+|LESSOPEN|LESSCLOSE)$")
 _ASSIGN = re.compile(r"^([A-Za-z_]\w*)(\+?)=(.*)$", re.DOTALL)
-_URL = re.compile(r"\b(?:https?|ftps?|wss?|sftp|ssh)://", re.IGNORECASE)
+_URL = re.compile(r"\b(?:https?|ftps?|wss?|sftp|ssh|rtmps?|rtsp|rtp|tcp|udp|srt|smb)://", re.IGNORECASE)
 
 _SECRET_PATH = re.compile(
     r"(?:^|[/\\:=@'\"\s(])(?:\.env(?:\.(?!example|sample|template|dist)[\w-]+)?|id_(?:rsa|dsa|ecdsa|ed25519)"
@@ -200,14 +206,38 @@ _SECRET_PATH = re.compile(
     r"|[\w.-]+\.(?:pem|key|p12|pfx|kdbx|ppk|jks|keystore))(?=$|[/\\'\"\s):,;])"
     r"|(?:^|[/\\~])\.(?:ssh|aws|gnupg|kube|azure)(?:[/\\]|$)|\.docker[/\\]config\.json|\.config[/\\](?:gh|gcloud)\b"
     r"|/etc/(?:shadow|gshadow|sudoers|master\.passwd)|/proc/[^/\s]+/environ|^env:", re.IGNORECASE)
+# Not `fs.models.SENSITIVE_DENY_DEFAULTS`: that list also holds ziro's own policy files, which are no secret to read.
 _SECRET_GLOBS = (".env", ".env.local", "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".git-credentials", "credentials")
-_SECRET_NAME = r"[A-Z0-9_]*(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*"
-_SECRET_VAR = re.compile(rf"\$(?:\{{)?(?:(?i:env):)?{_SECRET_NAME}\b|%{_SECRET_NAME}%")
+_SECRET_NAME = (r"(?:[A-Z0-9_]*(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL|AUTH(?!OR)"
+                r"|DATABASE_URL)[A-Z0-9_]*|(?:[A-Z0-9_]*_)?(?:PAT|DSN)(?:_[A-Z0-9_]*)?)")
+# Windows ignores the case of a variable name; in a POSIX shell `$token` is an ordinary local variable.
+_SECRET_VAR = re.compile(rf"\$\{{?(?i:env):((?i:{_SECRET_NAME}))\b|\$\{{?({_SECRET_NAME})\b"
+                         rf"|[%!]((?i:{_SECRET_NAME}))(?=[%!:])")
+# A network share: `\\host\share`, `//host/share`, also behind `-Option:` or `FileSystem::`. A regex such as
+# `'\bfoo\b'` reaches this with every backslash doubled, so there a share needs more of them in front.
+_SHARE = re.compile(r"^(?:-[\w-]*[:=]?|.*::)?([\\/]{2,})([\w.$%{}@-]+)(?:([\\/]+)[^\\/\s]|[\\/]*$)")
+_DEVICE_SHARE = re.compile(r"^(?:-[\w-]*[:=]?|.*::)?[\\/]{2,}[.?][\\/]+(?:unc|globalroot)[\\/]", re.IGNORECASE)
+_WIN_SHARE = re.compile(r"(?<![^\s'\"=:,(<>])\\\\(?=[\w?.$%])")  # the start of an unquoted `\\host\share`
+_HOST = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+_OPEN_DEVICES = _names("/dev/urandom /dev/random /dev/zero /dev/full /dev/shm")  # reading these gives nothing away
 # Commands that name files without reading them.
 _NAMES_ONLY = _names("ls ll dir vdir test [ [[ stat basename dirname realpath readlink echo printf touch mkdir "
                      "which where get-childitem gci test-path write-host write-output tree")
-# Commands whose first plain argument is a program or a pattern, not a file.
+# Commands whose arguments are text, not files.
+_TEXT_ONLY = _names("echo printf write-host write-output write tr expr seq")
+# Commands that show what is in a file.
+_SHOWS_FILE = _names("""
+cat bat head tail less more nl tac rev cut paste join column fold fmt expand unexpand comm diff sdiff colordiff od
+hexdump xxd strings base64 base32 jq yq grep egrep fgrep rg ag ack sed awk gawk mawk sort uniq type cp get-content gc
+select-string sls findstr import-csv
+""")
+# Commands whose first plain argument is a program or a pattern, not a file, unless an option gives it.
 _PROGRAM_FIRST = _names("grep egrep fgrep rg ag ack sed awk gawk mawk jq yq select-string sls findstr")
+_PROGRAM_OPTION = re.compile(r"-[A-Za-z]*[ef]|--(?:reg|file|exp|from-f)", re.IGNORECASE)
+_PS_METHOD = re.compile(r"\.(?:(Delete|MoveTo)|(Kill)|(CopyTo))\s*\(", re.IGNORECASE)
+_NAMES_OF_VARIABLES = re.compile(  # `Get-Variable | Select-Object Name`, `(Get-Variable).Name`
+    r"\b(?:get-variable|gv)\b(?![^|;\n]*-v)[^|;\n)]*(?:\|\s*(?:select-object|select|foreach-object|%)\s+(?:-\w+\s+)?name"
+    r"\s*(?=$|[;|\n)])|\)\.name\b)", re.IGNORECASE)
 
 # Repeats are bounded: a hostile script must not stall the check. Best-effort signs inside inline code and script files, any language.
 _NET_LIBS = (r"socket|requests|urllib(?!\.parse)(?:\.request|3|2)?|httpx|aiohttp|http\.client|ftplib|smtplib|poplib"
@@ -229,7 +259,7 @@ _MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"\bpip3?\b['\",\s]{1,6}(?:install|download)\b|\bimport\s+pip\b|\bensurepip\b|\bpip\.main\b"
         r"|\bnpm\b['\",\s]{1,6}(?:install|i|ci|exec)\b|\bnpx\b|\buvx\b")),
     ("secrets", re.compile(
-        r"\b(?:dict|print|list|str|repr|sorted|dumps|items)\s*\(\s*(?:dict\s*\(\s*)?os\.environ\s*[),]"
+        r"\bGetEnvironmentVariables?\b|\b(?:dict|print|list|str|repr|sorted|dumps|items)\s*\(\s*(?:dict\s*\(\s*)?os\.environ\s*[),]"
         r"|\bos\.environ\.(?:items|copy|values)\b|\bprocess\.env\b(?!\s*[.\[])|\bfor\b[^\n]{0,100}\bin\s+os\.environ\b"
         r"|\bkeyring\b|\bgetpass\b|\bENV\.(?:each|to_h|inspect)\b|%ENV\b"
         rf"|\benviron(?:\.get\(|\[)\s*['\"]{_SECRET_NAME}['\"]|\bgetenv\(\s*['\"]{_SECRET_NAME}['\"]"
@@ -243,12 +273,17 @@ _MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"|\bBun\.spawn\b|\bDeno\.(?:run|Command)\b")),
 )
 _QUOTED_TEXT = re.compile(r"""["']([^"'\n]{1,300})["']""")
-_CODE_WRITE = re.compile(r"""\bopen\(\s*[rbf]?["']([^"'\n]+)["']\s*,\s*["'][waxr]b?\+?["']""")
+_CODE_WRITE = re.compile(
+    r"""\bopen\(\s*[rbf]?["']([^"'\n]+)["']\s*,\s*["'][waxr]b?\+?["']"""
+    r"""|\bshutil\.copy\w*\([^,\n]{1,300},\s*[rbf]?["']([^"'\n]+)["']"""
+    r"""|\bPath\(\s*[rbf]?["']([^"'\n]+)["']\s*\)\.(?:write_|touch|mkdir)""")
 _WORD = re.compile(r"[A-Za-z][\w-]*")
 
 # Private-use characters carry what the word splitter must not see.
 _SUB_L, _SUB_R, _TO, _FROM, _HERE = "\ue000", "\ue001", "\ue002", "\ue003", "\ue004"
+_ARG = "\ue005"  # a word that comes from a pipe or a search (`xargs`, `find -exec`): nobody can tell what it names
 _SUB = re.compile(f"{_SUB_L}(\\d+){_SUB_R}")
+_UNKNOWN = re.compile(f"[$`%{_SUB_L}{_ARG}]")
 _HIDE_BASE = 0xE100
 _HIDDEN = re.compile("[\ue100-\ue17f]")
 
@@ -270,6 +305,7 @@ class _Scanned(NamedTuple):
 _ARITHMETIC = re.compile(r"[\w\s+\-*/%<>=!&|^~?:,()$\[\]{}.]*\Z")
 _REDIRECT = re.compile(r"<<<|<<|<>|<&|<|>>|>\||>&|>")
 _DUP = re.compile(r"\s*(?:\d+-?|-)(?=[\s;&|()<>]|\Z)")
+_ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
 _HEREDOC = re.compile(r"(-?)[ \t]*(\\?)(['\"]?)([\w.+-]+)\3")
 
 
@@ -339,6 +375,13 @@ def _scan(s: str) -> _Scanned:
                 raise ValueError("trailing backslash")
             out.append(_hide(two[1], ";&|\n#$`") if two[1] in ";&|\n#$`<>()" else two)
             i += 2
+        elif two == "$'":  # bash decodes the escapes of $'...'
+            m = _ANSI_C.match(s, i)
+            if m is None:
+                raise ValueError("unbalanced quote")
+            text = codecs.decode(m[1].encode("latin-1", "backslashreplace"), "unicode_escape")
+            out.append("'" + _hide(text, ";&|\n#$`%'\\") + "'")
+            i = m.end()
         elif c == "'":
             end = s.index("'", i + 1)
             out.append("'" + _hide(s[i + 1:end], ";&|\n#$`%") + "'")
@@ -459,7 +502,52 @@ def _name(word: str) -> str:
     name = re.split(r"[/\\]", word.strip("\"'").replace("^", ""))[-1].lower()
     for ext in (".exe", ".cmd", ".bat", ".com"):
         name = name.removesuffix(ext)
+    if re.fullmatch(r"pip[\d.]+", name):
+        return "pip"
     return "python" if re.fullmatch(r"(python|pypy)[\d.]*w?", name) else name
+
+
+def _shown(words: Iterable[str]) -> str:
+    """Words as the user sees them."""
+    return _SUB.sub("$(...)", _show(_join(words))).replace(_ARG, "{}")
+
+
+def _option(args: Sequence[str], short: str, long: str) -> list[str]:
+    """The values of an option, however it is written: `-o x`, `-ox`, `-no x`, `--output x`, `--output=x`, `--out=x`."""
+    out: list[str] = []
+    for i, a in enumerate(args):
+        if a.startswith("--"):
+            key, _, value = a.partition("=")
+            hit = len(key) > 3 and long.startswith(key)
+        else:
+            m = re.fullmatch(rf"-[A-Za-z]*?{short}(.*)", a, re.DOTALL)
+            hit, value = m is not None, m[1] if m else ""
+        if hit:
+            out += [value] if value else args[i + 1:i + 2]
+    return out
+
+
+def _is_share(word: str) -> bool:
+    if _DEVICE_SHARE.match(word):
+        return True
+    if (m := _SHARE.match(word)) is None:
+        return False
+    if m[3] is None or "\\" in m[1] and len(m[1]) <= len(m[3]):
+        return _HOST.fullmatch(m[2]) is not None
+    return True
+
+
+_BRACES = re.compile(r"\{([^{}\s]*,[^{}\s]*)\}")
+
+
+def _braces(word: str) -> list[str]:
+    """`a{b,c}` as the words the shell makes of it. Past a limit some still hold braces (``_BRACES``)."""
+    words = [word]
+    if len(word) > 1000 or "{" not in word:
+        return words
+    while len(words) < 64 and (m := next(filter(None, map(_BRACES.search, words)), None)):
+        words = [w.replace(m[0], part, 1) for w in words for part in (m[1].split(",") if m[0] in w else [""])]
+    return words
 
 
 class CommandJudgement(NamedTuple):
@@ -472,6 +560,7 @@ class CommandJudgement(NamedTuple):
     grants: tuple[str, ...] = ()  # the categories (or rules) an `ask_once` approval covers
     rule: str = ""
     sandboxed: bool = False  # some part is to run in the sandbox, even if another part decided
+    scripts: str = ""  # a hash of the script files that were read to judge it
 
     @property
     def why(self) -> str:
@@ -487,11 +576,14 @@ class _Part(NamedTuple):
 
 class _Judge:
     def __init__(self, rules: CommandRules, workspace: Path, scratch: Path | None, cwd: Path, read: ReadScript | None,
-                 persistent: bool) -> None:
-        self.rules, self.read, self.persistent = rules, read, persistent
+                 persistent: bool, deny: Sequence[str]) -> None:
+        self.rules, self.read, self.persistent, self.deny = rules, read, persistent, deny
         self.actions: dict[str, CommandAction] = rules.categories.model_dump()
         self.workspace = workspace.resolve()
-        self.roots = [r.resolve() for r in (scratch, workspace) if r is not None]  # scratch may sit in a control dir
+        self.scratch = scratch.resolve() if scratch is not None else None
+        self.roots = [r for r in (self.scratch, self.workspace) if r is not None]  # scratch may sit in a control dir
+        self.temp = [Path(tempfile.gettempdir()).resolve(), *([Path("/tmp").resolve()] if os.name != "nt" else [])]
+        self.bodies = hashlib.sha256()  # what the scripts judged with this command said
         self.base: Path | None = cwd
         self.strays: list[Path | None] = []  # folders outside the project an earlier `cd` went to
         self.env = {"ZIRO_PROJECT_ROOT": str(workspace), "HOME": str(Path.home()), "USERPROFILE": str(Path.home()),
@@ -514,11 +606,11 @@ class _Judge:
         # A `sandbox` part counts too: approving the line runs all of it on the host.
         grants = dict.fromkeys(f"rule:{p.rule}" if p.rule else p.category
                                for p in parts if p.action in ("sandbox", "ask_once"))
-        text = " ".join(_show(top.text).split())
+        text = " ".join(_show(top.text).replace(_ARG, "{}").split())
         return CommandJudgement(
             top.action, top.category, frozenset(p.category for p in parts),
             text if len(text) <= _PART_MAX else text[:_PART_MAX] + "...", tuple(grants), top.rule,
-            any(p.action == "sandbox" for p in parts))
+            any(p.action == "sandbox" for p in parts), self.bodies.hexdigest()[:16])
 
     # --- text that cannot be read as commands ---
 
@@ -528,7 +620,7 @@ class _Judge:
             if (cat := _MENTION.get(w.lower())) is not None:
                 self.add(cat, shown)
         self.markers(text, shown)
-        self.secret([text], shown)
+        self.look([text], shown)
 
     def markers(self, text: str, shown: str) -> None:
         for cat, rx in _MARKERS:
@@ -538,28 +630,118 @@ class _Judge:
             if _SECRET_PATH.search(quoted):
                 self.add("secrets", f"{shown} [{quoted[:60]}]")
                 break
-        for target in _CODE_WRITE.findall(text):
+        for m in _CODE_WRITE.finditer(text):
+            target = m[1] or m[2] or m[3]
             if (cat := self.target(target)) != "write":
                 self.add(cat, f"{shown} [{target[:60]}]")
+
+    def methods(self, text: str, shown: str) -> None:
+        """PowerShell: what `(Get-Item x).Delete()` and friends do."""
+        for m in _PS_METHOD.finditer(text):
+            self.add("delete" if m[1] else "system" if m[2] else "outside", shown)
 
     def unknown(self, text: str, shown: str) -> None:
         self.add("other", shown)
         self.mention(text, shown)
 
-    def secret(self, words: Sequence[str], shown: str, *, names_only: bool = False) -> None:
-        for w in words:
-            if _SECRET_VAR.search(w) and not any(f"${v}" in w or f"${{{v}" in w for v in self.vars):
-                self.add("secrets", shown)
-                return
-            if names_only and not w.lower().startswith("env:"):
-                continue
-            leaf = re.split(r"[/\\:=]", w)[-1]
-            globbed = re.search(r"[*?\[]", leaf) and len(re.sub(r"\[[^\]]*\]|[*?]", "", leaf)) >= 2
-            if _SECRET_PATH.search(w) or (globbed and any(fnmatch.fnmatchcase(s, leaf) for s in _SECRET_GLOBS)):
-                self.add("secrets", shown)
-                return
-
     # --- paths ---
+
+    def look(self, words: Iterable[str], shown: str, *, names_only: bool = False) -> None:
+        """The one check of every path word and redirect, read or written: does it reach a network share, a raw
+        device, a secret, or a path the user denied? It never opens anything. ``target`` says where a write lands."""
+        for word in words:
+            for name in _SECRET_VAR.findall(word):
+                if not set(name) & set(self.vars):
+                    self.add("secrets", shown)
+            made = _braces(word)
+            if len(made) > 1 and _BRACES.search(made[-1]):
+                self.add("other", shown)  # too many to look at
+            for w in made:
+                if (cat := self.special(w)) not in (None, "read") and not (names_only and cat == "system"):
+                    self.add(cat or "network", shown)
+                if (not names_only or w.lower().startswith("env:")) and self.secret(w):
+                    self.add("secrets", shown)
+
+    @staticmethod
+    def special(word: str) -> str | None:
+        """The category of a path that is no ordinary file, or None."""
+        w = _show(word).strip("\"'")
+        low = w.lower()
+        if low in _DEVICES or low.startswith("/dev/fd/"):
+            return "read"
+        if low.startswith(("/dev/tcp/", "/dev/udp/")) or _is_share(w):
+            return "network"
+        return "system" if low.startswith(("/dev/", "\\\\.\\", "//./")) and not low.startswith(tuple(_OPEN_DEVICES)) else None
+
+    def secret(self, word: str) -> bool:
+        w = _show(word)
+        if _SECRET_PATH.search(w) or _SECRET_PATH.search(
+                re.sub(r"^-\w+|\$\{\w+:?[-=+]|\}", " ", w)):  # `-fNAME`, `${X:-NAME}`
+            return True
+        leaf = re.split(r"[/\\:=]", w)[-1]
+        if self.denied(w):
+            return True
+        if not re.search(r"[*?\[]", w) or re.search(r"\s", w):
+            return False
+        # `.*` reaches `.env` in any folder; a pattern with a few letters of a known name is meant for it.
+        literal = len(re.sub(r"\[[^\]]*\]|[*?]", "", leaf)) >= 2
+        if any(fnmatch.fnmatchcase(n, leaf) for n in _SECRET_GLOBS if literal or n[0] == leaf[:1] == "."):
+            return True
+        return any(_SECRET_PATH.search(p) or self.denied(p) for p in self.matches(w))
+
+    def denied(self, word: str) -> bool:
+        """Whether the user denied this path (``security.fs_deny_paths``: any folder or file name on the way)."""
+        if not self.deny or _URL.search(word):
+            return False
+        full = os.path.normpath(os.path.join(str(self.base or self.workspace), self.expand(re.sub(r"^--?[\w-]+=", "", word))))
+        inside = os.path.relpath(full, self.workspace) if full.startswith(str(self.workspace)) else full
+        return any(fnmatch.fnmatchcase(part, pat) for part in re.split(r"[/\\]", inside) for pat in self.deny)
+
+    def matches(self, pattern: str) -> list[str]:
+        """The files a glob names. A hostile pattern stops after a few thousand entries."""
+        full = self.local(pattern)
+        if full is None or _UNKNOWN.search(pattern):
+            return []
+        at = next(i for i, p in enumerate(full.parts) if re.search(r"[*?\[]", p))
+        found, left = [Path(*full.parts[:at])], 5000
+        for part in full.parts[at:]:
+            nxt: list[Path] = []
+            for folder in found:
+                try:
+                    with os.scandir(folder) as entries:
+                        for entry in entries:
+                            left -= 1
+                            if left < 0:
+                                return [str(p) for p in nxt]
+                            if fnmatch.fnmatchcase(entry.name, part) and (entry.name[0] != "." or part[0] in ".["):
+                                nxt.append(folder / entry.name)
+                except (OSError, ValueError):
+                    continue
+            found = nxt
+        return [str(p) for p in found]
+
+    def local(self, word: str) -> Path | None:
+        """``word`` as a path that is safe to look at, or None: touching a network path connects to its host."""
+        from ziro.fs.tools import is_network_path, links_to_network
+
+        try:
+            path = (self.base or self.workspace) / _show(word)
+            return None if self.special(word) or is_network_path(str(path)) or links_to_network(path) else path
+        except (OSError, ValueError, RuntimeError):
+            return None
+
+    def body(self, path: str) -> str | None:
+        """A script file, for its commands. A secret is not opened: it asks already."""
+        if self.read is None or not path or self.secret(path):
+            return None
+        full = path
+        if not path.startswith(("$", "tmp://")):
+            if (found := self.local(path)) is None:
+                return None
+            full = path if self.base is None else str(found)
+        text = self.read(full)
+        self.bodies.update(f"{path}\0{text}\0".encode("utf-8", "replace"))
+        return text
 
     def expand(self, word: str) -> str:
         def value(m: re.Match[str]) -> str:
@@ -573,18 +755,21 @@ class _Judge:
         word = re.sub(r"\$env:(\w+)|\$\{(\w+)\}|\$(\w+)|%(\w+)%", value, word)
         return re.sub(r"^~(?=$|[/\\])", lambda _: self.env["HOME"], word)
 
-    def target(self, word: str) -> str:
-        """The category of writing to ``word``: ``write``, ``outside``, ``system``, ``network`` or ``read`` (a device)."""
+    def target(self, word: str, *, temp: bool = True) -> str:
+        """The category of writing to ``word``: ``write``, ``outside``, ``system``, ``network`` or ``read`` (a device).
+        ``temp``: the system's temp folder, named in full, counts as ours."""
+        if _BRACES.search(word):
+            made = _braces(word)
+            if any(map(_BRACES.search, made)):
+                return "outside"  # too many to look at
+            return max((self.target(w, temp=temp) for w in made), key=_SEVERITY.index)
+        if (special := self.special(word)) is not None:
+            return special
         w = _show(word).strip("\"'")
-        low = w.lower()
-        if low in _DEVICES or low.startswith("/dev/fd/"):
-            return "read"
-        if low.startswith(("/dev/tcp/", "/dev/udp/")):
-            return "network"
-        if low.startswith(("/dev/", "\\\\.\\", "hklm:", "hkcu:", "registry::")):
+        if w.lower().startswith(("/dev/", "hklm:", "hkcu:", "registry::")):
             return "system"
         w = w.replace("\\", "/")
-        if m := re.search(rf"[$`%{_SUB_L}]", w):  # an unknown value: only its fixed start can be judged
+        if m := _UNKNOWN.search(w):  # an unknown value: only its fixed start can be judged
             if not m.start() or ".." in w:
                 return "outside"
             w = w[:m.start()]
@@ -592,34 +777,54 @@ class _Judge:
             w = w[2:] or "."
         elif os.name == "nt" and (m := re.match(r"/([A-Za-z])(/|$)", w)):  # Git Bash: /c/x
             w = f"{m[1]}:/{w[3:]}"
+        elif os.name == "nt" and re.match(r"/tmp(/|$)", w):  # and its /tmp
+            w = f"{self.temp[0].as_posix()}{w[4:]}"
         elif os.name != "nt" and re.match(r"[A-Za-z]:/", w):
             return "outside"
         if w.startswith("~"):
             return "outside"
-        bases = [self.base] if w.startswith("/") or re.match(r"[A-Za-z]:/", w) else [self.base, *self.strays]
+        absolute = w.startswith("/") or re.match(r"[A-Za-z]:/", w) is not None
+        bases = [self.base] if absolute else [self.base, *self.strays]
         worst = "write"
         for base in bases:
-            where = self.where(base, w)
+            where = self.where(base, w, temp and absolute)
             if where != "write":
                 worst = where
         return worst
 
-    def where(self, base: Path | None, path: str) -> str:
+    def resolve(self, base: Path | None, path: str) -> Path | None:
+        if base is None and not Path(path).is_absolute() and not path.startswith("/"):
+            return None
         try:
-            if base is None and not Path(path).is_absolute() and not path.startswith("/"):
-                return "outside"
-            full = ((base or self.workspace) / path).resolve()
+            full = self.local(str((base or self.workspace) / path))
+            return full.resolve() if full is not None else None
         except (OSError, ValueError, RuntimeError):
+            return None
+
+    def where(self, base: Path | None, path: str, temp: bool) -> str:
+        if (full := self.resolve(base, path)) is None:
             return "outside"
         for root in self.roots:
             if full == root or full.is_relative_to(root):
                 inner = {p.lower() for p in full.relative_to(root).parts}
                 return "system" if root == self.workspace and inner & _CONTROL_DIRS else "write"
+        for root in self.temp if temp else ():
+            # Not `ziro*` in there: the scratch folders of other conversations.
+            if full.is_relative_to(root) and not full.relative_to(root).as_posix().startswith("ziro"):
+                return "write"
         return "outside"
+
+    def in_scratch(self, word: str) -> bool:
+        """Whether ``word`` names one thing inside the scratch folder, in full (a failed `cd` cannot move it) and
+        with nothing the shell would still expand."""
+        if self.scratch is None or _UNKNOWN.search(word) or re.search(r"[{}*?\[\]]|\.\.", word) or not Path(word).is_absolute():
+            return False
+        full = self.resolve(None, word)
+        return full is not None and full != self.scratch and full.is_relative_to(self.scratch)
 
     def exists(self, word: str) -> bool:
         try:
-            return ((self.base or self.workspace) / _show(word)).is_file()
+            return (path := self.local(word)) is not None and path.is_file()
         except (OSError, ValueError):
             return False
 
@@ -636,12 +841,13 @@ class _Judge:
         dest = next((a for a in args if a == "-" or not a.startswith("-") and a.lower() != "/d"), "~")
         dest = self.expand(dest)
         self.add("read", shown)
-        inside = dest != "-" and self.target(dest) in ("write", "system")
+        self.look([dest], shown, names_only=True)
+        inside = dest != "-" and self.target(dest, temp=False) in ("write", "system")
         if not inside:
             self.strays.append(self.base if dest == "-" else None)
             if self.persistent:  # the next call would start there
                 self.add("outside", shown)
-        if dest == "-" or re.search(rf"[$`%{_SUB_L}]", dest):
+        if dest == "-" or _UNKNOWN.search(dest):
             self.base = None
         elif self.base is not None or Path(dest).is_absolute():
             self.base = (self.base or self.workspace) / dest.replace("\\", "/")
@@ -658,10 +864,10 @@ class _Judge:
         if depth > _MAX_DEPTH or self.left <= 0:
             self.unknown(command, command)
             return
-        command = re.sub("[\ue000-\uf8ff]", "?", command)
+        command = re.sub("[\ue000-\ue004\ue006-\uf8ff]", "?", command)  # all but _ARG
         spaced = re.sub(r"\$\{IFS[^}]*\}|\$IFS\b", " ", command).replace("\r\n", "\n")
         # Twice, like the git overlay: bash drops a backslash, a Windows shell keeps it as a folder separator.
-        texts = dict.fromkeys((spaced, _WIN_BACKSLASH.sub(r"\\\\", spaced)))
+        texts = dict.fromkeys((spaced, _WIN_BACKSLASH.sub(r"\\\\", _WIN_SHARE.sub(r"\\\\\\\\", spaced))))
         start = (self.base, list(self.strays), dict(self.vars))
         for text in texts:
             self.base, self.strays, self.vars = start[0], list(start[1]), dict(start[2])
@@ -696,8 +902,8 @@ class _Judge:
                 if w == _TO:
                     outputs.append(nxt)
                 elif w == _FROM:
-                    self.secret([nxt], f"< {nxt}")
-                    if self.read is not None and (body := self.read(nxt)):
+                    self.look([nxt], f"< {_shown([nxt])}")
+                    if body := self.body(nxt):
                         stdin.append(body)  # `bash < x.sh`, `python - < x.py`
                 else:
                     stdin.append(nxt)
@@ -705,41 +911,42 @@ class _Judge:
                 plain.append(w)
         while plain and plain[0].lower() in _KEYWORDS:
             plain = plain[1:]
-        shown = _SUB.sub("$(...)", _show(_join([*plain, *(x for o in outputs for x in (">", o))])))
+        shown = _shown([*plain, *(x for o in outputs for x in (">", o))])
         for o in outputs:
-            cat = self.target(o)
-            self.add(cat, shown)
-            self.secret([o], shown)
+            self.add(self.target(o), shown)
+            self.look([o], shown)
             if (not plain or plain[0] in (":", "true")) and self.exists(o):
                 self.add("delete", shown)
         if plain:
             self.simple(plain, stdin, line, depth)
 
-    def assign(self, name: str, value: str | None) -> None:
-        self.vars[name] = value if name not in self.vars or self.vars[name] == value else None
+    def assign(self, m: re.Match[str], shown: str) -> None:
+        name, value = m[1], self.expand(m[3])
+        self.look([_show(value)], shown, names_only=True)
+        known = None if m[2] or _UNKNOWN.search(value.replace("%", "")) else _show(value)
+        self.vars[name] = known if name not in self.vars or self.vars[name] == known else None
+        if _LOADER_VARS.match(name):
+            self.unknown(shown, shown)
 
     def simple(self, raw: list[str], stdin: list[str], line: str, depth: int) -> None:
         """One simple command: assignments, then the user's rules, then what it is."""
         self.left -= 1
         if self.left < 0:
             return
-        shown = _SUB.sub("$(...)", _show(_join(raw)))
+        shown, before_vars = _shown(raw), dict(self.vars)
         while raw and (m := _ASSIGN.match(raw[0])):
-            value = self.expand(m[3])
-            self.assign(m[1], None if m[2] or re.search(rf"[$`{_SUB_L}]", value) else _show(value))
-            self.secret([_show(value)], shown, names_only=True)
-            if _LOADER_VARS.match(m[1]):
-                self.unknown(shown, shown)
+            self.assign(m, shown)
             raw = raw[1:]
         if not raw:
             self.add("read", shown)
             return
+        self.vars = before_vars  # `A=1 cmd` sets A for cmd only, after the shell read the line
         head = self.expand(raw[0])
         words = [*(head.split() if raw[0].startswith("$") and head != raw[0] else [head]), *map(self.expand, raw[1:])]
         words = [_show(w) for w in words]
         if not words:
             return
-        shown = _SUB.sub("$(...)", _join(words))
+        shown = _shown(words)
         name = _name(words[0])
         rule = self.rule(words, name, shown)
         before = len(self.parts)
@@ -770,8 +977,9 @@ class _Judge:
         low = [a.lower() for a in args]
         if re.fullmatch(r"\$_(\.\w+)+", head):  # PowerShell: a property inside a script block
             return ["read"]
-        if head not in ("[", "[[", "?", "%") and re.search(rf"[$`*?\[\]{{}}%!{_SUB_L}]", head):
+        if head not in ("[", "[[", "?", "%") and re.search(rf"[$`*?\[\]{{}}%!{_SUB_L}{_ARG}]", head):
             self.unknown(f"{_join(words)} {line}", shown)
+            self.methods(line, shown)
             return []
         folder = re.split(r"[^/\\]*$", head.replace("\\", "/"))[0]
         trusted = not folder or bool(_SYSTEM_BINS.match(folder))
@@ -800,25 +1008,39 @@ class _Judge:
         if name in ("for", "select", "case", "function", "foreach"):
             if args and name in ("for", "select"):
                 self.vars[args[0]] = None
+                self.look(args[1:], shown)  # the loop reads these through a variable
             return ["read"]
         if name in _LANGUAGES:
             return self.language(name, args, stdin, line, shown, depth)
         if name in ("source", ".") or not trusted and name not in _MENTION or Path(name).suffix in _SCRIPTS:
             path = args[0] if name in ("source", ".") and args else head
             self.script(path, shown, depth)
-            self.secret(args, shown)
+            self.look(args, shown)
             return ["other"]
+        if name == "forfiles":  # /c "cmd /c ..."
+            self.look(args, shown)
+            at = next((i for i, a in enumerate(low) if re.match(r"//?c|-c", a)), len(args))
+            for a in args[at:]:  # `/c x`, `-c x`, `/cx`
+                self.line(re.sub(r"^(//?|-)c", "", a, flags=re.IGNORECASE), depth + 1)
+            self.add("read", shown)
+            return None
         if _URL.search(shown) and name not in _READ and name != "git":
             self.add("network", shown)
         if name == "git":
             return self.git(words, stdin, line, shown, depth)
         files = args
-        if name in _PROGRAM_FIRST and not any(a in ("-e", "-f") or a.startswith("--file") for a in args):
+        if name in ("select-string", "sls"):  # the pattern is named, or comes first
+            at = next((i + 1 for i, a in enumerate(low) if a.startswith("-patt")), 0)
+            files = args[:at] + args[at + 1:] if at or not args or not args[0].startswith("-") else args
+        elif name in _PROGRAM_FIRST and not any(
+                _PROGRAM_OPTION.match(a) and not (name == "jq" and re.fullmatch(r"-[a-eg-zA-Z]+", a)) for a in args):
             first = next((i for i, a in enumerate(args) if not a.startswith("-")), len(args))
             files = args[:first] + args[first + 1:]
-        self.secret(files, shown, names_only=name in _NAMES_ONLY)
-        if name in _PROGRAM_FIRST:
-            self.secret([a for a in args if _SECRET_VAR.search(a)], shown, names_only=True)
+        if name not in _TEXT_ONLY:
+            self.look(files, shown, names_only=name in _NAMES_ONLY)
+        self.look([a for a in args if _SECRET_VAR.search(a)], shown, names_only=True)
+        if name in _SHOWS_FILE and any(_SUB_L in f and not f.startswith("/dev/fd/") for f in files):
+            self.add("other", shown)  # which file, only the shell will know
         return self.by_name(name, args, low, line, shown, depth)
 
     def by_name(self, name: str, args: list[str], low: list[str], line: str, shown: str, depth: int) -> list[str]:
@@ -835,31 +1057,49 @@ class _Judge:
             return self.package(package, args, line, shown, depth)
         if name in _INSTALL:
             return ["read"] if low and low[0] in _INSTALL_READ else ["install"]
-        if name in ("docker", "podman", "nerdctl"):
+        if name in ("docker", "podman", "nerdctl", "docker-compose"):
             read = {"ps", "images", "logs", "inspect", "version", "info", "stats", "top", "diff", "port", "history"}
+            if name == "docker-compose" or low[:1] == ["compose"]:
+                rest = low if name == "docker-compose" else low[1:]
+                while rest and rest[0].startswith("-"):
+                    rest = rest[2:] if rest[0] in ("-f", "--file", "-p", "--project-name", "--profile") else rest[1:]
+                # `config` prints the file with the values of .env filled in, unless it only lists names.
+                listing = {"-q", "--quiet", "--services", "--images", "--volumes", "--profiles"}
+                if rest[:1] == ["config"]:
+                    return ["read"] if listing & set(rest) else ["secrets"]
+                return ["read"] if rest[:1] in (["ps"], ["logs"]) else ["system"]
             return ["read"] if low and low[0] in read else ["system"]
+        if name == "chmod" and len(paths) > 1 and re.fullmatch(r"[ugoa]*\+x", paths[0]) and paths == args:
+            if all(self.target(p) == "write" for p in paths[1:]):
+                return ["write"]
+        if name == "kill":  # the agent's own background job
+            own = args[1:] if re.fullmatch(r"-(\d+|[A-Za-z]+)", args[0] if args else "") else args
+            if own and all(re.fullmatch(r"%\d+|\$!", a) for a in own):
+                return ["write"]
+        if name in _DELETE and paths and all(map(self.in_scratch, paths)):
+            return ["write"]
+        if name in ("get-variable", "gv"):  # prints the values too, unless only names are kept
+            return ["secrets"] if re.search(r"\b(get-variable|gv)\b", _NAMES_OF_VARIABLES.sub("", line), re.IGNORECASE) else ["read"]
         if name in ("export", "declare", "typeset", "readonly", "local", "set", "printenv"):
             pairs = [m for a in args if (m := _ASSIGN.match(a))]
             for m in pairs:
-                self.assign(m[1], None if m[2] or re.search(rf"[$`{_SUB_L}]", m[3]) else m[3])
-                if _LOADER_VARS.match(m[1]):
-                    self.unknown(shown, shown)
+                self.assign(m, shown)
             dump = not args or (name not in ("set", "printenv") and not pairs and any(a.startswith("-") for a in args))
-            named = name in ("printenv", "set") and any(re.fullmatch(_SECRET_NAME, a) for a in args)
+            named = name in ("printenv", "set") and any(re.fullmatch(_SECRET_NAME, a, re.IGNORECASE) for a in args)
+            named |= name == "set" and len(args) == 1 and re.fullmatch(r"\w+", args[0]) is not None  # cmd: all that start so
             return ["secrets"] if dump or named else ["read"]
         if name in _MOVE:
             moved = self.ps_paths(args) if name in ("move-item", "mi", "rename-item", "rni") else paths
             self.writes(moved, shown)
             dest = moved[-1] if moved else ""
             source = re.split(r"[/\\]", moved[0])[-1] if moved else ""
-            risky = (len(moved) != 2 or re.search(rf"[$*?`%{_SUB_L}]", dest) or self.base is None
+            risky = (len(moved) != 2 or re.search(r"[*?]", dest) or _UNKNOWN.search(dest) or self.base is None
                      or self.exists(dest) or self.exists(f"{dest}/{source}"))
             return ["delete"] if risky else ["write"]
         if name in _WRITE_LAST:
             if name in ("copy-item", "cpi"):
                 paths = self.ps_paths(args)
-            into = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-t", "--target-directory")]
-            self.writes([*paths[-1:], *into, *(a for a in args if a.startswith("--target-directory="))], shown)
+            self.writes([*paths[-1:], *(_option(args, "t", "--target-directory") if name == "cp" else [])], shown)
             if name == "rsync" and any(re.match(r"[\w.@-]+::?[^\\]", p) for p in paths):
                 self.add("network", shown)
             wipes = "/dev/null" in paths[:-1] or any(a.startswith(("--delete", "--remove-source")) for a in low)
@@ -869,9 +1109,7 @@ class _Judge:
             return ["write"]
         if name in _WRITE_ALL:
             if name in ("uniq", "xxd", "iconv", "dot"):  # readers that take an output file
-                outs = paths[1:] if name in ("uniq", "xxd") else [
-                    args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-o", "--output")] + [
-                    a[2:] for a in args if re.match(r"-o.", a)]
+                outs = paths[1:] if name in ("uniq", "xxd") else _option(args, "o", "--output")
                 if not outs:
                     return ["read"]
                 self.writes(outs, shown)
@@ -888,7 +1126,7 @@ class _Judge:
             return ["write"] if any(re.match(r"-[\w:]+[-+<^]?=", a) for a in args) else ["read"]
         if (name == "date" and any(re.match(r"-s|--set", a) for a in args)) or (name == "hostname" and paths):
             return ["system"]
-        if name in ("less", "more", "man") and any(a.startswith(("+", "-P", "--pager")) for a in args):
+        if name in ("less", "more", "man") and any(a.startswith(("+", "-P", "--pager", "-H", "--html")) for a in args):
             return ["other"]  # these can start a program
         if (category := _BY_NAME.get(name)) is not None:
             return [category]
@@ -898,35 +1136,49 @@ class _Judge:
                 self.add(cat, shown)
         if name == "new-object" or name.startswith("["):  # .NET from PowerShell
             self.markers(shown, shown)
+        if name == ".name":
+            return ["read"]
+        if name.startswith("."):  # `(Get-Item x).Delete()`: what follows the brackets
+            self.methods(line, shown)
         return ["other"]
 
     @staticmethod
     def ps_paths(args: list[str]) -> list[str]:
-        """The path arguments of a PowerShell cmdlet: the named ones, then the plain ones."""
+        """The path arguments of a PowerShell cmdlet: the named ones, the plain ones, then the destination."""
         named: list[str] = []
         plain: list[str] = []
+        last: list[str] = []
+
+        def is_(option: str, *names: str) -> bool:  # any unambiguous start of a name will do
+            return len(option) > 2 and any(n.startswith(option) for n in names) or option == "-d" and names[0] == "-destination"
+
         i = 0
         while i < len(args):
-            a = args[i].lower()
-            if a.startswith("-"):
-                if a in ("-path", "-filepath", "-literalpath", "-destination", "-newname") and i + 1 < len(args):
-                    named.append(args[i + 1])
-                i += 1 if a in ("-force", "-recurse", "-append", "-nonewline", "-notypeinformation") else 2
-            else:
-                plain.append(args[i])
+            option, colon, value = args[i].partition(":")
+            i += 1
+            if not option.startswith("-"):
+                plain.append(args[i - 1])
+                continue
+            low = option.lower()
+            into = (last if is_(low, "-destination", "-newname") else
+                    named if is_(low, "-path", "-filepath", "-literalpath", "-pspath", "-lp") else None)
+            takes = into is not None or is_(low, "-value", "-encoding", "-filter", "-include", "-exclude", "-credential",
+                                            "-stream", "-inputobject", "-delimiter", "-width", "-tosession", "-fromsession")
+            if takes and not colon:
+                value = args[i] if i < len(args) else ""
                 i += 1
-        return named + plain
+            if into is not None and value:
+                into.append(value)
+        return named + plain + last
 
     def filter(self, name: str, args: list[str], paths: list[str], shown: str) -> list[str]:
         """Text tools that read, unless an option or their program writes or runs something."""
         program = paths[0] if paths else ""
-        out = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-o", "--output")]
-        out += [a.split("=", 1)[1] for a in args if a.startswith("--output=")]
-        out += [a[2:] for a in args if name in ("sort", "tree") and re.match(r"-o[^=]", a)]
+        out = _option(args, "o", "--output") if name in ("sort", "tree") else []
         if name == "rg":
             runs = any(a.startswith(("--pre", "--hostname-bin")) for a in args)
             return ["other"] if runs else ["read"]
-        if out and name in ("sort", "tree"):
+        if out:
             self.writes(out, shown)
             return ["write"]
         if name == "sort":
@@ -950,7 +1202,7 @@ class _Judge:
         subs = [a for a in args if not a.startswith("-") or a == "--info"]
         reads, installs = (set(x.split()) for x in _PACKAGE[name])
         first = subs[0] if subs else ""
-        if name == "uv" and first == "run":
+        if name in ("uv", "poetry", "pipenv") and first == "run":
             rest = args[args.index("run") + 1:]
             if any(a.startswith(("--with", "--from")) for a in rest):
                 return ["install"]
@@ -982,6 +1234,21 @@ class _Judge:
         sub, args = argv[0], argv[1:]
         if any(w.startswith("--exec-path=") for w in words[1:]):
             self.unknown(shown, shown)  # git runs its subcommands from there
+        reads = self.git_command(sub, args, shown)
+        before = words[1:len(words) - len(args)]
+        for option, value in zip(before, [*before[1:], ""]):
+            key, eq, own = option.partition("=")
+            if key in ("-C", "--git-dir", "--work-tree"):  # where git works
+                place = own if eq else value
+                self.look([place], shown, names_only=True)
+                if reads != ["read"] and (cat := self.target(place)) == "outside":
+                    self.add(cat, shown)
+            elif option == "-c" and _classify_argv(["config", *value.partition("=")[::2]]) == "destructive":
+                self.add("system", shown)  # as `git config` would
+        return reads
+
+    def git_command(self, sub: str, args: list[str], shown: str) -> list[str]:
+        argv = [sub, *args]
         if sub == "config":
             if args and args[0] in ("--get", "--get-all", "--get-regexp", "--list", "-l", "get", "list"):
                 return ["read"]
@@ -989,7 +1256,7 @@ class _Judge:
                 self.add("outside", shown)
             # A pager, hook path, alias or helper set here runs with every later git command.
             return ["system"] if _classify_argv(argv) == "destructive" else ["write"]
-        self.secret(args, shown, names_only=sub in ("add", "check-ignore", "rm", "commit", "status"))
+        self.look(args, shown, names_only=sub in ("add", "check-ignore", "rm", "commit", "status"))
         if sub in ("clone", "fetch", "pull", "push", "ls-remote", "send-email", "request-pull", "lfs", "svn", "p4"):
             self.writes(args if sub == "clone" else [], shown)
             return ["network"]
@@ -1008,8 +1275,7 @@ class _Judge:
                 "stash", "reset", "checkout", "restore", "switch", "worktree", "submodule", "clean", "rebase", "commit",
                 "filter-branch", "filter-repo", "update-ref", "reflog", "branch", "tag", "rm", "gc", "prune", "notes",
             ) else ["other"]
-        outs = [a for a in args if a.startswith("--output=")]
-        outs += [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-o", "--output")]
+        outs = _option(args, "o", "--output") if sub not in ("commit", "ls-files", "grep") else []
         if sub in ("worktree", "init", "mv") or outs:
             self.writes(outs or args, shown)
             return ["write"]
@@ -1027,6 +1293,7 @@ class _Judge:
         if name in ("start-process", "saps") and "runas" in shown.lower():
             self.add("system", shown)
         rest = words[1:]
+        place = "{}" if name == "parallel" else ""
         if name == "command" and rest[:1] and rest[0] in ("-v", "-V"):
             self.add("read", shown)
             return
@@ -1039,11 +1306,16 @@ class _Judge:
                 return
             if opt == "--":
                 break
+            if name == "xargs" and opt.startswith("-I"):
+                place = opt[2:] or (rest[0] if rest else "")
             if opt in values or (name.startswith(("start-", "saps")) and opt.lower() == "-argumentlist"):
                 rest = rest[1:] if opt in values else rest
         rest = rest[skip:]
         if name == "xargs":
-            self.secret(line.split(), shown)  # the file names come from the pipe
+            self.look(line.split(), shown)  # the file names come from the pipe
+        if name in ("xargs", "parallel") and rest:
+            filled = [w.replace(place, _ARG) for w in rest] if place else rest
+            rest = [*filled, _ARG] if filled == rest else filled
         if name == "start" and rest and " " in rest[0]:
             rest = rest[1:]  # `start "title" prog`
         while name == "start" and rest and re.fullmatch(r"/\w+", rest[0]):
@@ -1124,22 +1396,18 @@ class _Judge:
 
     def script(self, path: str, shown: str, depth: int, *, language: bool = False) -> None:
         """A script file, judged like typed commands (shell) or searched for signs (other languages)."""
-        if self.read is None or not path:
-            return
-        full = path if path.startswith(("$", "tmp://")) or self.base is None else str(self.base / path)
-        body = self.read(full)
-        if not body:
+        self.look([path], shown)
+        if not (body := self.body(path)):
             return
         suffix = Path(path).suffix.lower()
         first = body.split("\n", 1)[0]
         other = first.startswith("#!") and not re.search(r"\b(ba|z|da|k)?sh\b", first)
-        if language or other or suffix in _SCRIPTS - {".sh", ".bash", ".zsh", ".ksh", ".ps1", ".bat", ".cmd"}:
-            self.markers(body, shown)
-            return
         self.markers(body, shown)
-        kept = [p for p in self.parts]
+        if language or other or suffix in _SCRIPTS - {".sh", ".bash", ".zsh", ".ksh", ".ps1", ".bat", ".cmd"}:
+            return
+        kept = len(self.parts)
         self.line(body, depth + 1)
-        self.parts = [*kept, *(p for p in self.parts[len(kept):] if p.category not in ("read", "write"))]
+        self.parts[kept:] = [p for p in self.parts[kept:] if p.category not in ("read", "write")]
 
     def language(self, name: str, args: list[str], stdin: list[str], line: str, shown: str, depth: int) -> list[str]:
         if name == "python" and args in (["-V"], ["-VV"]):
@@ -1150,10 +1418,13 @@ class _Judge:
             args = [x for a in args for x in (("-m", a[2:]) if re.match(r"-m\w", a) else (a,))]
         code = " ".join(args)
         self.markers(code, shown)
-        self.secret([a for a in args if not re.search(r"\s", a)], shown)
+        self.look([a for a in args if not re.search(r"\s", a)], shown)
+        if name in ("perl", "ruby") and any(re.match(r"-[a-z0-9]*i", a) for a in args):  # rewrites its files in place
+            self.writes([a for flag, a in zip(["", *args], args) if not re.fullmatch(r"-\w*e", flag)], shown)
         if name == "python" and "-m" in args[:4]:
             module = args[args.index("-m") + 1:]
-            if module[:1] and module[0].split(".")[0] in ("pip", "ensurepip", "pipx", "uv", "conda", "poetry"):
+            if module[:1] and module[0].split(".")[0] in (
+                    "pip", "ensurepip", "pipx", "pipenv", "uv", "conda", "poetry", "pdm", "playwright"):
                 self.simple(module, [], line, depth)
             elif module[:1] and module[0] in ("http.server", "webbrowser", "smtpd", "ftplib", "telnetlib"):
                 return ["network"]
@@ -1174,6 +1445,10 @@ class _Judge:
     def find(self, name: str, args: list[str], stdin: list[str], line: str, shown: str, depth: int) -> None:
         runs = {"-exec", "-execdir", "-ok", "-okdir"} if name == "find" else {"-x", "-X", "--exec", "--exec-batch"}
         self.add("read", shown)
+        self.look(args, shown, names_only=not runs & set(args))
+        roots = args[:next((i for i, a in enumerate(args) if a.startswith("-")), len(args))] if name == "find" else args
+        if any(self.target(p) not in ("write", "system") for p in roots):  # what it finds is not in the project
+            args = [a.replace("{}", _ARG) for a in args]
         i = 0
         while i < len(args):
             a = args[i]
@@ -1190,10 +1465,11 @@ class _Judge:
 
 
 def judge(command: str, rules: CommandRules, *, workspace: Path, scratch: Path | None = None, cwd: Path | None = None,
-          read_script: ReadScript | None = None, persistent: bool = False) -> CommandJudgement:
+          read_script: ReadScript | None = None, persistent: bool = False, deny: Sequence[str] = ()) -> CommandJudgement:
     """The riskiest part of ``command`` under ``rules``. ``persistent``: the shell keeps its folder between
-    calls, so leaving the project counts as writing outside it."""
-    j = _Judge(rules, workspace, scratch, cwd or workspace, read_script, persistent)
+    calls, so leaving the project counts as writing outside it. ``deny``: file and folder names (globs) that
+    count as secrets."""
+    j = _Judge(rules, workspace, scratch, cwd or workspace, read_script, persistent, deny)
     j.whole = command
     j.line(command)
     if j.left < 0:
@@ -1206,18 +1482,30 @@ class CommandVerdict(NamedTuple):
 
     action: CommandAction
     judgement: CommandJudgement
+    no_sandbox: str = ""  # the `no_sandbox` value, when that is what decided
+
+    @property
+    def why(self) -> str:
+        return self.judgement.why + (
+            ", and it needs a sandbox, which cannot start here "
+            f"(setting permissions.commands.no_sandbox: {self.no_sandbox})" if self.no_sandbox else "")
 
     @property
     def token(self) -> str:
         """Names what was judged, so an approval is not used for a command that became something else (a script
         rewritten since, a move onto a file that now exists)."""
         j = self.judgement
-        return f"{self.action}:{'+'.join(sorted(j.categories - {'read', 'write'}))}:{j.rule}"
+        return f"{self.action}:{'+'.join(sorted(j.categories - {'read', 'write'}))}:{j.rule}:{j.scripts}"
 
-    @property
-    def grant_keys(self) -> tuple[str, ...]:
-        """The keys an ``ask_once`` needs, after the tool's qualified name."""
-        return tuple(COMMAND_GRANT_SUFFIX + g for g in self.judgement.grants)
+
+def runs_code(match: str) -> bool:
+    """Whether a rule's pattern leaves open which code runs: any command (``*``, ``py*``), or any argument of a
+    language, a shell or a command that runs another one (``python *``, ``bash -c *``, ``env *``)."""
+    if not (glob := re.search(r"[*?\[]", match)):
+        return False
+    head = match.split()[0]
+    return glob.start() < len(head) or _name(head) in {
+        *_LANGUAGES, *_SHELLS, *_POWERSHELL, *_WRAPPERS, "cmd", "eval", "iex", "invoke-expression", "source", ".", "find", "fd"}
 
 
 def active_rules(policy: PermissionPolicy | None) -> CommandRules | None:
@@ -1246,15 +1534,17 @@ def child_command_rules(
 
 def command_verdict(
     command: str, policy: PermissionPolicy | None, spec: "ModeSpec | None", config: Mapping[str, object] | None, *,
-    cwd: object = None, background: bool = False, shell_config: "ShellConfig | None" = None, probe: bool = True,
+    cwd: object = None, background: bool = False, shell_config: "ShellConfig | None" = None,
 ) -> CommandVerdict | None:
     """The strictest verdict of the agent's own rules and those inherited from its parents, or None when no
     rules are on. Blocking (reads script files, may probe the sandbox): run it off the event loop.
 
-    ``sandbox`` becomes ``ask_once`` when no sandbox can start for ``shell_config``. A caller that spawns
-    through a sandboxed config itself passes ``probe=False``: its spawn is refused instead. The ``auto`` mode
-    skips every ask, as it does for git, and keeps ``deny``."""
+    ``sandbox`` becomes the rules' ``no_sandbox`` when no sandbox can start for ``shell_config``. A shell whose
+    own mode is ``sandbox`` never gets there: its spawn is refused instead. The ``auto`` mode skips every ask,
+    as it does for git, and keeps ``deny``."""
     from ziro.core.paths import resolve_scratch_dir, resolve_workspace_root
+    from ziro.core.resources import fs_deny_floor
+    from ziro.fs.models import SENSITIVE_DENY_DEFAULTS
 
     raw = (config or {}).get("configurable")
     conf: Mapping[str, object] = raw if isinstance(raw, Mapping) else {}
@@ -1275,24 +1565,29 @@ def command_verdict(
     persistent = (shell_config is not None and host and shell_config.session == "persistent"
                   and shell_config.interpreter == "bash" and not cwd and not background)
     read = script_reader({"configurable": dict(conf)}, cwd)
-    usable: bool | None = None if host and probe else True
+    deny = [p for p in fs_deny_floor() if p not in SENSITIVE_DENY_DEFAULTS]  # the user's own (security.fs_deny_paths)
+    usable: bool | None = None if host else True
     best: CommandVerdict | None = None
     for rules, auto in layers:
         j = judge(command, rules, workspace=ws, scratch=scratch, cwd=base / str(cwd) if cwd else base,
-                  read_script=read, persistent=persistent)
+                  read_script=read, persistent=persistent, deny=deny)
         action = j.action
         if auto and action in ("ask", "ask_once"):
             action = "sandbox" if j.sandboxed else "allow"
-        if action == "sandbox":
+        fallback: CommandAction = rules.no_sandbox if not auto or rules.no_sandbox == "deny" else "allow"
+        decided = ""
+        if action == "sandbox" or j.sandboxed and RANK[fallback] > RANK[action]:
             if usable is None:
                 from ziro.tools.shell import sandbox_usable
 
                 usable = shell_config is not None and sandbox_usable(shell_config, scratch)
             if not usable:
-                action = "allow" if auto else "ask_once"
+                action = "allow" if action == "sandbox" else action
+                if RANK[fallback] > RANK[action]:
+                    action, decided = fallback, rules.no_sandbox
         if best is None or RANK[action] > RANK[best.action]:
-            best = CommandVerdict(action, j)
+            best = CommandVerdict(action, j, decided)
         elif action == best.action == "ask_once":  # one answer covers what both layers ask
             grants = tuple(dict.fromkeys((*best.judgement.grants, *j.grants)))
-            best = CommandVerdict(action, best.judgement._replace(grants=grants))
+            best = best._replace(judgement=best.judgement._replace(grants=grants))
     return best

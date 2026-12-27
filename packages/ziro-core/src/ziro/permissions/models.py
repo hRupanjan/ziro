@@ -64,8 +64,13 @@ class CommandRules(BaseModel):
     enabled: bool = Field(default=False, description="Turns the rules on. Off: a command is judged by the tool's permission only.")
     categories: CommandCategories = Field(
         default_factory=CommandCategories,
-        description="Action per kind of command: allow, sandbox (run this call in the OS sandbox, or ask once "
-                    "where none is usable), ask_once (once per conversation), ask (every time) or deny.")
+        description="Action per kind of command: allow, sandbox (run this call in the OS sandbox; "
+                    "no_sandbox says what happens where none can start), ask_once (once per conversation), ask (every time) or deny.")
+    no_sandbox: Literal["ask_once", "ask", "allow", "deny"] = Field(
+        default="ask_once",
+        description="What happens to a command whose action is sandbox where no sandbox can start: ask_once (once per "
+                    "conversation; refused when nobody can answer), ask (every time), allow (run it on this machine "
+                    "without asking, also when nobody is there) or deny.")
     rules: list[CommandRule] = Field(
         default=[], description="Your own rules, checked before the categories; the first match wins.")
 

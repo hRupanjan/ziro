@@ -821,7 +821,11 @@ class MonitorManager:
         except ValueError as exc:
             logger.warning("monitor {} not started: {}", label, exc)
             return
-        verdict, action = _shell_gate_verdict(command, workspace, chain=chain)
+        try:  # in a thread: command rules may have to try the sandbox
+            verdict, action = await asyncio.to_thread(_shell_gate_verdict, command, workspace, chain=chain)
+        except asyncio.CancelledError:
+            self._forget(plugin.id, entry.name)  # not started: the next turn tries again
+            raise
         if not verdict.allow or action == "ask":
             # The gate refused: the command is NOT started, and it is reported
             # ONCE (the mark stays, so the monitor is not retried every turn).
@@ -1479,15 +1483,15 @@ def _shell_gate_verdict(
         return decision, action
     from ziro.permissions.commands import PARENT_COMMANDS_KEY, command_verdict
 
-    # probe=False: a sandbox that cannot start refuses the monitor when it is spawned.
     rules = command_verdict(command, chain.policy, chain.mode_spec, {"configurable": {
         "workspace": str(workspace) if workspace else None, PARENT_COMMANDS_KEY: chain.parent_rules}},
-        shell_config=chain.shell_cfg, probe=False)
+        shell_config=chain.shell_cfg)
     if rules is None or rules.action == "allow":
         return decision, action
     if rules.action == "sandbox":
         return decision, "sandbox"
-    return GateDecision(allow=False, reason=f"command rules: {rules.judgement.why}, and nobody can approve it here"), "deny"
+    nobody = "" if rules.action == "deny" else ", and nobody can approve it here"
+    return GateDecision(allow=False, reason=f"command rules: {rules.why}{nobody}"), "deny"
 
 
 def _sandboxed_chain(chain: "_ShellChain | None", action: str) -> "_ShellChain | None":

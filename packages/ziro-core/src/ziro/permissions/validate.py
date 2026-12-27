@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import os
 
-from ziro.permissions.commands import SENSITIVE
+from ziro.permissions.commands import SENSITIVE, runs_code
 from ziro.permissions.models import CommandRules
 from ziro.permissions.policy import evaluate
 from ziro.tools.namespaces import BUILTIN_NAMESPACES
@@ -52,12 +52,24 @@ def _has_untrusted_content(namespaces: set[str]) -> bool:
     return bool(namespaces - _TRUSTED_LOCAL_NS)  # any MCP namespace
 
 
+def _runs_unsandboxed(rules: CommandRules, profile: object) -> bool:
+    """Whether ``no_sandbox: allow`` lets a command that belongs in a sandbox run on the host for this agent."""
+    actions = {*rules.categories.model_dump().values(), *(r.action for r in rules.rules)}
+    if rules.no_sandbox != "allow" or "sandbox" not in actions:
+        return False
+    from ziro.tools.shell import sandbox_usable
+
+    load = getattr(profile, "load_shell_config", None)
+    cfg = load() if callable(load) else None
+    return cfg is None or cfg.mode != "sandbox" and not sandbox_usable(cfg, None)
+
+
 def _rules_guard_shell(rules: CommandRules) -> bool:
     """Whether the command rules stop an unattended sensitive command: on, with no sensitive category nor
-    ``other`` allowed, and no rule that allows whatever comes (``*``, ``* x``)."""
+    ``other`` allowed, and no rule that allows whatever comes (``*``, ``* x``, ``python *``)."""
     categories = rules.categories.model_dump()
     return (rules.enabled and all(categories[c] != "allow" for c in (*SENSITIVE, "other"))
-            and not any(r.action == "allow" and r.match[:1] in "*?[" for r in rules.rules))
+            and not any(r.action == "allow" and runs_code(r.match) for r in rules.rules))
 
 
 def validate_agent_security(profile, registry, *, strict: bool | None = None) -> list[str]:
@@ -81,7 +93,8 @@ def validate_agent_security(profile, registry, *, strict: bool | None = None) ->
     # R1 — shell registered but resolves to allow (no HITL).
     if "shell" in ns:
         d = evaluate(policy, "shell:run_shell", "local", set(), set())
-        if d.action == "allow" and not _rules_guard_shell(policy.commands):
+        if d.action == "allow" and (
+                not _rules_guard_shell(policy.commands) or _runs_unsandboxed(policy.commands, profile)):
             msg = (
                 f"[R1] agent '{agent_id}': shell:run_shell resolves to 'allow' "
                 f"(reason: {d.reason}), so a prompt injection becomes host command "

@@ -1050,12 +1050,15 @@ async def _ready_sandbox(
 
 def sandbox_usable(cfg: ShellConfig, scratch: Path | None) -> bool:
     """Whether one call can run in ``cfg``'s sandbox right now (its mode aside), by the check
-    the spawn itself makes. Blocking, and needs a thread with no running event loop."""
+    the spawn itself makes. Blocking; it uses a thread of its own, since the caller's may run an event loop."""
+    from concurrent.futures import ThreadPoolExecutor
+
     try:
         if scratch is not None:
             scratch.mkdir(parents=True, exist_ok=True)
-        asyncio.run(_ready_sandbox(
-            cfg, ShellGate(cfg).root, str(scratch) if scratch else "", _scrub_env(cfg.env_passthrough)))
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(lambda: asyncio.run(_ready_sandbox(
+                cfg, ShellGate(cfg).root, str(scratch) if scratch else "", _scrub_env(cfg.env_passthrough)))).result()
     except SandboxUnavailable as exc:
         logger.debug("no sandbox for this command: {}", exc.reason)
         return False

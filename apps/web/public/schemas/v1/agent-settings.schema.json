@@ -334,13 +334,25 @@
       "properties": {
         "categories": {
           "$ref": "#/$defs/CommandCategories",
-          "description": "Action per kind of command: allow, sandbox (run this call in the OS sandbox, or ask once where none is usable), ask_once (once per conversation), ask (every time) or deny."
+          "description": "Action per kind of command: allow, sandbox (run this call in the OS sandbox; no_sandbox says what happens where none can start), ask_once (once per conversation), ask (every time) or deny."
         },
         "enabled": {
           "default": false,
           "description": "Turns the rules on. Off: a command is judged by the tool's permission only.",
           "title": "Enabled",
           "type": "boolean"
+        },
+        "no_sandbox": {
+          "default": "ask_once",
+          "description": "What happens to a command whose action is sandbox where no sandbox can start: ask_once (once per conversation; refused when nobody can answer), ask (every time), allow (run it on this machine without asking, also when nobody is there) or deny.",
+          "enum": [
+            "ask_once",
+            "ask",
+            "allow",
+            "deny"
+          ],
+          "title": "No Sandbox",
+          "type": "string"
         },
         "rules": {
           "default": [],

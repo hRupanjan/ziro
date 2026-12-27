@@ -19,6 +19,7 @@ the command on shell separators and matches each ``git`` invocation.
 from __future__ import annotations
 
 import re
+import stat
 import shlex
 import subprocess
 from collections.abc import Callable, Mapping
@@ -452,8 +453,10 @@ def script_reader(config: "Mapping[str, Any] | None", cwd: object = None) -> Cal
     """A ``read_script`` for :func:`classify_git` bound to one tool call: resolves
     a word against the call's cwd (the workspace by default), and ``tmp://`` /
     ``$ZIRO_SCRATCH`` against the thread's scratch dir. Unreadable, missing or
-    oversized files read as None."""
+    oversized files read as None, and so do a network path (looking at one connects
+    to its host) and anything but a regular file (a device or a pipe never ends)."""
     from ziro.core.paths import resolve_scratch_dir, resolve_workspace_root
+    from ziro.fs.tools import is_network_path, links_to_network
 
     conf = (config or {}).get("configurable", {}) or {}
     ws = Path(conf.get("workspace") or resolve_workspace_root())
@@ -468,10 +471,12 @@ def script_reader(config: "Mapping[str, Any] | None", cwd: object = None) -> Cal
         path = Path(word)
         path = path if path.is_absolute() else base / path
         try:
-            if path.stat().st_size > _SCRIPT_MAX_BYTES:
+            if is_network_path(str(path)) or links_to_network(path) or not stat.S_ISREG(path.stat().st_mode):
                 return None
-            return path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            with path.open("rb") as f:
+                data = f.read(_SCRIPT_MAX_BYTES + 1)
+            return None if len(data) > _SCRIPT_MAX_BYTES else data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        except (OSError, ValueError):
             return None
 
     return read

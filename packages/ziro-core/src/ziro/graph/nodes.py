@@ -1250,7 +1250,7 @@ def _f06_verdict(policy, modes_config, config: RunnableConfig, state: AgentState
 def _command_overlay(gate: _Gate, policy, spec: "ModeSpec", config: RunnableConfig, args: dict, qname: str,
                      load_shell_config: "Callable[[], ShellConfig] | None", thread_grants: set[str]) -> _Gate:
     """``gate`` tightened by the command rules (``permissions/commands.py``). They never loosen it."""
-    from ziro.permissions.commands import command_verdict, rules_on
+    from ziro.permissions.commands import COMMAND_GRANT_SUFFIX, command_verdict, rules_on
     from ziro.permissions.models import PermissionDecision
 
     if not rules_on(policy, config):
@@ -1267,10 +1267,10 @@ def _command_overlay(gate: _Gate, policy, spec: "ModeSpec", config: RunnableConf
     if verdict is None:
         return gate
     gate = gate._replace(command=verdict)
-    why = verdict.judgement.why
+    why = verdict.why
     keys: tuple[str, ...] = ()
     if verdict.action == "ask_once":
-        keys = tuple(qname + k for k in verdict.grant_keys)
+        keys = tuple(qname + COMMAND_GRANT_SUFFIX + g for g in verdict.judgement.grants)
         if set(keys) <= thread_grants:
             return gate
     elif verdict.action not in ("ask", "deny"):
@@ -1304,7 +1304,7 @@ def _refusal_message(qname: str, gate: _Gate, resp: "InterruptResponse") -> str:
     it says so: "the user declined" would be wrong, and the turn should go on with what it can do."""
     if not gate.command_asks or resp.source == "human":
         return _not_approved_message(qname, resp.action)
-    why = gate.command.judgement.why if gate.command is not None else "This command needs approval"
+    why = gate.command.why if gate.command is not None else "This command needs approval"
     return (f"Tool '{qname}' was not run. {why}, so it needs a person's approval, and nobody can give it in this run. "
             "Do not retry it, and do not achieve the same effect another way. Continue without it, "
             "and say in your answer what was left out.")
