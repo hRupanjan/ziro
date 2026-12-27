@@ -1,91 +1,189 @@
 ---
 title: "Agent configuration"
-description: "Every settings.yaml section, what it controls, its default, and the machine-wide settings that sit above the agents."
+description: "One settings.yaml describes an agent, with one section per topic, and another one describes your machine."
 icon: "/icons/agent-files.svg"
 keywords: ["configuration", "settings.yaml", "sections", "resources", "agents", "defaults"]
 ---
 
-An agent is configured by one `agents/<id>/settings.yaml` with an optional section
-per concern. Put yours in `~/.ziro/agents/<id>/`, or in
-`<project>/.ziro/agents/<id>/` for one project. Project settings are merged over
-home settings, and those over the shipped ones: mappings merge key by key, a list
-replaces the whole list. A missing section falls back to built-in defaults. Older
-split files (`shell_policy.yaml`, ...) still work at each layer as an alternative
-to the matching section; see the [configuration guide](/guides/configuration).
+Yours is `~/.ziro/agents/<id>/settings.yaml`. A project's is `<project>/.ziro/agents/<id>/settings.yaml`. Write
+only what you want to change. [Configuration](/guides/configuration) explains which value wins.
+
+```yaml
+# ~/.ziro/agents/my_agent/settings.yaml
+meta:
+  name: My agent
+  description: A generalist that asks before it changes anything.
+  model: ${PLANNING_MODEL}
+permissions:
+  default_action: allow
+  dangerous_default_deny: ["shell:*"]
+  ask: ["fs_write:*", "shell:run_shell"]   # ask before every write and command
+  allow: ["shell:run_shell", "shell:read_shell", "shell:kill_shell"]
+shell:
+  enabled: true
+fs:
+  allow_write: true
+  deny_paths: ["build_secrets"]            # added to the built-in list
+```
+
+`shell:run_shell` is in two lists on purpose. `allow` lifts the `dangerous_default_deny`, and `ask` still makes
+Ziro ask you.
 
 ## Per-agent sections
 
-"Default" is what an agent gets when no layer sets the section. Shipped agents turn
-some of these on; the last column says which.
+"Default" is what an agent gets when nobody sets the section. The last column says which shipped agents set it.
 
-| Section | Older file | Controls | Default | Shipped agents |
+| Section | Older file | What it controls | Default | Shipped agents |
 | --- | --- | --- | --- | --- |
-| `meta` | `meta.yaml` | Name, description, `enabled`, `model`, `provider`, `reasoning_effort`, `retry` | Enabled, the provider's default model | All |
-| `persona` | `agent_config.yaml` | The persona and soul prompt | Empty | All |
-| `tools` | `tool_policy.yaml` | `core_tools`, `max_active`, `denylist` | `max_active: 20` | All |
-| `permissions` | `permissions.yaml` | Allow, ask, or deny per tool | On | All |
-| `modes` | `modes_policy.yaml` | [Execution modes](/guides/permissions) such as `plan` and `auto` | Off | `default`, `coder` |
-| `guardrails` | `guardrails_policy.yaml` | [Input and output guards](/concepts/guardrails), rules, and backends | No rules | `default`, `researcher` |
-| `compaction` | `compaction_policy.yaml` | [Compaction](/concepts/compaction) trigger, strategy, tool-output caps | On | |
-| `mcp` | `mcp_servers.yaml` | Which shared [MCP](/guides/mcp) servers the agent gets, plus its own | None | `default` |
-| `hooks` | `hooks.yaml` | Commands and checks run on events such as `pre_tool`, by matcher | None | `default`, `researcher`, `coder`, `analyst` |
-| `memory` | `memory_policy.yaml` | [Memory](/concepts/memory) scopes, background extraction, index size | On | |
-| `shell` | `shell_policy.yaml` | `run_shell` mode, interpreter, denylist, timeouts, `secrets` | **Off** | `default`, `researcher`, `coder`, `analyst` |
-| `sandbox` | `sandbox_policy.yaml` | OS sandbox rules: `backend`, `network`, `allowed_domains`, `deny_read`, `deny_write`, `extra_write_roots` | Used only in sandbox mode; network off | |
-| `fs` | `fs_policy.yaml` | Read tools, `allow_write`, confinement, `deny_paths` | On | |
-| `webfetch` | `webfetch_policy.yaml` | `web_fetch`, private-address guard, content caps | On | |
-| `websearch` | `websearch_policy.yaml` | `web_search` provider and caps | On | |
-| `subagents` | `subagent_policy.yaml` | [Subagents](/concepts/subagents): allowed children, spawn caps, routing | On | |
-| `handoff` | `handoff_policy.yaml` | `request_handoff`, operator prompt, timeout | On | |
-| `clarify` | `clarify_policy.yaml` | `ask_user_question`, question and option limits | On | |
-| `system_info` | `system_info_policy.yaml` | `system_info`; `include_identity` adds user and host name | On, identity off | |
+| `meta` | `meta.yaml` | [Name, on or off, model](#meta) | On, the provider's default model | All |
+| `persona` | `agent_config.yaml` | [The prompt](#persona) | Empty | All |
+| `tools` | `tool_policy.yaml` | [Which tools are at hand](#tools), and step limits | Up to 20 loaded at once | All |
+| `permissions` | `permissions.yaml` | [Allow, ask or deny](/guides/permissions) per tool, and [rules for shell commands](/guides/permissions#rules-for-shell-commands) | On | All |
+| `modes` | `modes_policy.yaml` | [Execution modes](/guides/permissions#execution-modes) such as `plan` and `auto` | Off | `default`, `coder` |
+| `guardrails` | `guardrails_policy.yaml` | [Guardrails](/concepts/guardrails) on input and output | No rules | `default`, `researcher` |
+| `compaction` | `compaction_policy.yaml` | [Compaction](/concepts/compaction) of long chats | On | `default`, `researcher` |
+| `mcp` | `mcp_servers.yaml` | [Which MCP servers](#shared-mcp-catalog) the agent gets | None | `default` |
+| `hooks` | `hooks.yaml` | [Commands and checks](#hooks) that run on events | None | `default`, `researcher`, `coder`, `analyst` |
+| `memory` | `memory_policy.yaml` | [Memory](/concepts/memory) | On | `default`, `researcher` |
+| `shell` | `shell_policy.yaml` | [Shell commands](/guides/shell-and-files), their limits and `secrets` | **Off** | `default`, `researcher`, `coder`, `analyst` |
+| `sandbox` | `sandbox_policy.yaml` | [The sandbox](/guides/shell-and-files#run-commands-in-a-sandbox): network, folders, `backend` | Used only when a command runs in it. Network off | `default` |
+| `fs` | `fs_policy.yaml` | [File tools](/guides/shell-and-files), `allow_write`, `deny_paths` | On | `default` |
+| `webfetch` | `webfetch_policy.yaml` | [Reading web pages](/guides/web) | On | `default`, `researcher` |
+| `websearch` | `websearch_policy.yaml` | [Web search](/guides/web) | On | `default`, `researcher` |
+| `subagents` | `subagent_policy.yaml` | [Subagents](/concepts/subagents): which, how many, which model | On | All |
+| `handoff` | `handoff_policy.yaml` | [Asking a person to take over](#handoff-clarify-system_info-attachments-agents_md) | On | `default`, `researcher` |
+| `clarify` | `clarify_policy.yaml` | [Asking you a question](#handoff-clarify-system_info-attachments-agents_md) | On | |
+| `system_info` | `system_info_policy.yaml` | [What the agent may know about the machine](#handoff-clarify-system_info-attachments-agents_md) | On, without your user name | |
 | `queue` | `queue_policy.yaml` | [Background jobs](/guides/background-jobs) | **Off** | `researcher` |
-| `voice` | `voice_policy.yaml` | [Voice](/guides/voice): speech-to-text and text-to-speech | **Off** | `default`, `researcher` |
-| `attachments` | `attachment_policy.yaml` | `@` reference limit, size caps per kind of media | On | |
-| `agents_md` | `agents_md_policy.yaml` | Reading `AGENTS.md`, with a token cap | On | |
-| `plugins` | `plugin_config.yaml` | Which plugins may surface for this agent | **None** | `default` |
+| `voice` | `voice_policy.yaml` | [Voice](/guides/voice) | **Off** | `default`, `researcher` |
+| `attachments` | `attachment_policy.yaml` | [Limits for `@` references and media](#handoff-clarify-system_info-attachments-agents_md) | On | `default`, `researcher` |
+| `agents_md` | `agents_md_policy.yaml` | [Reading `AGENTS.md`](#handoff-clarify-system_info-attachments-agents_md) | On | |
+| `plugins` | `plugin_config.yaml` | [Which plugins](/guides/plugins) the agent may use | **None** | `default` |
 
-Every section is optional, `meta` included: a folder with an empty `settings.yaml`
-is a valid agent.
+Every section is optional. A folder with an empty `settings.yaml` is a valid agent.
 
-`shell.secrets` lists names from the encrypted store that every command of this
-agent receives as environment variables. It is empty by default. A command can read
-and send what you put there, so list only what the agent needs.
+<Accordion title="Good to know">
+  - A list replaces the whole list below it. `security.fs_deny_paths` is the exception: it adds up.
+  - Without a `plugins` section in any layer, an agent has no plugins. The same is true if the section or the
+    file cannot be read.
+  - `shell.secrets` names stored keys that every command of this agent gets as environment variables. A command
+    can read them and send them away, so name only what the agent needs.
+  - In a project you do not trust, most sections do not count. See
+    [the full list](/guides/configuration#trust-gate).
+  - Files that Ziro writes start with a `# yaml-language-server: $schema=...` line, so your editor can check
+    them. See [Validating config](/guides/config-validation), also for what happens to a value Ziro cannot use.
+  - The older split files still work. At each layer, Ziro takes the section from `settings.yaml`, or else from the
+    split file.
+</Accordion>
 
-Two rules about `plugins`: an agent without that section in any layer surfaces no
-plugins, and a malformed `plugins` section, or a `settings.yaml` that cannot be
-parsed, also means no plugins.
+## Keys without a page of their own
 
-In a project you have not trusted, some sections are ignored; see the
-[trust gate](/guides/configuration#trust-gate).
+### meta
 
-Every file starts with a `# yaml-language-server: $schema=...` line when Ziro
-writes it, which gives your editor completion and typo checks. What happens to a
-value Ziro cannot use differs by section; see
-[Validating config](/guides/config-validation).
+| Key | Default | What it does |
+| --- | --- | --- |
+| `name` | The folder's name | The name people see |
+| `description` | Empty | One line for the agent picker |
+| `enabled` | `true` | `false`: nobody can choose this agent |
+| `model` | The provider's default | A model id, or a [tier](/guides/providers#model-tiers) such as `${PLANNING_MODEL}` |
+| `provider` | `ZIRO_LLM_PROVIDER`, else the first with a key | The provider |
+| `reasoning_effort` | From the environment | `high`, `medium`, `low`, `xhigh`, `max` or `"off"`. Write `"off"` with quotes |
+| `retry` | 3 tries | `enabled`, `max_attempts` (3), `base_delay` (1.0), `max_delay` (20.0), `max_elapsed` (60.0), `exponential_jitter` |
 
-## Top-level (app / instance) tier
+### persona
 
-Some settings belong to the machine and not to one agent, because a thread can
-switch agents mid-conversation. They live in a **layer-root** `settings.yaml`:
-`~/.ziro/settings.yaml` or `<project>/.ziro/settings.yaml`.
+| Key | What it does |
+| --- | --- |
+| `intro` | The first line of the prompt: who the agent is |
+| `system_prompt` | Its instructions |
+| `soul_prompt` | Its character, in a few words |
+| `fallback_messages` | What it says when the model returns nothing. From a list, one is picked at random |
 
-| Section | Key | Default | Controls |
-| --- | --- | --- | --- |
-| `resources.subagents` | `max_parallel` | 3 | Subagents running at once in one request |
-| | `max_background` | 4 | Subagents running in the background; also the upper limit for `max_parallel` |
-| `resources.jobs` | `workers` | 2 | Background jobs running at once |
-| | `max_depth` | 32 | Jobs that may wait in the queue |
-| | `inflight_max_depth` | 16 | Lines you can queue while a turn runs |
-| | `job_recursion_limit` | 50 | Steps one job may take |
-| `resources.scratch` | `ttl_days` | 7 | Days before old scratch files are deleted |
-| | `clear_on_resume` | false | Empty the scratchpad when a thread is resumed |
-| | `max_scratch_bytes` | 256 MB | Size limit per thread |
-| `resources.background_shells` | `ttl_hours` | 24 | Hours before an old background shell is cleaned up |
-| | `persist_default` | false | Let background shells outlive the session |
-| `security.fs_deny_paths` | list of names | empty | More files and folders the file tools must refuse |
-| `skills.ref_extensions` | list of file types | built-in list | File types `load_skill_ref` may read; replaces the built-in list |
-| `mcp.servers` | map | empty | The shared MCP catalog, below |
+### tools
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `core_tools` | Empty | [Tools at hand in every turn](/concepts/tools), by name (`rag:search_rag`) or by group (`rag`) |
+| `max_active` | 20 | Most tools loaded at once. The oldest is unloaded first |
+| `search_k` | 5 | How many tools a search returns |
+| `denylist` | Empty | Tools the agent can never find or load |
+| `soft_tool_round_budget` | Not set | After so many tool rounds in one turn, the agent is told to finish |
+| `hard_tool_round_budget` | Not set | After so many, it gets no more tools in this turn |
+| `recursion_limit` | 80 | Steps one turn may take, about two per tool round. `ZIRO_RECURSION_LIMIT` wins over it |
+
+### hooks
+
+```yaml
+hooks:
+  hooks:
+    - name: log-commands
+      event: pre_tool
+      matcher: "shell:*"
+      shell: ./scripts/log.sh
+```
+
+| Key of one hook | Default | What it does |
+| --- | --- | --- |
+| `name` | Required | A name that no other hook has |
+| `event` | Required | When it runs, see below |
+| `matcher` | `*` | For tool events: which tools, by name or group |
+| `shell` or `python` | One is required | A command, or a function as `package.module:function` |
+| `timeout_s` | 10 | Seconds a command may take |
+| `on_error` | `allow` | What counts when the hook fails: `allow` or `deny` |
+| `parallel` | `false` | Run at the same time as the other parallel hooks of this event. Any deny wins |
+| `enabled` | `true` | Turn this hook off |
+
+<Accordion title="Every event, and the other hook keys">
+  | Events | What a hook can do there |
+  | --- | --- |
+  | `pre_tool` | Deny, change the arguments, interrupt, add context |
+  | `post_tool` | Change the result, add context |
+  | `pre_turn` | Deny, interrupt, add context |
+  | `post_tool_batch` | Deny, interrupt, add context |
+  | `post_turn`, `subagent_stop`, `prompt_expansion` | Deny, add context |
+  | `permission_request` | Deny, change |
+  | `permission_denied`, `message_display` | Change |
+  | `pre_compact`, `task_created`, `task_completed` | Deny |
+  | `pre_model_switch` | Deny, interrupt |
+  | `session_start`, `subagent_start`, `post_model_switch` | Add context |
+  | `pre_model`, `post_model`, `post_compact`, `notification`, `session_end`, `setup`, `stop_failure`, `instructions_loaded` | Nothing, they are only told |
+
+  | Key of one hook | Default | What it does |
+  | --- | --- | --- |
+  | `interpolate` | `true` | Fills in `{tool}` and `{args_json}` in `shell`. `false`: the command runs as it is |
+  | `use_bash` | `false` | Run the command with bash |
+  | `env`, `cwd` | Empty | More environment variables, and the folder it runs in |
+  | `stdin` | `ziro` | The form of the JSON it reads: `ziro` or `claude_code` |
+
+  Next to the list, `hooks.enabled: false` turns all hooks off, and `hooks.max_context_chars_per_hook` (10000)
+  limits what one hook can add. Longer text goes to a file.
+</Accordion>
+
+### handoff, clarify, system_info, attachments, agents_md
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `handoff.enabled` | `true` | The agent can call `request_handoff` to ask a person to take over |
+| `handoff.operator_prompt` | A short text | What that person sees |
+| `handoff.timeout_seconds` | Not set | How long to wait. Not set: forever |
+| `handoff.on_timeout` | `fallback` | Then: `fallback`, `refuse` or `keep_waiting` |
+| `handoff.fallback_message` | A short text | What `fallback` says |
+| `handoff.inject_as` | `assistant` | Whether the person's answer counts as the agent's reply or as a `tool` result |
+| `clarify.enabled` | `true` | The agent can call `ask_user_question` |
+| `clarify.max_questions`, `clarify.max_options` | 4, 4 | Questions at once, and options per question |
+| `clarify.non_interactive_default` | `first_option` | The answer when nobody is there |
+| `system_info.enabled` | `true` | The agent can ask about the system |
+| `system_info.include_identity` | `false` | Also give it the user name and the computer name |
+| `attachments.max_refs_per_turn` | 20 | `@` references in one message |
+| `attachments.max_bytes` | Per kind | Largest file per kind of media. See [File references](/interfaces/file-references) |
+| `agents_md.enabled` | `true` | Read the project's `AGENTS.md` |
+| `agents_md.max_tokens` | 2000 | How much of it |
+| `agents_md.fallback` | `AGENTS.md`, `CLAUDE.md` | Which file names, the first one found counts |
+
+## Settings for the whole machine
+
+These are in `~/.ziro/settings.yaml`, next to the `agents` folder. A project can have its own in
+`<project>/.ziro/settings.yaml`.
 
 ```yaml
 # ~/.ziro/settings.yaml
@@ -96,27 +194,41 @@ security:
   fs_deny_paths: ["build_secrets", "*.sqlite"]
 ```
 
-The more specific layer wins, so a project you **trust** can raise or lower the
-`resources` values. A project you have **not** trusted can only lower a number
-(never below 1) or turn `persist_default` off; its `ttl_days`, `clear_on_resume`,
-and `skills.ref_extensions` are ignored.
+| Section | Key | Default | What it does |
+| --- | --- | --- | --- |
+| `resources.subagents` | `max_parallel` | 3 | Subagents at the same time in one request |
+| | `max_background` | 4 | Subagents in the background. Also the upper limit for `max_parallel` |
+| `resources.jobs` | `workers` | 2 | Background jobs at the same time |
+| | `max_depth` | 32 | Jobs that may wait |
+| | `inflight_max_depth` | 16 | Messages that may wait while a turn runs |
+| | `job_recursion_limit` | 50 | Steps one job may take |
+| | `result_ttl_days` | 7 | Days before a finished job is deleted |
+| `resources.scratch` | `ttl_days` | 7 | Days before old temporary files are deleted |
+| | `clear_on_resume` | `false` | Empty a chat's temporary files when you go back to it |
+| | `max_scratch_bytes` | 256 MB | Limit per chat |
+| `resources.background_shells` | `ttl_hours` | 24 | Hours before an old background command is cleaned up |
+| | `persist_default` | `false` | Let background commands go on after the session |
+| `security` | `fs_deny_paths` | Empty | More files and folders that the file tools refuse |
+| `skills` | `ref_extensions` | Built-in list | File types the agent may read from a skill. Replaces the built-in list |
+| `mcp` | `servers` | Empty | The [MCP servers](#shared-mcp-catalog) agents can choose from |
+| `data` | `location` | `home` | Where chats are saved: `home` or `project`. Counts only in your own file. See [Where state lives](/installation#where-state-lives) |
 
-`security.fs_deny_paths` only ever adds to the built-in refusals. Each entry is
-matched against one **file or folder name** in the path, not a whole path: write
-`build_secrets` to refuse that folder and everything in it. An entry with a slash,
-such as `build_secrets/*`, matches nothing. The same is true for `fs.deny_paths`.
-Like any list, a project's own list replaces the one in your home settings, even in
-a project you have not trusted, so do not count on your extra entries there. The
-built-in refusals always apply.
+A project you trust can change `resources` in both directions. One you do not trust can only lower a number, not
+below 1, or turn `persist_default` off. Its `ttl_days`, `clear_on_resume`, `skills`, `mcp` and `data` do not count.
+
+<Accordion title="How fs_deny_paths matches">
+  The entries of every layer add up, also those of a project you do not trust. Nobody can remove an entry.
+
+  An entry is compared with each **single name** in a path, not with the whole path. `build_secrets` refuses that
+  folder and all that is in it. An entry with a slash, such as `build_secrets/*`, matches nothing.
+  `fs.deny_paths` of an agent works the same way.
+</Accordion>
 
 ## Shared MCP catalog
 
-Server *definitions* are a workspace resource, so they live once in the
-`mcp.servers` map of a layer-root `settings.yaml`, merged across layers. The
-per-agent `mcp` section is a **selector** over that catalog:
+You describe a server once, in `~/.ziro/settings.yaml`:
 
 ```yaml
-# ~/.ziro/settings.yaml (the catalog)
 mcp:
   servers:
     github:
@@ -126,46 +238,15 @@ mcp:
         Authorization: "Bearer ${GITHUB_TOKEN}"
 ```
 
+Then each agent chooses, in its own `settings.yaml`:
+
 ```yaml
-# agents/<id>/settings.yaml (the per-agent selector)
 mcp:
-  enable: [github, "team-*"]   # globs over catalog ids; without it, none
+  enable: [github, "team-*"]   # names or patterns. Without it, none
   deny: []
-  servers: {}                  # optional inline private servers (win an id clash)
+  servers: {}                  # servers only this agent has. They win over the same name above
 ```
 
-An untrusted project's catalog is ignored. See [MCP](/guides/mcp).
+See [MCP servers](/guides/mcp).
 
-## Worked example
-
-```yaml
-# ~/.ziro/agents/my_agent/settings.yaml
-meta:
-  name: My agent
-  description: A generalist that asks before it changes anything.
-  model: ${PLANNING_MODEL}
-  retry: { enabled: true, max_attempts: 3, base_delay: 1.0, max_delay: 20.0 }
-permissions:
-  default_action: allow
-  dangerous_default_deny: ["shell:*"]
-  ask: ["fs_write:*", "shell:run_shell"]   # ask before every write and command
-  allow: ["shell:run_shell", "shell:read_shell", "shell:kill_shell"]
-shell:
-  enabled: true
-  interpreter: bash
-fs:
-  allow_write: true
-  deny_paths: ["build_secrets"]            # added to the built-in refusals
-```
-
-`shell:run_shell` is in both lists on purpose: the `allow` entry lifts the
-`dangerous_default_deny`, and the `ask` entry still makes Ziro ask you.
-
-<Columns cols={2}>
-  <Card title="Configuration" icon="/icons/configuration.svg" href="/guides/configuration">
-    How the layers merge, flavour overlays, and `ziro migrate-config`.
-  </Card>
-  <Card title="Permissions" icon="/icons/permissions.svg" href="/guides/permissions">
-    The `permissions` section in depth.
-  </Card>
-</Columns>
+Next: [Permissions](/guides/permissions).

@@ -1,166 +1,94 @@
 ---
 title: "Command line reference"
-description: "Every ziro command and flag, which interface you get, exit codes, and the other tools."
+description: "Every ziro command and flag, and what each exit code means."
 icon: "/icons/cli.svg"
 keywords: ["cli", "ziro", "flags", "entry points", "headless"]
 ---
 
-Ziro installs three commands:
+```bash
+ziro                                          # start a chat
+ziro --agent researcher                       # with this agent
+ziro --resume 3f2a91c4                        # go back to a chat
+ziro -p "summarize today's notes"             # one answer, then exit
+```
+
+## Commands
 
 | Command | What it does |
 | --- | --- |
-| `ziro` | Everything on this page |
-| `ziro-once` | One headless turn with JSON output, and background jobs. See [chat-once](/reference/chat-once) |
-| `manage-agents` | The same as `ziro agents`. See [Manage agents](/reference/manage-agents) |
+| `ziro` | Start a chat. The first time, it runs the setup, then asks for user, flavour, chat and agent |
+| `ziro setup` | Run the setup again: key, provider, model, theme. What you have is filled in |
+| `ziro flavour` | Choose the flavour again, then start |
+| `ziro agents …` | List, add, change and remove agents. See [Manage agents](/reference/manage-agents) |
+| `ziro plugin …` | Install and manage plugins. See [ziro plugin](/reference/plugin-cli) |
+| `ziro secrets list` | Names of the stored API keys, never the values |
+| `ziro secrets set <NAME>` | Store a key. It asks for the value, or reads it from standard input |
+| `ziro secrets delete <NAME>` | Delete a key |
+| `ziro secrets migrate` | Move provider keys out of an older `.env` |
+| `ziro secrets keygen` | Print a new key for a machine without a credential store. See [Key storage](/reference/environment#key-storage) |
+| `ziro homes` | List the Ziro homes on this machine, and the names of the keys in each |
+| `ziro init` | Create a `.ziro/` folder in this project, with one agent, and trust it. Options: `--agent <id>` (default `assistant`), `--flavour <name>` to start from a flavour, `--force` to overwrite |
+| `ziro config doctor` | Check every settings file and list each problem with its line. Changes nothing. Options: `--project <dir>`, `--json`. See [Validating config](/guides/config-validation) |
+| `ziro config copy-chats` | Copy this project's chats from the other place, the project folder or your home, to the one in use. Option: `--yes`. See [Where state lives](/installation#where-state-lives) |
+| `ziro migrate-config` | Put an agent's older split files into one `settings.yaml`. Options: `--path <dir>`, `--dry-run`, `--delete`. See [Configuration](/guides/configuration#migrating-split-files) |
+| `ziro schema` | Write the JSON schemas of the settings files. Needs one option: `--out <dir>`, or `--write` or `--check` in a source checkout |
+| `ziro upgrade` | Install the newest version. Options: `--version <v>`, `--list`, `--rollback`. They need an install made by the [install script](/installation#upgrade) |
 
-In a source checkout, put `uv run` in front, for example `uv run ziro`.
+`ziro setup` and `ziro flavour` also take the flags below, for example `ziro setup --theme nord`.
 
-## Subcommands
-
-| Command | What it does |
-| --- | --- |
-| `ziro` | Start a chat session. First run walks the setup wizard, then the user, flavour, thread, and agent pickers. |
-| `ziro setup` | Re-open the setup wizard to change the key, provider, model, or theme. Fields are prefilled. |
-| `ziro flavour` | Choose the flavour again, then start. |
-| `ziro agents …` | List, add, change, and remove agents. See [Manage agents](/reference/manage-agents). |
-| `ziro plugin …` | Install and manage plugins and marketplaces. See [plugin CLI](/reference/plugin-cli). |
-| `ziro secrets …` | Manage stored API keys: `list` (names only), `set <NAME>` (asks for the value, or reads it from stdin), `delete <NAME>`, `migrate` (move provider keys out of an older `.env`), and `keygen` (print a new store key for a machine without a credential store). Exits 1 if the store cannot be used. See [API keys](/guides/configuration#api-keys). |
-| `ziro homes` | List the Ziro homes on this machine and the names of the keys in each. |
-| `ziro init` | Create a `.ziro/` project config in the current folder, with a starter agent, and trust it. `--agent <id>` names the agent (default `assistant`), `--flavour <name>` starts from a flavour, `--force` overwrites an existing `.ziro/`. |
-| `ziro config doctor` | Check every config file Ziro reads and list each problem with its file, line, and effect. Changes nothing. `--project <dir>` checks another project, `--json` prints JSON. Exits 1 on any error, 2 on a usage error. See [Validating config](/guides/config-validation). |
-| `ziro migrate-config` | Fold an agent's older split `*_policy.yaml` files into one `settings.yaml`. `--path <dir>` targets one agent folder, `--dry-run` only reports, `--delete` deletes the originals instead of keeping `*.migrated` backups. See [Configuration](/guides/configuration#migrating-split-files). |
-| `ziro upgrade` | Install the newest release and switch to it. `--version <v>` picks one, `--list` shows what is installed, `--rollback` returns to the previous version. The three options need an install made by the [install script](/installation#upgrade). |
-
-<Note>
-`ziro setup` and `ziro flavour` also take the normal flags below, so
-`ziro setup --theme nord` works.
-</Note>
+Two more programs come with Ziro: `ziro-once` is for [scripts](/reference/chat-once), and `manage-agents` is the
+same as `ziro agents`. In a source checkout, write `uv run` in front.
 
 ## Homes
 
-A home is the folder with your settings, API keys, memory, and plugins: `~/.ziro` unless
-you choose another. `--home` works with every subcommand and with `ziro-once`:
+A home is the folder with your settings, keys, chats, memory and plugins. It is `~/.ziro`, unless you choose
+another. `--home` works with every command, and with `ziro-once`:
 
 ```bash
 ziro --home work                    # a name: uses ~/.ziro-work
 ziro --home ~/clients/acme          # a path
 ziro --home work secrets list
-ziro --home work agents list
 ```
 
-A value that contains a slash, or starts with `.` or `~`, is a path. `ZIRO_HOME=<path>`
-does the same through the environment. The `manage-agents` command does not take `--home`;
-use `ziro --home <name> agents` instead.
+A value with a slash, or that starts with `.` or `~`, is a path. `ZIRO_HOME=<path>` does the same. The command
+`manage-agents` does not take `--home`. Use `ziro --home <name> agents`.
 
 ## Flags
 
-These start a chat or a single headless turn.
+| Flag | What it does |
+| --- | --- |
+| `--user <id>` | Who you are. Memories belong to a user. Without it: the last user, or a question the first time |
+| `--agent <id>` | The agent. Without it, Ziro asks. If the agent is off or not in the flavour, you get the flavour's default agent or an error |
+| `--flavour <name>` | The [flavour](/concepts/flavours): `chat`, `development`, `engineering`, `research`, `safe` or your own. It decides which agents and chats you see and which memory they share. Without it: a question, or the last one |
+| `--thread <id>`, `--resume <id>` | Go back to a chat |
+| `--fork-session` | With `--resume <id>`: go on in a copy, from the last reply. The original stays |
+| `--mode <name>` | Start in this [execution mode](/guides/permissions#execution-modes), for example `plan`. The agent must have it. With `-p`, an unknown mode prints a warning and the default is used |
+| `--think <level>` | How much the model thinks: `high`, `medium`, `low`, `off`, `xhigh` or `max` |
+| `--attach <path>` | Add a file to the **first** message. Can be repeated. Media may be outside the project. See [File references](/interfaces/file-references) |
+| `--theme <name>` | `ziro`, `carbon`, `nord` or `gruvbox`, for this start |
+| `--no-tui` | Plain line-by-line chat, not the full screen |
+| `--voice` | [Voice](/guides/voice) in the plain chat. The agent's `voice` section must be on |
+| `-p "<message>"`, `--print` | Answer one message and exit. A bare `-p` reads the message from standard input |
+| `--json` | With `-p`: print one line of JSON. See [JSON output](/interfaces/headless#json-output) |
+| `--output-style <id>` | With `-p`: use this output style from a plugin, or `default` for none. If it is not available, the run stops with exit code 1 |
+| `--plugin-dir <path>` | Load a plugin folder or `.zip` for this session only. Can be repeated |
+| `--home <name or path>` | Use another [home](#homes) |
 
-<ParamField path="--user" type="string">
-User ID. Scopes long-term memory. Omit it to reuse the last-used user, or to get
-the first-run picker.
-</ParamField>
-
-<ParamField path="--agent" type="string">
-Agent ID or name to run. Omit it to pick interactively. An agent that is disabled, or that
-falls outside the active flavour, is rejected or corrected to the flavour's
-default agent.
-</ParamField>
-
-<ParamField path="--flavour" type="string">
-Flavour to launch. Scopes which agents are visible, which threads exist, and which
-shared memory is used. Omit it to pick interactively when several are configured,
-or to resume the last one. Bundled flavours are `chat`, `development`, `engineering`, `research`,
-and `safe`.
-</ParamField>
-
-<ParamField path="--thread, --resume" type="string">
-Thread ID to resume a previous session.
-</ParamField>
-
-<ParamField path="--fork-session" type="boolean" default="false">
-With `--resume <id>`: continue in a copy of that thread, taken at its latest reply. The
-original is kept.
-</ParamField>
-
-<ParamField path="--mode" type="string">
-Start in this mode, for example `plan`. The modes depend on the agent; `auto` exists only on
-agents that define it (`default` and `coder` as shipped). Change it live with `/mode`. With
-`-p`, an unknown mode prints a warning and the agent's default mode is used.
-</ParamField>
-
-<ParamField path="--home" type="string">
-Use another home for this launch. See [Homes](#homes).
-</ParamField>
-
-<ParamField path="--no-tui" type="boolean" default="false">
-Use the plain line-by-line chat (the REPL) instead of the full-screen TUI.
-</ParamField>
-
-<ParamField path="--voice" type="boolean" default="false">
-Turn on push-to-talk voice. The agent's `voice` section must have `enabled: true`. Uses
-the REPL. See [Voice](/guides/voice).
-</ParamField>
-
-<ParamField path="-p, --print" type="string">
-Headless: run one turn and print the reply, then exit. `-p "message"` sends that
-message; a bare `-p` reads the message from stdin.
-</ParamField>
-
-<ParamField path="--json" type="boolean" default="false">
-With `-p`, print one JSON line instead of plain text. See
-[chat-once](/reference/chat-once) for its fields.
-</ParamField>
-
-<ParamField path="--output-style" type="string">
-With `-p`, use this output style from a plugin, by its id, or `default` for none. A style
-that is not available stops the run with exit code 1.
-</ParamField>
-
-<ParamField path="--attach" type="path">
-Path of a file to attach to the **first** message. Repeatable. May point outside the
-project (media only there). A model that cannot take that kind of media receives a text
-stub naming the file instead. See [File references](/interfaces/file-references).
-</ParamField>
-
-<ParamField path="--theme" type="string">
-UI theme name for this launch, overriding the saved preference. Bundled themes are
-`ziro` (the default), `carbon`, `nord`, and `gruvbox`.
-</ParamField>
-
-<ParamField path="--plugin-dir" type="path">
-Load a plugin for this session only: a plugin folder, or a `.zip` that holds one.
-Repeatable. The plugin loads as `inline/<hash>/<name>`, replaces an installed plugin with
-the same name for the session, and is **not trusted**: its hooks, stdio and remote MCP
-servers stay off until you run `/plugins trust <id>`. A path that is not a plugin, or
-that holds a `:` (or `;` on Windows), is refused with exit code 2. The flag is read by the
-chat session only; `ziro plugin ...` honours the `ZIRO_PLUGIN_DIRS` variable instead. See
-[Try a plugin for one session](/guides/plugins#try-a-plugin-for-one-session).
-</ParamField>
-
-<ParamField path="--think" type="string">
-Reasoning effort for this session: `high`, `medium`, `low`, `off`, `xhigh`, or `max`.
-Change it live with `/think`.
-</ParamField>
+<Accordion title="Details of --plugin-dir">
+  The plugin gets the id `inline/<hash>/<name>` and replaces an installed plugin with the same name for this
+  session. It is **not trusted**: its hooks and MCP servers stay off until you run `/plugins trust <id>`. A path
+  that is not a plugin, or that contains `:` (or `;` on Windows), stops Ziro with exit code 2. Only the chat
+  reads this flag. `ziro plugin ...` reads the variable `ZIRO_PLUGIN_DIRS`. See
+  [Try a plugin for one session](/guides/plugins#try-a-plugin-for-one-session).
+</Accordion>
 
 ## Which interface you get
 
-<Steps>
-  <Step title="-p is present">
-    One headless turn: Ziro prints the reply (or the JSON line with `--json`) and exits.
-    The wizard and pickers never run. The user comes from `--user` or is the last one you
-    used; a missing user or API key stops the run with a message on stderr. An action that
-    needs approval is denied. See [Headless runs](/interfaces/headless).
-  </Step>
-  <Step title="An interactive terminal">
-    The full-screen TUI. You can type at once; anything you send before the engine is
-    ready is queued and runs in order.
-  </Step>
-  <Step title="Anything else">
-    The plain REPL. `--no-tui` and `--voice` choose it too, and you get it when stdout is
-    not a terminal.
-  </Step>
-</Steps>
+| You start | You get |
+| --- | --- |
+| `ziro -p ...` | One turn, then exit. No setup and no questions. A missing user or key stops the run. A tool call that needs approval is denied. See [Headless runs](/interfaces/headless) |
+| `ziro` in a terminal | The full-screen chat. You can type at once: what you send early waits and runs in order |
+| `ziro --no-tui`, `ziro --voice`, or output that is not a terminal | The plain chat |
 
 ## Exit codes
 
@@ -169,72 +97,48 @@ For `ziro -p`:
 | Code | Meaning |
 | --- | --- |
 | 0 | The turn finished |
-| 1 | No user or API key, an error during the turn, the thread is in use by another process, or the output style is not available |
+| 1 | No user or API key, an error in the turn, the chat is in use by another process, or the output style is not available |
 | 2 | Wrong usage, or a `--plugin-dir` that is not a plugin |
-| 3 | The turn stopped at its step limit. Run again with the same `--thread` to continue |
+| 3 | The turn stopped at its step limit. Run again with the same `--thread` to go on |
 
-## Examples
+`ziro config doctor` ends with 1 if it finds an error and 2 for wrong usage. `ziro config copy-chats` ends with 1
+if nothing was copied, and 2 outside a project or without `--yes` in a script. `ziro secrets` ends with 1 if the
+key store cannot be used.
 
-```bash
-# First run: wizard, then pickers, then chat
-ziro
+<Accordion title="More examples">
+  ```bash
+  # a user, a flavour and an agent
+  ziro --user alice --flavour research --agent researcher
 
-# Start a specific agent for a specific user
-ziro --user alice --flavour research --agent researcher
+  # try something else in a copy of a chat
+  ziro --resume 3f2a91c4 --fork-session
 
-# Scope the session to a flavour
-ziro --user alice --flavour engineering
+  # plain chat, no full screen
+  ziro --no-tui
 
-# Resume a thread
-ziro --user alice --thread 3f2a91c4
+  # JSON for a script
+  ziro -p "list open todos" --json
 
-# Try something else in a copy of that thread
-ziro --user alice --resume 3f2a91c4 --fork-session
+  # read the message from a pipe
+  echo "what changed in the last commit?" | ziro -p
 
-# Plain chat, no full-screen UI
-ziro --user alice --no-tui
-
-# One headless turn, plain text
-ziro --user alice -p "summarize today's notes"
-
-# One headless turn, JSON on stdout
-ziro --user alice -p "list open todos" --json
-
-# Read the message from stdin
-echo "what changed in the last commit?" | ziro --user alice -p
-
-# Attach images to the first message
-ziro --user alice --attach diagram.png --attach chart.png
-```
+  # two pictures for the first message
+  ziro --attach diagram.png --attach chart.png
+  ```
+</Accordion>
 
 ## Python modules
 
-A few tools are Python modules without a command of their own. The install script keeps
-its Python off your PATH; see
-[Run a Python module](/installation#run-a-python-module) for the full path to use.
+These have no command of their own. With the install script, you need
+[the full path to Ziro's Python](/installation#run-a-python-module).
 
 | Module | What it does |
 | --- | --- |
-| `python -m ziro_cli.cli.startup` | Download the local models ahead of time. See [Pre-cache the local models](/installation#pre-cache-the-local-models). |
-| `python -m ziro.rag.indexer <path>…` | Index documents for the agent's document search. Takes `.pdf` and text files, and folders, where it reads only `.txt` and `.md`. |
-| `python -m ziro_cli.cli.show_graph` | Print the agent's graph. `--format mermaid` or `--format png` with `-o <file>`; the default text output needs a source checkout. |
+| `python -m ziro_cli.cli.startup` | [Download the local models](/installation#pre-cache-the-local-models) ahead of time |
+| `python -m ziro.rag.indexer <path>…` | [Index documents](/installation#index-your-own-content) for search. Takes PDF and text files, and folders, where it reads only `.txt` and `.md` |
+| `python -m ziro_cli.cli.show_graph` | Print the agent's graph. `--format mermaid` or `--format png`, with `-o <file>`. The default text output needs a source checkout |
 
-## Storage mode
-
-One environment variable, not a flag, decides where memory and conversations are stored:
-local files, or PostgreSQL when `DATABASE_URL` is set. See
+There is no flag for the storage. If `DATABASE_URL` is set, Ziro uses PostgreSQL, otherwise local files. See
 [Storage modes](/installation#storage-modes).
 
-## Next steps
-
-<Columns cols={2}>
-  <Card title="Slash commands" icon="/icons/modes.svg" href="/interfaces/commands">
-    Everything you can do once a session is running.
-  </Card>
-  <Card title="Headless runs" icon="/icons/headless.svg" href="/interfaces/headless">
-    `-p` and `--json` in detail.
-  </Card>
-  <Card title="Environment" icon="/icons/keys.svg" href="/reference/environment">
-    Keys, providers, model tiers, and the runtime switches.
-  </Card>
-</Columns>
+Next: [Slash commands](/interfaces/commands) are what you type in a chat.

@@ -1,12 +1,9 @@
 ---
 title: "Python SDK"
-description: "Build an agent in Python with ziro.create_agent, run turns, and embed Ziro in your own application."
+description: "Build an agent in Python with create_agent, and run it inside your own program."
 icon: "/icons/python-sdk.svg"
 keywords: ["sdk", "create_agent", "AgentSpec", "python", "library"]
 ---
-
-The `ziro` package lets you build and run agents from Python. An agent you define
-in code uses the same engine as one defined in YAML.
 
 ```python
 from ziro import create_agent
@@ -21,10 +18,10 @@ with agent:
     print(agent.chat("What does pyproject.toml declare?"))
 ```
 
-One `Agent` serves one user. Set `user=` in `create_agent`, or pass it to the
-first call: `agent.chat("hi", user="alice")`. The `with` form needs it up front.
+One `Agent` serves one user. Name the user in `create_agent`, or in the first call:
+`agent.chat("hi", user="alice")`. The `with` form needs it at the start.
 
-To run an agent that already exists as YAML, name it:
+To run an agent that already has a `settings.yaml`, name it:
 
 ```python
 from ziro import Agent
@@ -32,15 +29,17 @@ from ziro import Agent
 agent = Agent(agent="researcher", user="alice")
 ```
 
-`ziro.profiles.load("researcher")` reads a YAML agent into an `AgentSpec`, which you
-can change with `dataclasses.replace` and pass to `create_agent(spec=...)`. Prompts,
-tools, permissions, guardrails, memory, MCP servers, and hooks carry over. Other
-settings, such as voice, shell, and attachments, use library defaults.
+<Accordion title="Change an existing agent in code">
+  `ziro.profiles.load("researcher")` reads it into an `AgentSpec`. Change that with
+  `dataclasses.replace` and pass it to `create_agent(spec=...)`. Prompts, tools, permissions,
+  guardrails, memory, MCP servers and hooks come along. Other settings, such as voice, shell and
+  attachments, are the library's defaults.
+</Accordion>
 
 ## create_agent parameters
 
-All parameters are keyword-only and optional. Pass either `spec=` or the fields
-that describe the agent, not both.
+All of them are optional and need their name. Pass either `spec=` or the fields that describe the agent,
+not both.
 
 | Parameter | Takes | Default |
 | --- | --- | --- |
@@ -80,17 +79,23 @@ that describe the agent, not both.
 | `resume_cut_off()` | Finishes a turn that a crash cut off |
 | `use_thread(id)`, `use_model(id)`, `use_agent(id)` | Switches the session |
 
-`achat`, `aturn`, `astream`, and `aresume_cut_off` are the async versions. Use
-either the sync or the async methods on one agent, not both. The message methods
-also take `attach=[...]` with file paths.
+The async versions are `achat`, `aturn`, `astream` and `aresume_cut_off`. Use either the sync or the async
+methods on one agent, not both. The methods that take a message also take `attach=[...]` with file paths.
 
-A `TurnResult` has `reply`, `thread_id`, `agent_id`, `guardrail_blocked` with its
-reason and category, `interrupted`, `interrupts`, `recursion_limited`, `notices`,
-and `undelivered_steers`. `recursion_limited` is true when the turn stopped at its
-step limit.
+A `TurnResult` has these fields:
 
-`stream` yields dicts. `{"type": "token", "chunk": (message, metadata)}` carries
-model output, and `{"type": "state", "values": ...}` carries the graph state:
+| Field | What it holds |
+| --- | --- |
+| `reply`, `thread_id`, `agent_id` | The answer, and where it ran |
+| `guardrail_blocked`, `guardrail_reason`, `guardrail_category` | Whether a guardrail refused, and why |
+| `interrupted`, `interrupts` | Whether approvals came up, and which |
+| `recursion_limited` | `True` if the turn stopped at its step limit |
+| `notices` | What was skipped or changed, such as an attachment |
+| `undelivered_steers` | Corrections that came too late |
+| `raw` | The graph's final state |
+
+`stream` gives you dicts. `{"type": "token", "chunk": (message, metadata)}` has a piece of the answer, and
+`{"type": "state", "values": ...}` has the graph's state:
 
 ```python
 for event in agent.stream("Explain this repository", user="alice"):
@@ -99,27 +104,23 @@ for event in agent.stream("Explain this repository", user="alice"):
         print(message.content, end="")
 ```
 
-`steer` works from any thread and returns `False` when no turn is running. A
-correction that comes too late is returned in `TurnResult.undelivered_steers`;
-`chat` only logs a warning, so use `turn` or `stream` if that matters.
-
-If another process is running a turn on the same thread, the call raises
-`TurnBusy` from `ziro.runtime.turns`.
-
-`await ziro.fork_thread(thread_id, checkpointer=...)` copies a conversation into a
-new thread and returns its id. Pass `at_message_id=` to branch at an earlier
-message.
+<Accordion title="Corrections, busy threads and copies">
+  - `steer` works from any thread and returns `False` when no turn is running. A correction that comes too
+    late is in `TurnResult.undelivered_steers`. `chat` only logs a warning, so use `turn` if that matters.
+  - If another process runs a turn on the same thread, the call raises `TurnBusy` from
+    `ziro.runtime.turns`.
+  - `await ziro.fork_thread(thread_id, checkpointer=...)` copies a chat into a new thread and returns its id.
+    With `at_message_id=` the copy ends at an earlier message.
+</Accordion>
 
 ## Tools and permissions
 
-`tools=` sets what the model has in hand on every turn. It is **not** a limit: the
-model can find and load Ziro's other built-in tools with `search_tools` and
-`load_tools`.
+`tools=` says what the model has at hand in every turn. It is **not** a limit. The model can find and load
+Ziro's other built-in tools.
 
 <Warning>
-By default a code-first agent can edit files in the project, search the web, and
-fetch pages without asking. Only shell tools are denied, and MCP tools ask. Pass
-`permissions=` to restrict it.
+Without `permissions=`, an agent you build can edit files in the project, search the web and read pages
+without asking. Only shell tools are denied, and MCP tools ask.
 </Warning>
 
 ```python
@@ -132,15 +133,18 @@ agent = create_agent(
 )
 ```
 
-Shell tools stay denied unless your policy names them in `allow`.
+Shell tools stay denied unless your policy names them in `allow`. The policy also takes
+[rules for shell commands](/guides/permissions#rules-for-shell-commands), as `commands=CommandRules(enabled=True)`
+from `ziro.permissions.models`.
 
-`BaseTool` objects in `tools=` are registered under the `custom` namespace. An MCP
-server whose name is already a namespace (`custom` once you pass tools, or a
-built-in one such as `fs` or `shell`) is not started: Ziro only logs a warning and
-its tools are missing. Give the server another name in `mcp_servers=`.
+<Accordion title="An MCP server that does not start">
+  Your own `BaseTool` objects are in the group `custom`. An MCP server may not have the name of a group: not
+  `custom` once you pass tools, and not a built-in one such as `fs` or `shell`. Ziro then logs a warning, does not
+  start it, and its tools are missing. Give it another name in `mcp_servers=`.
+</Accordion>
 
-`subagents=` sets which children are allowed, but does not put the spawn tools in
-hand. Add `"subagent:*"` to `tools=` so the model has them every turn:
+`subagents=` says which children are allowed. Add `"subagent:*"` to `tools=` so the model has the tools to
+start them in every turn:
 
 ```python
 from ziro import create_agent
@@ -151,14 +155,13 @@ agent = create_agent(
 )
 ```
 
-A child never gets a changing or dangerous tool that its parent must ask for or is
-denied. See [Subagents](/concepts/subagents).
+A child never gets a tool that changes things if its parent must ask for it or may not use it. See
+[Subagents](/concepts/subagents).
 
 ### Answering approvals
 
-Without `on_interrupt`, every approval is denied and listed in
-`TurnResult.interrupts`. A handler gets an `InterruptRequest` and returns an
-`InterruptResponse`:
+Without `on_interrupt`, every approval is denied and listed in `TurnResult.interrupts`. Your function gets the
+request and returns the answer:
 
 ```python
 from ziro import create_agent
@@ -173,38 +176,36 @@ def decide(request: InterruptRequest) -> InterruptResponse:
 agent = create_agent(on_interrupt=decide)
 ```
 
-`action` is one of `request.options`, such as `allow` or `deny`. When code decides,
-set `source="policy"`. Only `source="human"` can create a grant that lasts for the
-session, so use it only when a person answered.
+`action` is one of `request.options`, such as `allow` or `deny`. When code decides, write `source="policy"`.
+Only `source="human"` can approve something for the whole session, so use it only when a person answered.
 
-A host that polls can call `agent.requests()` and `agent.answer(seq, response)`
-instead.
+A program that asks from time to time can use `agent.requests()` and `agent.answer(seq, response)`.
 
 ## What a code-first agent reads
 
-An agent built with `create_agent` takes its policies only from what you pass and
-from library defaults. It ignores project and home settings, runs outside flavours,
-and has no plugins unless you ask for them:
+An agent built with `create_agent` takes its settings only from what you pass and from the library's defaults.
+It does not read settings from the project or your home, has no flavour, and has no plugins unless you ask:
 
 - `plugins=True` allows the installed plugins.
 - `plugins=["cc/x"]` allows only those ids. A bare string raises `TypeError`.
 - `PluginConfig(enabled=True, deny=["cc/*"])` gives full control.
 
-Skills and subagent definitions are the exception. If you give none of `sources`,
-`skills`, and `agents`, they come from the project's `.ziro` folder, `~/.ziro`, and
-the ones shipped with Ziro. Pass `skills=[]` and `agents=[]` to have none.
+Skills and subagents are the exception. If you give none of `sources`, `skills` and `agents`, they come from
+the project's `.ziro` folder, from `~/.ziro` and from Ziro itself. In a project that is not trusted, the project's
+own never replace the others. Pass `skills=[]` and `agents=[]` to have none.
+
+Chats and memories go to the same places as those of `ziro`. See
+[Where state lives](/installation#where-state-lives). Pass `checkpointer=` and `memory=` to keep them elsewhere.
 
 ## Embedding ziro-core
 
-The `ziro-core` package is the engine without the command line, for use inside
-your own application.
+The package `ziro-core` is the engine without the command line, to use inside your own program.
 
 ### Skills and subagents from your own source
 
-`sources=` takes `Source` objects, `skills=` takes folders of skills, and `agents=`
-takes `AgentSpec` objects or folders of subagent files. If you give any of the
-three, that is the agent's full set. Add `ZiroDefaults()` to `sources=` to include
-the usual folders as well. A folder that does not exist raises `ValueError`.
+`sources=` takes `Source` objects, `skills=` takes folders of skills, and `agents=` takes `AgentSpec` objects or
+folders of subagent files. If you give any of the three, that is all the agent has. Add `ZiroDefaults()` to
+`sources=` for the usual folders too. A folder that does not exist raises `ValueError`.
 
 ```python
 from ziro import create_agent
@@ -215,14 +216,14 @@ agent = create_agent(
 )
 ```
 
-`MappingSource` reads from a dict. `StoreSource(store, namespace)` reads one
-namespace of a LangGraph `BaseStore`. Keys are relative paths
-(`skills/<id>/SKILL.md` and its reference files, or `agents/<id>.agent.md`) and
-values are `{"text": "<file contents>"}`. `StoreSource.put(store, namespace, path,
-text)` writes one file in that shape. A write shows up on the first turn after the
-short cache expires (5 seconds, or `ttl=`).
+<Accordion title="Read them from a dict or a database">
+  `MappingSource` reads from a dict. `StoreSource(store, namespace)` reads one namespace of a LangGraph
+  `BaseStore`. Keys are relative paths: `skills/<id>/SKILL.md` and its other files, or `agents/<id>.agent.md`.
+  Values are `{"text": "<file contents>"}`. `StoreSource.put(store, namespace, path, text)` writes one file.
+  A change counts from the first turn after the short cache ends, which is 5 seconds or your `ttl=`.
+</Accordion>
 
-`skill_discovery` decides how the model learns about skills:
+`skill_discovery` says how the model learns about skills:
 
 | Value | The model sees |
 | --- | --- |
@@ -231,39 +232,29 @@ short cache expires (5 seconds, or `ttl=`).
 | `search` | The number of skills and a reminder to search |
 | `auto` | `catalog` while the set fits `skill_catalog_limits`, otherwise `search` |
 
-The list is fixed for the whole turn. A skill you add during a turn is available
-from the next one.
+The list stays the same during a turn. A skill you add counts from the next one.
 
 ### API keys
 
-Pass `secret_store=` to supply keys yourself. It is any object with
-`get(name) -> str | None` and `names() -> list[str]`. The agent then takes every
-API key from it and never reads keys from the environment. To set one for the whole
+To supply keys yourself, pass `secret_store=`: any object with `get(name) -> str | None` and
+`names() -> list[str]`. The agent then takes every API key from it, not from the environment. For the whole
 process, call `ziro.secrets.set_default_secret_store(store)`.
 
 ### Events and your own graph
 
-`agent.events.subscribe(fn)` calls `fn` for lifecycle events such as tool calls,
-and returns a function that unsubscribes. Tool arguments are redacted, but the
-short preview of a tool's result is not, so treat it as sensitive.
+`agent.events.subscribe(fn)` calls `fn` for events such as tool calls, and returns a function that ends it.
+Secrets are removed from tool arguments, but not from the short preview of a tool's result. Treat that as
+sensitive.
 
-`agent.as_runnable()` returns the agent as a LangGraph runnable to put inside your
-own graph. Your graph keeps the state and passes `thread_id`, `user_id`, and
-`agent_id` in the config.
+`agent.as_runnable()` gives you the agent as a LangGraph runnable for your own graph. Your graph keeps the state
+and passes `thread_id`, `user_id` and `agent_id` in the config.
 
 ## Background jobs
 
-`agent.submit(prompt)`, or `await agent.asubmit(prompt)`, starts a job and returns
-its id at once. The agent needs a user. `agent.job(job_id)` reads a job this agent
-submitted. Jobs run while your process is alive; one that a restart interrupted
-ends with `host sources unavailable after restart`. See
-[Background jobs](/guides/background-jobs).
+`agent.submit(prompt)`, or `await agent.asubmit(prompt)`, starts a job and returns its id at once. The agent
+needs a user. `agent.job(job_id)` reads a job that this agent started.
 
-<Columns cols={2}>
-  <Card title="Architecture" icon="/icons/architecture.svg" href="/concepts/architecture">
-    The agent loop your agent runs in.
-  </Card>
-  <Card title="Agent files" icon="/icons/agent-files.svg" href="/reference/agent-files">
-    The YAML side of the same settings.
-  </Card>
-</Columns>
+Jobs run while your program runs. A job of an agent built in code cannot go on after a restart. It ends with
+`host sources unavailable after restart`. See [Background jobs](/guides/background-jobs).
+
+Next: [Architecture](/concepts/architecture) explains the loop your agent runs in.

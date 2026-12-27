@@ -1,71 +1,65 @@
 ---
 title: "chat_once"
-description: "One turn in, one JSON line out, plus the background job queue via --submit and --status."
+description: "ziro-once runs one turn for a script and prints one line of JSON."
 icon: "/icons/chat-once.svg"
 keywords: ["chat_once", "json", "jobs", "queue", "automation"]
 ---
 
-`ziro-once` runs a single turn and prints the result as JSON. It is meant for scripts and
-other programs. In a source checkout, `python -m ziro_cli.cli.chat_once` is the
-same thing.
-
 ```bash
-ziro-once --user alice --message "Summarize README.md"
-ziro-once --user alice --thread <thread-id> --message "Now in one sentence"
+ziro-once --message "Summarize README.md"
+ziro-once --thread <thread-id> --message "Now in one sentence"
 ```
+
+It uses the last user, or the one you name with `--user`.
 
 ## Flags
 
-| Flag | Effect |
+| Flag | What it does |
 | --- | --- |
-| `--message <text>` | The message to send. |
-| `--user <id>` | The user. Defaults to the last one used. |
-| `--agent <id>` | The agent that answers. |
-| `--flavour <name>` | The flavour. Defaults to the last one used, or the only one there is. |
-| `--thread <id>` | Continue this thread. Without it, a new one is created. |
-| `--fork-session` | With `--thread`: work on a copy and leave the original as it is. |
-| `--mode <name>` | Execution mode, if the agent has it. |
-| `--attach <path>` | Add a file. Repeatable. |
-| `--submit` | Run the message as a [background job](/guides/background-jobs) and print the job. |
-| `--status <job-id>` | Print one job. `--status all` lists the user's recent jobs. |
+| `--message <text>` | The message to send |
+| `--user <id>` | The user. Default: the last one used |
+| `--agent <id>` | The agent that answers |
+| `--flavour <name>` | The flavour. Default: the last one used, or the only one there is |
+| `--thread <id>` | Continue this chat. Without it, a new one starts |
+| `--fork-session` | With `--thread`: work on a copy and leave the original as it is |
+| `--mode <name>` | An [execution mode](/guides/permissions#execution-modes) the agent has |
+| `--attach <path>` | Add a file. Can be repeated |
+| `--submit` | Run the message as a [background job](/guides/background-jobs) and print the job |
+| `--status <job-id>` | Print one job. `--status all` lists the user's recent jobs |
+| `--home <name or path>` | Use another [home](/reference/cli#homes) |
 
-`--mode` and `--attach` have no effect together with `--submit`.
+`--mode` and `--attach` do nothing together with `--submit`.
 
 ## Output
 
-A turn prints one JSON object on stdout, the same as `ziro -p --json`. The
-[fields](/interfaces/headless#json-output) are listed on the headless page.
+One JSON object on stdout, the same as `ziro -p --json`. See
+[JSON output](/interfaces/headless#json-output) for its fields.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | The turn finished, or the request was refused with `{"error": "..."}` on stdout, for example for a command that needs a session. |
-| 1 | The run failed, or there is no user or API key. The reason is on stderr. |
-| 3 | The turn stopped at its step limit. Send `continue` on the same thread. |
+| 0 | The turn finished, or the message was refused with `{"error": "..."}` on stdout, for example a command that needs a session |
+| 1 | The run failed, or there is no user or API key. The reason is on stderr |
+| 2 | Wrong usage |
+| 3 | The turn stopped at its step limit. Send `continue` on the same thread |
 
-Check for an `error` key as well as the exit code.
+So check for an `error` key as well as the exit code.
 
 ## Commands in the message
 
-A message can start with `/agent <id>`, `/model <id>`, `/thread <id>`, or
-`/think <level>`. The setting applies to that message only:
+A message can start with `/agent <id>`, `/model <id>`, `/thread <id>` or `/think <level>`. It counts for that
+message only:
 
 ```bash
-ziro-once --user alice --message "/think high Find the race condition in worker.py"
+ziro-once --message "/think high Find the race condition in worker.py"
 ```
 
-[Slash commands](/interfaces/commands) that need an interactive session, and
-unknown ones, return an error.
+Other [slash commands](/interfaces/commands) need a session and return an error.
 
 ## Limits
 
-`ziro-once` is text-only, so voice is not available. Nobody can answer an
-approval, so a tool call that would ask is denied and listed under `interrupts`.
+There is no voice. Nobody can answer an approval, so a tool call that would ask is denied and listed under
+`interrupts`.
 
-<Columns cols={2}>
-  <Card title="Headless runs" icon="/icons/headless.svg" href="/interfaces/headless">
-    The same turn with `ziro -p`, with plain text or JSON output.
-  </Card>
-  <Card title="Background jobs" icon="/icons/background-jobs.svg" href="/guides/background-jobs">
-    The `queue` section and the worker settings.
-  </Card>
-</Columns>
+In a source checkout, `python -m ziro_cli.cli.chat_once` is the same command.
+
+Next: [Headless runs](/interfaces/headless) explain the same with `ziro -p`.

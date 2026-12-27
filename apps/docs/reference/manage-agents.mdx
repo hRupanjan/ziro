@@ -1,15 +1,9 @@
 ---
 title: "Manage agents"
-description: "Add, list, toggle, and configure agents and subagents from the command line."
+description: "ziro agents lists your agents and changes them, so you need not edit a file."
 icon: "/icons/manage-agents.svg"
 keywords: ["agents", "subagents", "scaffold", "cli", "manage", "manage_agents"]
 ---
-
-`ziro agents` lists your agents and changes them without editing YAML. The
-`manage-agents` command does the same.
-
-Changes to an agent are saved in `~/.ziro/agents/<id>/settings.yaml`, for built-in agents
-too, so they survive upgrades. They take effect the next time you start Ziro.
 
 ```bash
 # A copy of the coder agent with its own name and model
@@ -18,52 +12,58 @@ ziro agents add reviewer --template coder --name "Reviewer" \
 ziro agents set-model reviewer anthropic/claude-sonnet-4
 ```
 
-A chat only offers the agents its [flavour](/concepts/flavours) names, so add the new agent
-to a flavour of your own:
+Changes are saved in `~/.ziro/agents/<id>/settings.yaml`, for shipped agents too, so an upgrade keeps them.
+They count from the next start. The command `manage-agents` does the same as `ziro agents`.
 
-```yaml
-# ~/.ziro/flavours/my-team/flavour.yaml
-name: my-team
-agents: [coder, reviewer]
-default_agent: coder
-```
+<Accordion title="The new agent does not show up in a chat">
+  A chat offers only the agents of its [flavour](/concepts/flavours). Add yours to a flavour of your own:
 
-```bash
-ziro --flavour my-team --agent reviewer
-```
+  ```yaml
+  # ~/.ziro/flavours/my-team/flavour.yaml
+  name: my-team
+  agents: [coder, reviewer]
+  default_agent: coder
+  ```
+
+  ```bash
+  ziro --flavour my-team --agent reviewer
+  ```
+</Accordion>
 
 ## Agents
 
 | Command | What it does |
 | --- | --- |
-| `ziro agents list` | Show the default agent, every agent with its on/off state, model, and where it comes from, and then the subagents |
+| `ziro agents list` | Show the default agent, then every agent with its on or off state, model and folder, then the subagents |
 | `ziro agents add <id>` | Create an agent, copied from the default agent |
-| `ziro agents remove <id>` | Delete an agent you added. For a built-in agent, delete your changes and go back to the shipped version |
+| `ziro agents remove <id>` | Delete an agent you added. For a shipped agent, delete your changes to it |
 | `ziro agents enable <id>` | Turn an agent on |
-| `ziro agents disable <id>` | Turn an agent off, so nobody can pick it |
+| `ziro agents disable <id>` | Turn an agent off, so nobody can choose it |
 | `ziro agents set-default <id>` | Choose the agent used when neither you nor the flavour names one. Saved in `~/.ziro/agents/registry.yaml` |
-| `ziro agents set-model <id> <model>` | Pin a model. `none` clears the pin and the provider's default model is used |
-| `ziro agents set-provider <id> <provider>` | Pin a provider: `openrouter`, `anthropic`, `openai`, or a [custom label](/guides/providers#custom-providers). `none` clears the pin |
+| `ziro agents set-model <id> <model>` | Choose its model. `none` goes back to the provider's default |
+| `ziro agents set-provider <id> <provider>` | Choose its provider: `openrouter`, `anthropic`, `openai` or a [custom label](/guides/providers#custom-providers). `none` goes back to the default provider |
 | `ziro agents sync-launch` | Refresh the agent list in the project's `.vscode/launch.json` |
+
+A shipped agent cannot be deleted. If you have no changes to it, `remove` says so and points to `disable`.
 
 Options for `add`:
 
 | Option | What it does |
 | --- | --- |
-| `--name <text>` | Display name |
+| `--name <text>` | The name people see |
 | `--description <text>` | One line about the agent |
-| `--model <model>` | Pin a model |
-| `--template <id>` | Copy this agent instead of the default one |
-| `--no-copy` | Copy nothing: write only the name, description, and model. Everything else uses Ziro's defaults |
+| `--model <model>` | Choose a model |
+| `--template <id>` | Copy this agent, not the default one |
+| `--no-copy` | Copy nothing. Only name, description and model are written, and everything else is Ziro's default |
 
-An id is a plain folder name and cannot start with `.` or `_`. The copy includes the
-template's shipped settings and your own changes to it, but not what a project's `.ziro/`
-adds. To edit the result, see [Agent files](/reference/agent-files).
+The id is a plain folder name and cannot start with `.` or `_`. The copy has the shipped settings and your own
+changes to them, but nothing from a project's `.ziro/`. To edit the result, see
+[Agent files](/reference/agent-files).
 
 ## Subagents
 
-A [subagent](/concepts/subagents) is one file, `~/.ziro/.subagents/<id>.agent.md`. Other
-agents start it; you never pick it yourself.
+A [subagent](/concepts/subagents) is one file, `~/.ziro/.subagents/<id>.agent.md`. Other agents start it. You
+never choose it yourself.
 
 ```bash
 ziro agents add-subagent linter --description "Checks code style" \
@@ -81,33 +81,23 @@ Options for `add-subagent`:
 | --- | --- |
 | `--name <text>`, `--description <text>`, `--model <model>` | As for `add`. The description tells other agents when to use it |
 | `--tools <a,b>` | Tools it may use, for example `rag:search_rag,memory:save_memory` |
-| `--namespaces <a,b>` | Whole tool groups it may use, for example `rag,memory` |
-| `--skills <a,b>` | Skills it may use. None by default |
+| `--namespaces <a,b>` | Whole groups of tools, for example `rag,memory` |
+| `--skills <a,b>` | Skills it may use. Default: none |
 
-Without `--tools`, it gets document search, skill search, and saving a memory;
-`--namespaces` adds to that. It can never use a tool its parent may not use.
+Without `--tools` it can search documents and skills and save a memory. `--namespaces` adds to that. It can
+never use a tool that the agent above it may not use.
 
 ## When a project sets the same value
 
-A project's `.ziro/` wins over your own settings. If it already sets the value you are
-changing, Ziro saves your change, tells you that the project's value still applies, and
-exits with code 1.
+The settings of a project you trust win over yours. If the project sets the value you are changing, Ziro saves
+your change, tells you that it does not count here, and ends with exit code 1.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Done |
-| 1 | It did not work, for example an unknown id, or a project overrides the value |
+| 1 | It did not work, for example an unknown id, or the project sets this value |
 | 2 | Wrong usage |
 
-## Next steps
-
-<Columns cols={2}>
-  <Card title="Agents" icon="/icons/agents.svg" href="/concepts/agents">
-    How an agent is found and what it is made of.
-  </Card>
-  <Card title="Subagents" icon="/icons/subagents.svg" href="/concepts/subagents">
-    Delegation, permissions, and `*.agent.md`.
-  </Card>
-</Columns>
+Next: [Agents](/concepts/agents) explains what an agent is made of.

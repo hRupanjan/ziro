@@ -1,112 +1,123 @@
 ---
 title: "Environment variables"
-description: "Provider keys, model tiers, runtime switches, and the storage mode selector."
+description: "Most people need none of these, because setup and /settings save the common ones for you."
 icon: "/icons/keys.svg"
 keywords: ["environment", "api key", "openrouter", "anthropic", "openai", "database"]
 ---
-
-The variables you can set to change how Ziro runs. Most people need none of them: the
-setup wizard and `/settings` save the common ones for you.
 
 ## Where values come from
 
 For each variable, the first place that has it wins:
 
-1. The real environment (your shell, a service file, a CI job).
-2. The project's `.env`, if you [trust the project](/guides/configuration#trust-gate).
-3. `~/.ziro/.env`, or the `.env` of the home you chose with `ziro --home`.
+1. The real environment: your shell, a service file or a CI job
+2. The project's `.env`, if you [trust the project](/guides/configuration#trust-gate)
+3. `~/.ziro/.env`, or the `.env` of the home you chose with `ziro --home`
 
-Provider API keys are stored apart, in an encrypted file, unless your machine has no
-credential store. A key in the environment or a `.env` still wins over the stored one. See
-[API keys](/guides/configuration#api-keys).
+Provider API keys are in an [encrypted file](/guides/configuration#api-keys), not in `.env`. A key in the
+environment or in a `.env` wins over the stored one.
 
-A few variables count only in the real environment, never in a `.env` file. They are marked
-below.
+## Names that no .env file can set
+
+These decide what Ziro trusts, which folder is yours and what opens your keys. Ziro reads them only from the
+real environment, so a downloaded project cannot set them for you:
+
+| Group | Names |
+| --- | --- |
+| Folders | `ZIRO_HOME`, `ZIRO_WORKSPACE`, `ZIRO_PROJECT`, `ZIRO_DATA_LOCATION`, `CLAUDE_CONFIG_DIR` |
+| Trust | `ZIRO_TRUST_ALL`, `ZIRO_PLUGIN_DIRS` |
+| Key storage | `ZIRO_SECRET_STORES`, `ZIRO_SECRETS_KEY`, `ZIRO_SECRETS_KEY_SOURCE`, `ZIRO_SECRETS_PASSPHRASE` |
+
+They do not work in `~/.ziro/.env` either.
 
 ## Providers and models
 
 | Variable | What it does |
 | --- | --- |
-| `ZIRO_LLM_PROVIDER` | Default provider: `openrouter`, `anthropic`, `openai`, or a custom label. Unset: the first of those three that has a key. An unknown name means `openrouter` |
+| `ZIRO_LLM_PROVIDER` | Default provider: `openrouter`, `anthropic`, `openai` or a custom label. Not set: the first of these three that has a key. An unknown name means `openrouter` |
 | `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | API keys |
-| `OPENROUTER_MODEL` | Default OpenRouter model. Unset: `google/gemini-2.5-flash-lite` |
-| `ANTHROPIC_MODEL` | Default Anthropic model. Unset: `claude-sonnet-5` |
-| `OPENAI_MODEL` | Default OpenAI model. Unset: `gpt-4o` |
-| `<PROVIDER>_PLANNING_MODEL`, `<PROVIDER>_EXECUTION_MODEL`, `<PROVIDER>_FAST_EXECUTION_MODEL` | [Model tiers](/guides/providers#model-tiers), for example `OPENROUTER_EXECUTION_MODEL`. Unset: a `models.yaml` pin, then `<PROVIDER>_MODEL` |
-| `<LABEL>_API_KEY`, `<LABEL>_MODEL` | The same for a [custom provider](/guides/providers#custom-providers): the label `my-corp` reads `MY_CORP_API_KEY` |
-| `ZIRO_REASONING_EFFORT` | Default reasoning effort: `high`, `medium`, `low`, `off`, `xhigh`, or `max` |
-| `ZIRO_MAX_RETRIES` | How many times a model request is tried in total. Default 3 |
+| `OPENROUTER_MODEL` | Default OpenRouter model. Not set: `google/gemini-2.5-flash-lite` |
+| `ANTHROPIC_MODEL` | Default Anthropic model. Not set: `claude-sonnet-5` |
+| `OPENAI_MODEL` | Default OpenAI model. Not set: `gpt-4o` |
+| `<PROVIDER>_PLANNING_MODEL`, `<PROVIDER>_EXECUTION_MODEL`, `<PROVIDER>_FAST_EXECUTION_MODEL` | [Model tiers](/guides/providers#model-tiers), for example `OPENROUTER_EXECUTION_MODEL`. Not set: the tier in `models.yaml`, then `<PROVIDER>_MODEL` |
+| `<LABEL>_API_KEY`, `<LABEL>_MODEL` | The same for a [custom provider](/guides/providers#custom-providers). The label `my-corp` reads `MY_CORP_API_KEY` |
+| `ZIRO_REASONING_EFFORT` | How much the model thinks: `high`, `medium`, `low`, `off`, `xhigh` or `max` |
+| `ZIRO_MAX_RETRIES` | How often a model request is tried in total. Default 3 |
 | `ZIRO_RETRY_BASE_DELAY` | Seconds before the first retry. Default 1.0 |
+| `OPENAI_BASE_URL` | Another address for the `openai` provider |
+| `OPENROUTER_PROVIDER` | OpenRouter provider preferences as JSON, for example `{"ignore": ["Cohere"]}` |
+| `OPENROUTER_APP_TITLE`, `OPENROUTER_APP_URL` | The app name and address OpenRouter shows for your requests. Default `Ziro` and `https://ziro-agent.com` |
 
-The last three also accept the older names `OPENROUTER_REASONING_EFFORT`,
-`OPENROUTER_MAX_RETRIES`, and `OPENROUTER_RETRY_BASE_DELAY`.
-
-Endpoint details:
-
-| Variable | What it does |
-| --- | --- |
-| `OPENAI_BASE_URL` | Another base URL for the `openai` provider |
-| `OPENROUTER_PROVIDER` | OpenRouter provider preferences as a JSON object, for example `{"ignore": ["Cohere"]}` |
-| `OPENROUTER_APP_TITLE`, `OPENROUTER_APP_URL` | The app name (default `Ziro`) and URL OpenRouter shows for your requests |
+`ZIRO_REASONING_EFFORT`, `ZIRO_MAX_RETRIES` and `ZIRO_RETRY_BASE_DELAY` have older names that still work:
+`OPENROUTER_REASONING_EFFORT`, `OPENROUTER_MAX_RETRIES` and `OPENROUTER_RETRY_BASE_DELAY`.
 
 ## Key storage
 
-These control the encrypted key store. All of them count only in the real environment.
-
 | Variable | What it does |
 | --- | --- |
-| `ZIRO_SECRETS_KEY_SOURCE` | What opens the store: `keyring` (the default, your OS credential store), `passphrase`, `env`, or the name of an installed key source plugin |
-| `ZIRO_SECRETS_KEY` | The store's key itself, for a server or container without a credential store. Create one with `ziro secrets keygen` |
-| `ZIRO_SECRETS_PASSPHRASE` | The passphrase when the source is `passphrase`. Without it Ziro asks in the terminal |
-| `ZIRO_SECRET_STORES` | Where to look for keys, as a comma-separated list. Default `file`, the encrypted file. Other names are installed store plugins |
+| `ZIRO_SECRETS_KEY_SOURCE` | What opens the encrypted file: `keyring` (the default, your system's credential store), `passphrase`, `env`, or the name of an installed key source plugin |
+| `ZIRO_SECRETS_KEY` | The key itself, for a server or container without a credential store. `ziro secrets keygen` makes one |
+| `ZIRO_SECRETS_PASSPHRASE` | The passphrase, if you chose `passphrase`. Without it Ziro asks in the terminal |
+| `ZIRO_SECRET_STORES` | Where to look for keys, separated by commas. Default `file`, the encrypted file. Other names are installed store plugins |
+
+All four count only in the real environment.
 
 ## Storage and folders
 
 | Variable | What it does |
 | --- | --- |
-| `DATABASE_URL` | A PostgreSQL URL. Set: Postgres with pgvector. Unset: local SQLite and FAISS files. See [Storage modes](/installation#storage-modes) |
-| `ZIRO_HOME` | The folder for your settings, keys, memory, and plugins instead of `~/.ziro`. `ziro --home` does the same for one launch. It does not move the installed program |
-| `ZIRO_WORKSPACE` | Use this folder as the project and working folder instead of the current one |
-| `ZIRO_PROJECT` | Use this folder's `.ziro/` as the project config, wherever you start |
-| `HF_HOME` | Where Hugging Face models are cached |
+| `DATABASE_URL` | The address of a PostgreSQL server. Not set: local SQLite and FAISS files. See [Storage modes](/installation#storage-modes) |
+| `ZIRO_DATA_LOCATION` | `project` saves a project's chats in its own folder, `home` (the default) in yours. Wins over `data.location`. See [Where state lives](/installation#where-state-lives) |
+| `ZIRO_HOME` | The folder with your settings, keys, chats, memory and plugins, instead of `~/.ziro`. `ziro --home` does the same for one start. The program itself does not move |
+| `ZIRO_WORKSPACE` | Use this folder as the project and working folder, not the current one |
+| `ZIRO_PROJECT` | Use the `.ziro/` of this folder as the project's settings, wherever you start |
+| `CLAUDE_CONFIG_DIR` | Where your Claude Code settings are, if not in `~/.claude`. Ziro reads which plugins and marketplaces you use there |
+| `HF_HOME` | Where Hugging Face models are saved |
 
 ## Runs
 
 | Variable | What it does |
 | --- | --- |
 | `ZIRO_RECURSION_LIMIT` | The most steps one turn may take. Wins over the agent's `tools.recursion_limit` |
-| `ZIRO_TIME_BUDGET` | Seconds you have for the run. The agent is told how much is left so it can finish in time; it is not stopped when the time is up |
-| `CHAT_ONCE_INTERRUPT_DEFAULT` | The answer to every approval prompt in a headless run. Default: deny |
+| `ZIRO_TIME_BUDGET` | Seconds you have for the run. The agent is told how much is left. It is not stopped when the time is up |
+| `CHAT_ONCE_INTERRUPT_DEFAULT` | The answer to every approval in a headless run. Default: deny |
 | `MCP_OAUTH_FORCE_HEADLESS` | Never open a browser to sign in to an MCP server |
-| `ZIRO_RAG_RERANK` | `0` turns off the reranking step in document search |
-| `ZIRO_ONNX_THREADS` | CPU threads for the local embedding and reranking models |
-| `ZIRO_EMBEDDINGS_OFFLINE` | `1` stops all Hugging Face network access, even if the models are not downloaded yet |
-| `HF_HUB_OFFLINE` | Hugging Face's own offline switch. Ziro turns it on once its models are cached; a value you set is kept |
+| `ZIRO_RAG_RERANK` | `0` turns off reranking in document search |
+| `ZIRO_ONNX_THREADS` | CPU threads for the local embedding and reranking models. Default: at most 8 |
+| `ZIRO_EMBEDDINGS_OFFLINE` | `1` stops all Hugging Face network access, even if a model is not there yet |
+| `HF_HUB_OFFLINE` | Hugging Face's own offline switch. Ziro turns it on once its models are saved. A value you set is kept |
 
 <Warning>
-`CHAT_ONCE_INTERRUPT_DEFAULT=allow` approves every action a headless agent asks about,
-including shell commands and file changes. Use it only in a throwaway environment.
+`CHAT_ONCE_INTERRUPT_DEFAULT=allow` approves everything a headless agent asks for, also shell commands and
+file changes. Use it only on a machine you can throw away.
 </Warning>
 
 ## Security
 
 | Variable | What it does |
 | --- | --- |
-| `ZIRO_STRICT_SECURITY` | `1` keeps plugin hooks and MCP servers off even for plugins you trusted, and refuses to start an agent with a risky setup, such as shell commands that run without asking. As shipped, that includes `researcher`, `coder`, and `analyst` |
+| `ZIRO_STRICT_SECURITY` | `1` keeps the code of plugins off, trusted or not, and refuses to start an agent with a risky setup, such as shell commands that nothing checks. As shipped, that stops `coder` and `analyst` |
 | `ZIRO_TRUST_ALL` | `1` trusts every project folder without asking |
 
 <Warning>
-With `ZIRO_TRUST_ALL=1`, any folder you open can set permissions, start MCP servers, and
-run hooks. Set it only where you control every file.
+With `ZIRO_TRUST_ALL=1`, any folder you open can set permissions, start MCP servers and run hooks. Use it
+only where you control every file.
 </Warning>
 
 ## Plugins
 
 | Variable | What it does |
 | --- | --- |
-| `ZIRO_PLUGIN_DIRS` | Plugin folders or `.zip` files (at most 16) to load for one session, like `--plugin-dir`. Separate them with `:`, or `;` on Windows. Paths must be absolute or start with `~`. Real environment only, and not passed on to hooks, shell commands, or MCP servers |
+| `ZIRO_PLUGIN_DIRS` | Plugin folders or `.zip` files for one session, like `--plugin-dir`. At most 16, separated by `:`, or `;` on Windows. Each path is absolute or starts with `~`. Hooks, shell commands and MCP servers do not see it |
 | `ZIRO_DISABLE_PLUGIN_AUTOUPDATE` | `1` stops plugins from updating themselves |
-| `ZIRO_PLUGIN_PREFER_HTTPS` | `1` always clones GitHub plugins over HTTPS, even when SSH works |
+| `ZIRO_PLUGIN_PREFER_HTTPS` | `1` always gets GitHub plugins over HTTPS, even when SSH works |
+
+<Accordion title="Claude Code names that work too">
+  | Variable | What it does |
+  | --- | --- |
+  | `DISABLE_AUTOUPDATER`, `DISABLE_UPDATES`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | Any of them, set to anything, also stops plugin updates |
+  | `FORCE_AUTOUPDATE_PLUGINS` | Updates plugins even if one of the switches above is set |
+  | `CLAUDE_CODE_PLUGIN_PREFER_HTTPS` | The same as `ZIRO_PLUGIN_PREFER_HTTPS` |
+</Accordion>
 
 ## Tracing
 
@@ -119,7 +130,7 @@ run hooks. Set it only where you control every file.
 
 | Variable | What it does |
 | --- | --- |
-| `ZIRO_NO_UPDATE_CHECK` | `1` turns off the check for a newer Ziro |
+| `ZIRO_NO_UPDATE_CHECK` | `1` stops the check for a newer Ziro |
 | `ZIRO_PYPI_HOST` | The package index `ziro upgrade` uses. Default `test.pypi.org` |
 
 ## Installer
@@ -128,22 +139,27 @@ The [install scripts](/installation) read these when they run:
 
 | Variable | What it does |
 | --- | --- |
-| `ZIRO_VERSION` | Install this version instead of the latest |
-| `ZIRO_HOME` | Install into this folder instead of `~/.ziro` |
+| `ZIRO_VERSION` | Install this version, not the latest |
+| `ZIRO_HOME` | Install into this folder, not `~/.ziro` |
 | `ZIRO_BIN_DIR` | Where the `ziro` command goes |
 | `ZIRO_PYTHON` | Use this Python |
-| `ZIRO_INDEX_URL` | The index that serves `ziro` and `ziro-core` |
-| `ZIRO_EXTRA_INDEX` | The index that serves everything else. For a private mirror, set both |
+| `ZIRO_INDEX_URL` | The index that has `ziro` and `ziro-core` |
+| `ZIRO_EXTRA_INDEX` | The index that has everything else. For a private mirror, set both |
 | `ZIRO_NO_MODIFY_PATH` | Windows: do not change your PATH |
-| `ZIRO_UNINSTALL` | Windows: uninstall instead of installing |
+| `ZIRO_UNINSTALL` | Windows: uninstall |
 
-## Next steps
+## Set by Ziro
 
-<Columns cols={2}>
-  <Card title="Providers" icon="/icons/any-model.svg" href="/guides/providers">
-    Built-in providers, custom endpoints, and model tiers.
-  </Card>
-  <Card title="Configuration" icon="/icons/configuration.svg" href="/guides/configuration">
-    Where settings live and how API keys are stored.
-  </Card>
-</Columns>
+An agent's shell commands can read these:
+
+| Variable | What it holds |
+| --- | --- |
+| `ZIRO_PROJECT_ROOT` | The project folder, where commands start |
+| `ZIRO_SCRATCH` | This chat's folder for temporary files |
+
+<Visibility for="agents">
+  For a program that embeds `ziro-core`, `ZIRO_NO_ENV_MUTATION=1` keeps `import ziro` from setting
+  `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE` in the host process.
+</Visibility>
+
+Next: [Providers and models](/guides/providers).
