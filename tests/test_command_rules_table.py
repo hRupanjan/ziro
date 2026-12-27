@@ -441,3 +441,35 @@ def test_an_approval_names_the_script_it_was_given_for(ws):
     (ws / "a.sh").write_text("rm b\n")
     after = verdict("bash a.sh", ws)
     assert before.categories == after.categories and before.scripts != after.scripts
+
+
+@pytest.mark.parametrize("cmd,category", [
+    # PowerShell reads `a,b` as two paths
+    ("Remove-Item -Recurse {scratch}/x,src", "delete"), ("Set-Content src/a,/etc/b -Value x", "outside"),
+    ("Copy-Item a.py -Destination src,../x", "outside"), ("Get-Content a.py,.netrc", "secrets"),
+    # git works where the last `cd` went, or where a variable points
+    ("cd .. && git add x", "outside"), ("cd ~ && git init", "outside"), ("pushd .. && git add .", "outside"),
+    ("GIT_DIR=../x/.git git add .", "outside"), ("env GIT_WORK_TREE=.. git add .", "outside"),
+    ("docker compose config --services -o ../x", "outside"), ("docker compose config --services --output=../x", "outside"),
+])
+def test_a_write_that_leaves_the_project_asks(cmd, category, ws, tmp_path):
+    (tmp_path / "scr").mkdir()
+    v = verdict(cmd.format(scratch=(tmp_path / "scr").as_posix()), ws, scratch=tmp_path / "scr")
+    assert v.action == "ask" and category in v.categories
+
+
+@pytest.mark.parametrize("cmd,category", [
+    ("rm -r {scratch}/x", "write"), ("touch a,b", "write"), ("cd src && git add x", "write"), ("cd .. && git status", "read"),
+    ("cd {scratch} && git init", "write"), ("docker compose config --services", "read"), ("zcat logs.gz | head", "read"),
+])
+def test_the_routine_twin_of_each_does_not(cmd, category, ws, tmp_path):
+    (tmp_path / "scr").mkdir()
+    v = verdict(cmd.format(scratch=(tmp_path / "scr").as_posix()), ws, scratch=tmp_path / "scr")
+    assert (v.action, v.category) == ("allow", category)
+
+
+def test_other_conversations_scratch_is_outside_in_any_case(ws):
+    import tempfile
+
+    temp = Path(tempfile.gettempdir()).resolve().as_posix()
+    assert verdict(f"echo x > {temp}/ZIRO-1/other/x", ws).category == "outside"

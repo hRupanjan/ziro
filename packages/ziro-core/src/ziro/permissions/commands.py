@@ -84,7 +84,7 @@ ls ll dir vdir cat bat head tail less more wc nl tac rev cut paste join column f
 diff sdiff colordiff od hexdump strings file stat du df tree pwd dirs echo printf true false test [ [[ : sleep wait
 date cal uname hostname whoami id groups who w uptime ps top free lscpu lsblk nproc locale tty arch which where
 whereis type basename dirname realpath readlink seq expr factor md5sum sha1sum sha256sum sha512sum shasum cksum b2sum
-base64 base32 jq grep egrep fgrep ag ack man help clear cls tput getconf nm size pdfinfo pdffonts
+base64 base32 zcat jq grep egrep fgrep ag ack man help clear cls tput getconf nm size pdfinfo pdffonts
 exit return break continue shift unset let shopt umask jobs read popd dirs ver tasklist systeminfo findstr
 get-childitem gci get-content gc select-string sls get-item gi get-itemproperty gp get-location gl test-path
 resolve-path measure-object measure select-object select where-object ? foreach-object % sort-object group-object
@@ -537,6 +537,11 @@ def _is_share(word: str) -> bool:
     return True
 
 
+def _listed(word: str) -> list[str]:
+    """``word``, and each path in it when PowerShell would read it as a list (``a,b``)."""
+    return [word, *filter(None, word.split(","))] if "," in word and not re.search(r"\s", word) else [word]
+
+
 _BRACES = re.compile(r"\{([^{}\s]*,[^{}\s]*)\}")
 
 
@@ -582,6 +587,7 @@ class _Judge:
         self.workspace = workspace.resolve()
         self.scratch = scratch.resolve() if scratch is not None else None
         self.roots = [r for r in (self.scratch, self.workspace) if r is not None]  # scratch may sit in a control dir
+        self.called: dict[str, set[str]] = {}  # the methods a line calls, scanned once
         self.temp = [Path(tempfile.gettempdir()).resolve(), *([Path("/tmp").resolve()] if os.name != "nt" else [])]
         self.bodies = hashlib.sha256()  # what the scripts judged with this command said
         self.base: Path | None = cwd
@@ -637,8 +643,10 @@ class _Judge:
 
     def methods(self, text: str, shown: str) -> None:
         """PowerShell: what `(Get-Item x).Delete()` and friends do."""
-        for m in _PS_METHOD.finditer(text):
-            self.add("delete" if m[1] else "system" if m[2] else "outside", shown)
+        if text not in self.called:
+            self.called[text] = {"delete" if m[1] else "system" if m[2] else "outside" for m in _PS_METHOD.finditer(text)}
+        for cat in self.called[text]:
+            self.add(cat, shown)
 
     def unknown(self, text: str, shown: str) -> None:
         self.add("other", shown)
@@ -656,7 +664,7 @@ class _Judge:
             made = _braces(word)
             if len(made) > 1 and _BRACES.search(made[-1]):
                 self.add("other", shown)  # too many to look at
-            for w in made:
+            for w in [p for m in made for p in _listed(m)]:
                 if (cat := self.special(w)) not in (None, "read") and not (names_only and cat == "system"):
                     self.add(cat or "network", shown)
                 if (not names_only or w.lower().startswith("env:")) and self.secret(w):
@@ -763,6 +771,8 @@ class _Judge:
             if any(map(_BRACES.search, made)):
                 return "outside"  # too many to look at
             return max((self.target(w, temp=temp) for w in made), key=_SEVERITY.index)
+        if len(listed := _listed(word)) > 1:
+            return max((self.target(w, temp=temp) for w in listed[1:]), key=_SEVERITY.index)
         if (special := self.special(word)) is not None:
             return special
         w = _show(word).strip("\"'")
@@ -810,14 +820,14 @@ class _Judge:
                 return "system" if root == self.workspace and inner & _CONTROL_DIRS else "write"
         for root in self.temp if temp else ():
             # Not `ziro*` in there: the scratch folders of other conversations.
-            if full.is_relative_to(root) and not full.relative_to(root).as_posix().startswith("ziro"):
+            if full.is_relative_to(root) and not full.relative_to(root).as_posix().lower().startswith("ziro"):
                 return "write"
         return "outside"
 
     def in_scratch(self, word: str) -> bool:
         """Whether ``word`` names one thing inside the scratch folder, in full (a failed `cd` cannot move it) and
         with nothing the shell would still expand."""
-        if self.scratch is None or _UNKNOWN.search(word) or re.search(r"[{}*?\[\]]|\.\.", word) or not Path(word).is_absolute():
+        if self.scratch is None or _UNKNOWN.search(word) or re.search(r"[{}*?\[\],]|\.\.", word) or not Path(word).is_absolute():
             return False
         full = self.resolve(None, word)
         return full is not None and full != self.scratch and full.is_relative_to(self.scratch)
@@ -927,6 +937,8 @@ class _Judge:
         self.vars[name] = known if name not in self.vars or self.vars[name] == known else None
         if _LOADER_VARS.match(name):
             self.unknown(shown, shown)
+        if name in ("GIT_DIR", "GIT_WORK_TREE") and self.target(value) == "outside":
+            self.add("outside", shown)
 
     def simple(self, raw: list[str], stdin: list[str], line: str, depth: int) -> None:
         """One simple command: assignments, then the user's rules, then what it is."""
@@ -1066,6 +1078,8 @@ class _Judge:
                 # `config` prints the file with the values of .env filled in, unless it only lists names.
                 listing = {"-q", "--quiet", "--services", "--images", "--volumes", "--profiles"}
                 if rest[:1] == ["config"]:
+                    if made := _option(args, "o", "--output"):
+                        self.writes(made, shown)
                     return ["read"] if listing & set(rest) else ["secrets"]
                 return ["read"] if rest[:1] in (["ps"], ["logs"]) else ["system"]
             return ["read"] if low and low[0] in read else ["system"]
@@ -1235,6 +1249,8 @@ class _Judge:
         if any(w.startswith("--exec-path=") for w in words[1:]):
             self.unknown(shown, shown)  # git runs its subcommands from there
         reads = self.git_command(sub, args, shown)
+        if reads != ["read"] and self.target(".") == "outside":  # after a `cd ..`
+            self.add("outside", shown)
         before = words[1:len(words) - len(args)]
         for option, value in zip(before, [*before[1:], ""]):
             key, eq, own = option.partition("=")
