@@ -1090,7 +1090,7 @@ def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
     enabled = list_agent_profiles()
     if not enabled:
         raise RuntimeError(
-            "No agents are enabled. Enable one with: python manage_agents.py enable <id>"
+            "No agents are enabled. Enable one with: ziro agents enable <id>"
         )
 
     if agent_arg:
@@ -1098,7 +1098,7 @@ def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
         if not profile.enabled:
             raise ValueError(
                 f"Agent '{profile.name}' is disabled. "
-                f"Enable it with: python manage_agents.py enable {profile.agent_id}"
+                f"Enable it with: ziro agents enable {profile.agent_id}"
             )
         return profile
 

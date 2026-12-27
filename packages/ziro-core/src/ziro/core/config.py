@@ -55,11 +55,12 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 
 
-def get_default_provider() -> str:
-    """The global default provider for agents that don't pin their own."""
+def get_default_provider(secret_store: "SecretStore | None" = None) -> str:
+    """The global default provider for agents that don't pin their own. ``secret_store`` is
+    the agent's own store, when it has one: the provider follows the keys the agent can use."""
     from ziro.state.env_store import default_provider
 
-    return default_provider()
+    return default_provider(secret_store)
 
 
 def provider_api_key(provider: str, secret_store: "SecretStore | None" = None) -> str:
@@ -785,7 +786,7 @@ def get_reflection_llm(
     from ziro.llm.registry import build_adapter
 
     # One resolution: the adapter, its credentials and the model all come from this pair.
-    resolved_provider = provider or get_default_provider()
+    resolved_provider = provider or get_default_provider(secret_store)
     return build_adapter(
         resolved_provider,
         model=compatible_model(cfg.reflect_model or model, resolved_provider),
@@ -851,7 +852,7 @@ def get_summary_llm(
     from ziro.llm.registry import build_adapter
 
     # One resolution: the adapter, its credentials and the model all come from this pair.
-    resolved_provider = provider or get_default_provider()
+    resolved_provider = provider or get_default_provider(secret_store)
     return build_adapter(
         resolved_provider,
         model=compatible_model(cfg.summary_model or model, resolved_provider),
@@ -932,7 +933,7 @@ def get_agent_llm(profile, reasoning_effort: str | None = None, secret_store: "S
     """
     from ziro.compaction.window import resolve_output_budget
 
-    provider = profile.provider or get_default_provider()
+    provider = profile.provider or get_default_provider(secret_store)
     model = compatible_model(profile.model, provider)
     cfg = profile.load_compaction_config()
     max_out = resolve_output_budget(model, cfg, provider)

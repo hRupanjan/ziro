@@ -32,7 +32,7 @@ def _runner(monkeypatch, **kw):
 
 
 def test_resolve_provider_first_incompatible_pin(monkeypatch):
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "anthropic")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "anthropic")
     monkeypatch.setattr("ziro.core.config.get_default_model", lambda p=None: "claude-sonnet-5")
     r = _runner(monkeypatch)
     # provider-first: anthropic default + OpenRouter pin → provider default, NOT the pin
@@ -41,20 +41,20 @@ def test_resolve_provider_first_incompatible_pin(monkeypatch):
 
 
 def test_resolve_keeps_compatible_pin(monkeypatch):
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     r = _runner(monkeypatch)
     assert r._resolve_provider_model() == ("openrouter", "minimax/minimax-m3")
 
 
 def test_explicit_model_carries_its_provider(monkeypatch):
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     r = _runner(monkeypatch, model="claude-opus-4-8")
     # an explicit model overrides the pin AND carries its provider
     assert r._resolve_provider_model() == ("anthropic", "claude-opus-4-8")
 
 
 def test_switch_provider_pairs_default_model_and_persists_globally(monkeypatch):
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     monkeypatch.setattr("ziro.core.config.get_default_model", lambda p=None: "claude-sonnet-5")
     saved: dict[str, str] = {}
     monkeypatch.setattr("ziro.state.env_store.persist_env",
@@ -73,7 +73,7 @@ def test_switch_provider_pairs_default_model_and_persists_globally(monkeypatch):
 
 
 def test_switch_thread_restores_stored_pair(monkeypatch):
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     r = _runner(monkeypatch)
     r._registry = object()
     r._rebuild_graph = lambda: None
@@ -89,7 +89,7 @@ def test_switch_agent_keeps_explicit_model_override(monkeypatch):
     in-thread /agent switch: an explicit /model choice on the thread must
     survive a switch to an agent with its own, different model pin — the new
     agent's pin is only the default for a FRESH thread, never a live override."""
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     monkeypatch.setattr("ziro.state.threads_index.set_thread_llm", lambda tid, prov, mdl: None)
     r = _runner(monkeypatch, model="claude-opus-4-8")
     assert r.model_override == "claude-opus-4-8"
@@ -124,7 +124,7 @@ def test_switch_agent_keeps_explicit_model_override(monkeypatch):
 
 
 def test_build_config_carries_active_provider(monkeypatch):
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "anthropic")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "anthropic")
     monkeypatch.setattr("ziro.core.config.get_default_model", lambda p=None: "claude-sonnet-5")
     r = _runner(monkeypatch)  # the file's helper; default agent, no override
     cfg = r._build_config()
@@ -136,7 +136,7 @@ def test_wire_graph_passes_resolved_pair_not_profile_pin(monkeypatch):
 
     """The media gate in the agent node must see the RESOLVED provider/model
     (here an explicit /model choice), not the profile's pin."""
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     r = _runner(monkeypatch, model="claude-opus-4-8")
     r._resolve_provider_model()
     r._store, r._checkpointer, r._registry = object(), object(), object()

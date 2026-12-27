@@ -288,7 +288,7 @@ is what keeps agent commands away from the credential store.
 | `OPENROUTER_MODEL` | No | Model override (default: `google/gemini-2.5-flash-lite`) |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | No | Key for the `anthropic` / `openai` provider (with `ANTHROPIC_MODEL` / `OPENAI_MODEL`) |
 | `<LABEL>_API_KEY` | No | Key for a custom provider named `<label>` in `custom_providers.json` under your home (`~/.ziro`, or `$ZIRO_HOME` when set) |
-| `ZIRO_LLM_PROVIDER` | No | Global default provider when an agent pins no `provider:` (default: `openrouter`) |
+| `ZIRO_LLM_PROVIDER` | No | Global default provider when an agent pins no `provider:` (default: the first of OpenRouter, Anthropic and OpenAI that has a key) |
 | `OPENROUTER_PROVIDER` | No | OpenRouter host routing, a JSON object sent as the request's `provider` field (e.g. `{"ignore": ["Cohere"]}`) |
 | `ZIRO_TIME_BUDGET` | No | Seconds this run may take. When set, every model call ends with a "time left" note, and a "finish now" one in the last 20%. A subagent counts down its own window instead: how long its parent waits for it (`subagents.timeout_s`), capped by the run's time left. For harnesses that kill the run at a deadline; unset in normal use |
 | `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables) |
@@ -346,10 +346,10 @@ ziro plugin install acme:some-plugin
 ziro plugin list
 ziro plugin validate ./my-plugin --strict   # exit 1 on errors (and on warnings with --strict)
 
-python -m ziro_cli.cli.manage_agents list
-python -m ziro_cli.cli.manage_agents add my-agent --name "My Agent"
-python -m ziro_cli.cli.manage_agents set-model my-agent anthropic/claude-sonnet-4-5
-python -m ziro_cli.cli.manage_agents add-subagent my-scout --namespaces rag --skills deep-research
+ziro agents list
+ziro agents add my-agent --name "My Agent"
+ziro agents set-model my-agent anthropic/claude-sonnet-4-5
+ziro agents add-subagent my-scout --namespaces rag --skills deep-research
 ```
 
 Agents resolve their config **most-specific-first** across three roots:

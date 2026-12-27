@@ -10,7 +10,8 @@ def iso(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
     (tmp_path / "ws").mkdir()
     monkeypatch.chdir(tmp_path)  # dev-checkout load_dotenv() reads .env from CWD
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    for key in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
     return tmp_path
 
 
