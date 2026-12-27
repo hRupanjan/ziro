@@ -26,6 +26,7 @@ import regex
 from loguru import logger
 from pydantic import ValidationError
 
+from ziro.core.safepath import which_on_path
 from ziro.hooks.models import (
     HONORED_VERBS, TOOL_EVENTS, CcHandler, HookContext, HookDecision, HookEvent, HooksConfig, HookSpec, is_http_url,
 )
@@ -787,7 +788,7 @@ def _feed(stream: IO[bytes], data: bytes) -> None:
 
 
 def _powershell(command: str) -> list[str] | None:
-    exe = shutil.which("pwsh") or shutil.which("powershell")
+    exe = which_on_path("pwsh") or which_on_path("powershell")
     return [exe, "-NoProfile", "-NonInteractive", "-Command", command] if exe else None
 
 
@@ -825,7 +826,8 @@ def _command_argv(spec: HookSpec, ctx: HookContext, h: CcHandler) -> list[str] |
                                       user_config=argv_values(pid) if pid else None, allow_sensitive=True)
 
         command = expand(h.command)
-        return [shutil.which(command) or command, *(expand(a) for a in h.args)]
+        found = shutil.which(command) if os.path.dirname(command) else which_on_path(command)
+        return [found or command, *(expand(a) for a in h.args)]
     if h.shell != "powershell":
         from ziro.tools.shell import bash_arg
 

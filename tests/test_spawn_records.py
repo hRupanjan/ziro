@@ -150,9 +150,9 @@ async def test_delete_root_removes_records_before_checkpoints(tmp_path, monkeypa
         for thread in (root, child):
             await cp.aput({"configurable": {"thread_id": thread, "checkpoint_ns": ""}}, empty_checkpoint(),
                           {"source": "input", "step": 0, "parents": {}}, {})
-        from ziro.core.paths import resolve_workspace_data_dir
+        from ziro.core.paths import data_identity, resolve_workspace_data_dir
 
-        await cp.spawn_records.put(_record(root, data_dir=str(resolve_workspace_data_dir()), status="done"))
+        await cp.spawn_records.put(_record(root, data_dir=data_identity(), status="done"))
         seen: list[bool] = []
         real = cp.spawn_records.delete_root
 

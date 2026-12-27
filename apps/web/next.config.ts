@@ -10,6 +10,8 @@ const nextConfig: NextConfig = {
       // matching page instead of dumping the reader on the docs home page.
       { source: "/docs", destination: DOCS, permanent: true },
       { source: "/docs/:path*", destination: `${DOCS}/:path*`, permanent: true },
+      // The docs site generates these from its pages.
+      { source: "/:file(llms\\.txt|llms-full\\.txt)", destination: `${DOCS}/:file`, permanent: false },
     ];
   },
 

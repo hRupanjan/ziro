@@ -2,7 +2,7 @@
 # Multi-agent manifest.
 #
 # Plug-and-play is per-agent: each agent has its own `enabled` flag in its
-# meta.yaml (toggle with `python manage_agents.py enable|disable <id>`). A
+# settings.yaml (toggle with `ziro agents enable|disable <id>`). A
 # disabled agent is hidden from the picker and cannot be selected.
 #
 # default: agent_id used when none is given (CLI without --agent, or chat_once).

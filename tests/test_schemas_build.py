@@ -33,7 +33,7 @@ def test_agent_settings_has_every_section() -> None:
 
 
 def test_layer_settings_sections() -> None:
-    assert set(LayerSettings.model_fields) == {"resources", "security", "skills", "mcp"}
+    assert set(LayerSettings.model_fields) == {"resources", "security", "skills", "mcp", "data"}
 
 
 def test_schema_set(schemas: dict[str, dict]) -> None:

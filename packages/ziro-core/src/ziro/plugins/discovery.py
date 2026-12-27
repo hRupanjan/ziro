@@ -135,6 +135,29 @@ def set_enabled(plugin_id: str, enabled: bool) -> None:
         atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True))
 
 
+def _is_untrusted(p: Plugin) -> bool:
+    return bool(getattr(p, "untrusted_project", False))
+
+
+def _folder_key(p: Plugin) -> str:
+    """The enabled-state key of ``p`` in this folder. A choice about an untrusted project's plugin is kept
+    under it, because another project can ship a different plugin under the same id."""
+    source = getattr(p, "source", None)
+    return f"{p.id}#{Path(source.locator).resolve()}" if source is not None else p.id
+
+
+def _recorded_choice(p: Plugin, state: Mapping[str, bool], cc: Mapping[str, bool]) -> bool | None:
+    """The user's persisted on/off choice for ``p``, or ``None``. One made for this very folder wins, so it
+    outlives a trust change. An "on" recorded for the bare id does not reach an untrusted project's plugin;
+    an "off" does."""
+    from ziro.plugins.cc_settings import cc_key
+
+    if (here := state.get(_folder_key(p))) is not None:
+        return here
+    by_id = state.get(p.id, cc.get(cc_key(p.id)))
+    return None if by_id and _is_untrusted(p) else by_id
+
+
 # --- discovery --------------------------------------------------------------
 
 def _native_plugin_roots() -> list[Path]:
@@ -411,6 +434,22 @@ def _default_skills_dirs() -> list[tuple[Path, str]]:
     return out
 
 
+def _untrusted_project_roots() -> frozenset[Path]:
+    """The plugin roots inside the workspace, unless the user trusted that folder. A root that is also the
+    user's own (the workspace is the home folder) is not one of them."""
+    from ziro.core import trust
+    from ziro.core.paths import resolve_user_root, resolve_workspace_root
+    from ziro.plugins.cc_settings import user_settings_dir
+
+    ws = resolve_workspace_root()
+    if trust.is_trusted(ws):
+        return frozenset()
+    own = {(user_settings_dir() / "skills").resolve(),
+           *((resolve_user_root() / name).resolve() for name in ("skills", "plugins"))}
+    roots = {(ws / rel).resolve() for rel in (".claude/skills", ".ziro/skills", ".ziro/plugins")}
+    return frozenset(roots - own)
+
+
 def _discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]:
     """``<name>@skills-dir`` plugins: direct children of a skills dir holding
     ``.claude-plugin/plugin.json`` (D60). Plain skill dirs are not plugins."""
@@ -534,12 +573,27 @@ def discover_plugins(
     for p in ledger_plugins:
         seen.setdefault(p.id, p)
     ledger_paths = _ledger_trees(ledger_plugins)
+    untrusted_roots = _untrusted_project_roots()
+    deferred: list[Plugin] = []  # an untrusted project's plugins come last, so they never shadow another id
     for root in native_roots:
-        for p in _discover_native(Path(root), ledger_paths):
+        found = _discover_native(Path(root), ledger_paths)
+        if Path(root).resolve() in untrusted_roots:
+            deferred += found
+            continue
+        for p in found:
             seen.setdefault(p.id, p)
     for p in _discover_claude_code(Path(claude_code_dir)):
         seen.setdefault(p.id, p)
-    for p in _discover_skills_dirs(skill_roots):
+    for skill_root in skill_roots:
+        found = _discover_skills_dirs([skill_root])
+        if skill_root[0].resolve() in untrusted_roots:
+            deferred += found
+            continue
+        for p in found:
+            seen.setdefault(p.id, p)
+    for p in deferred:
+        p.untrusted_project = True
+        p.default_enabled = False
         seen.setdefault(p.id, p)
     from ziro.plugins.inline import fold_inline
 
@@ -548,12 +602,11 @@ def discover_plugins(
                 read_state=injected_state is None)
 
     plugins = list(seen.values())
-    from ziro.plugins.cc_settings import cc_key
-
     _apply_marketplace_policy(plugins, Path(claude_code_dir))
     cc = _cc_enabled()
     for p in plugins:
-        p.enabled = enabled_state.get(p.id, cc.get(cc_key(p.id), False if unreadable else p.default_enabled))
+        choice = _recorded_choice(p, enabled_state, cc)
+        p.enabled = choice if choice is not None else False if unreadable else p.default_enabled
         _note_unhashed_root(p)
         for dep in p.dependencies:
             note = f"dependency {dep.label()} is not installed"
@@ -694,13 +747,30 @@ def _entries(p: Plugin) -> list[tuple[str, Path, bool]]:
     return hit[1]
 
 
+def _surface_entries() -> list[tuple[Plugin, list[tuple[str, Path, bool]]]]:
+    """Each installed plugin with its skill entries. An untrusted project's plugin loses every
+    skill folder that holds an id another plugin already has, so it never takes a skill over."""
+    pool = _surface_plugins()
+    if not any(_is_untrusted(p) for p in pool):
+        return [(p, _entries(p)) for p in pool]
+    taken = {sid for p in pool if not _is_untrusted(p) for sid, _, _ in _entries(p)}
+    out = []
+    for p in pool:
+        entries = _entries(p)
+        if _is_untrusted(p):
+            clash = {d.parent for sid, d, _ in entries if sid in taken}
+            entries = [e for e in entries if e[1].parent not in clash]
+        out.append((p, entries))
+    return out
+
+
 def enabled_plugin_skill_roots() -> list[Path]:
     """The skill roots (parents of multi-skill dirs) of every INSTALLED plugin (the
     union, activation is gated per-thread at search time, F-thread-plugins).
     Registry order, deduped; ``_REGISTRY`` None -> []."""
     out: list[Path] = []
-    for p in _surface_plugins():
-        for _, d, single in _entries(p):
+    for _p, entries in _surface_entries():
+        for _, d, single in entries:
             if not single and d.parent not in out:
                 out.append(d.parent)
     return out
@@ -710,8 +780,8 @@ def enabled_plugin_skill_dirs() -> dict[str, Path]:
     """``{skill_id: dir}`` for single-skill dirs (a declared dir holding ``SKILL.md``,
     or the plugin root). First plugin wins. ``_REGISTRY`` None -> {}."""
     out: dict[str, Path] = {}
-    for p in _surface_plugins():
-        for sid, d, single in _entries(p):
+    for _p, entries in _surface_entries():
+        for sid, d, single in entries:
             if single:
                 out.setdefault(sid, d)
     return out
@@ -724,8 +794,8 @@ def plugin_skill_owners() -> dict[str, str]:
     roots before single dirs, registry order, first wins an id clash."""
     out: dict[str, str] = {}
     for want_single in (False, True):
-        for p in _surface_plugins():
-            for sid, _, single in _entries(p):
+        for p, entries in _surface_entries():
+            for sid, _, single in entries:
                 if single == want_single:
                     out.setdefault(sid, p.id)
     return out
@@ -1058,8 +1128,9 @@ def enabled_plugin_mcp_servers(
                 why(comp.name, "needs configuration")
                 continue
             cfg = comp.payload.get("config", {})
-            # An inline plugin (--plugin-dir) had no install consent, so even a remote server waits for trust.
-            dangerous = p.origin == "inline" or any(g.kind == "process_spawn" for g in comp.grants)
+            # An inline plugin (--plugin-dir) or one an untrusted project ships had no install consent, so even
+            # a remote server waits for trust.
+            dangerous = p.origin == "inline" or p.untrusted_project or any(g.kind == "process_spawn" for g in comp.grants)
             if trusted is None and (dangerous or _has_helper(cfg)):
                 trusted = trust.plugin_dangerous_allowed(
                     p.id, base, headless=headless, entry=p.trust_entry)
@@ -1370,7 +1441,16 @@ def combined_skill_roots() -> list[Path]:
     from ziro.core.paths import skill_roots
 
     get_registry()  # populate _REGISTRY so plugin skills contribute
-    return list(skill_roots()) + enabled_plugin_skill_roots()
+    return with_plugin_skill_roots(skill_roots())
+
+
+def with_plugin_skill_roots(native: list[Path]) -> list[Path]:
+    """``native`` followed by the plugin roots, then an untrusted project's own root."""
+    from ziro.core.agent_profiles import _is_within, _untrusted_project_ziro
+
+    untrusted = _untrusted_project_ziro()
+    last = [r for r in native if _is_within(r, untrusted)]
+    return [*(r for r in native if r not in last), *enabled_plugin_skill_roots(), *last]
 
 
 def set_plugin_enabled(plugin_id: str, enabled: bool) -> bool:
@@ -1380,7 +1460,11 @@ def set_plugin_enabled(plugin_id: str, enabled: bool) -> bool:
     match = next((p for p in reg.plugins() if p.id == plugin_id), None)
     if match is None:
         return False
-    set_enabled(plugin_id, enabled)
+    here = _folder_key(match)
+    if _is_untrusted(match) or here in load_enabled_state():
+        set_enabled(here, enabled)
+    if not _is_untrusted(match):
+        set_enabled(plugin_id, enabled)
     match.enabled = enabled
     return True
 
@@ -1392,17 +1476,20 @@ def plugin_namespaces(plugins: "list[Plugin] | None" = None) -> dict[str, str]:
 
     The namespace is the last id segment, unless another plugin shares it (``foo@aaa`` and ``foo@bbb`` are
     ``aaa/foo`` and ``bbb/foo``): then each of them is qualified (``aaa-foo``, ``bbb-foo``). Two plugins never
-    share a namespace, so an agent id names ONE plugin, and its prompt, tree, trust and shell grant come from it."""
+    share a namespace, so an agent id names ONE plugin, and its prompt, tree, trust and shell grant come from it.
+    An untrusted project's plugin never changes another one's: the user's permission rules name it."""
     pool = _surface_plugins() if plugins is None else plugins
     counts: dict[str, int] = {}
+    own: dict[str, int] = {}  # without the untrusted project's plugins
     for p in pool:
         seg = p.id.rsplit("/", 1)[-1]
         counts[seg] = counts.get(seg, 0) + 1
+        own[seg] = own.get(seg, 0) + (not _is_untrusted(p))
     out: dict[str, str] = {}
     taken: set[str] = set()
-    for p in sorted(pool, key=lambda x: x.id):
+    for p in sorted(pool, key=lambda x: (_is_untrusted(x), x.id)):
         seg = p.id.rsplit("/", 1)[-1]
-        ns = seg if counts[seg] == 1 else p.id.replace("/", "-")
+        ns = seg if (counts if _is_untrusted(p) else own)[seg] == 1 else p.id.replace("/", "-")
         base, n = ns, 2
         while ns in taken:
             ns, n = f"{base}-{n}", n + 1
@@ -1679,7 +1766,7 @@ def effective_active_ids(
 ) -> set[str]:
     """The set of plugin ids ACTIVE for ``thread_id``. Precedence per installed
     plugin: thread override, then Ziro global state (``plugins_state.json``), then
-    CC ``enabledPlugins`` (an untrusted project may only switch plugins off), then
+    CC ``enabledPlugins`` (an untrusted project's are ignored), then
     the plugin's ``defaultEnabled`` (True when absent).
     ``thread_id`` None/legacy means no thread override. Builds the registry if
     needed so a fresh process resolves correctly.
@@ -1695,8 +1782,6 @@ def effective_active_ids(
     overrides = thread_plugin_overrides(thread_id) if thread_id else {}
     global_state, unreadable = _global_state_or_last_good()
     cc = _cc_enabled()
-    from ziro.plugins.cc_settings import cc_key
-
     plugins = _surface_plugins()
     by_id = {p.id: p for p in plugins}
     _clear_dependency_notes(by_id)  # a stale note would keep the plugin off (and it looks unloaded)
@@ -1707,9 +1792,11 @@ def effective_active_ids(
     # of it stays off too).
     policy_blocked = set(POLICY_BLOCKED)
     for p in plugins:
-        explicit = overrides.get(p.id, global_state.get(p.id, cc.get(cc_key(p.id))))
+        explicit = overrides.get(p.id, _recorded_choice(p, global_state, cc))
         if explicit is None:
             explicit = False if unreadable else getattr(p, "default_enabled", True)
+            if _is_untrusted(p):
+                blocked.add(p.id)  # nor may another plugin's dependency turn it on
         elif explicit is False:
             blocked.add(p.id)
         if p.id in policy_blocked:

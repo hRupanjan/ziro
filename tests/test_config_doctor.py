@@ -115,7 +115,7 @@ def test_split_file_and_shadowing(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert {(i.severity, i.path) for i in split} == {("error", "enabeld"), ("warning", "")}
     assert any(i.effect == E.SHADOWED for i in split)
     ws = [i for i in issues if i.file.endswith("websearch_policy.yaml")]
-    assert [(i.path, i.effect) for i in ws] == [("enabled", E.FAILS)]
+    assert {(i.path, i.effect) for i in ws} == {("enabled", E.UNTRUSTED), ("", E.UNTRUSTED)}
 
 
 def test_layer_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -132,8 +132,8 @@ def test_layer_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _project(tmp_path, monkeypatch, {"agents/registry.yaml": "default: nope\n"})
-    (i,) = _mine(root)
-    assert (i.severity, i.path, i.effect) == ("warning", "default", E.REGISTRY_FALLBACK)
+    assert [(i.severity, i.path, i.effect) for i in _mine(root)] == [
+        ("warning", "default", E.UNTRUSTED), ("warning", "default", E.REGISTRY_FALLBACK)]
     root2 = _project(tmp_path / "two", monkeypatch, {"agents/registry.yaml": "default: 7\n"})
     errs = [i for i in _mine(root2) if i.severity == "error"]
     assert [(i.path, i.effect) for i in errs] == [("default", E.REGISTRY_DEFAULT)]
@@ -175,7 +175,8 @@ def test_untrusted_subagent_keys_warn(tmp_path: Path, monkeypatch: pytest.Monkey
     got = {p.removeprefix(prefix): i.effect for p, i in _by_path(_mine(root)).items() if i.severity == "warning"}
     narrow = dict.fromkeys(["max_depth", "max_spawns_per_thread", "allowed_children", "denylist", "enabled",
                             "timeout_s"], E.narrow_only(None))
-    assert got == {"routing": E.UNTRUSTED, "model_defaults": E.UNTRUSTED, **narrow}
+    assert got == {"routing": E.UNTRUSTED, "model_defaults": E.UNTRUSTED,
+                   "transcript_max_chars": E.UNTRUSTED, **narrow}
     trust.record_trust(root)
     assert not [i for i in _mine(root) if i.severity == "warning"]
 

@@ -443,6 +443,8 @@ class ResumeTurnModal(QueueModal):
             yield Static(markup_escape(self.req.reason), id="reason")
             for call in self.req.payload.get("finished_calls", []):
                 yield Static(markup_escape(str(call)), classes="resume-call")
+            for call in self.req.payload.get("pending_calls", []):
+                yield Static(markup_escape(f"not finished: {call}"), classes="resume-call")
             with Horizontal(classes="modal-actions"):
                 yield Button("Leave it", id="opt-leave", variant="default")
                 yield Button("Continue", id="opt-continue", variant="primary")

@@ -451,7 +451,7 @@ def test_prompt_hook_ok_true_allows(plug, monkeypatch):
 def test_prompt_hook_without_provider_uses_the_default(plug, monkeypatch):
     calls = {}
     _fake_llm(monkeypatch, '{"ok": true}', calls)
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     _stop(plug)
     assert calls["provider"] == "openrouter"
 

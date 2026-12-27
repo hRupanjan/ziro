@@ -799,7 +799,7 @@ def test_switch_thread_no_rebuild_when_resolved_pair_unchanged(monkeypatch):
     agent's current default pair (F: switch_thread light rebind). When that
     resolved pair equals the session's current pair, it's a config-only swap —
     no llm/graph rebuild (mirrors TurnRunner.switch_thread's no-op branch)."""
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     monkeypatch.setattr(
         "ziro.core.config.compatible_model", lambda pinned, provider: "default/model"
     )

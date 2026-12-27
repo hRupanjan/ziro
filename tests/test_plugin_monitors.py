@@ -14,7 +14,7 @@ from ziro.plugins.models import Plugin, PluginComponent, PluginSource
 from ziro.plugins.registry import PluginRegistry
 
 
-from tests.monitor_support import _alive, _bash_or_skip, _cfg, _py, _setup, _wait  # noqa: F401
+from tests.monitor_support import _alive, _bash_or_skip, _cfg, _no_command_rules, _py, _setup, _wait  # noqa: F401
 
 
 

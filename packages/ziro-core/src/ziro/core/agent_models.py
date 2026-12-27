@@ -79,7 +79,7 @@ class MetaConfig(BaseModel):
         "Unset uses the provider's default model from the environment.",
     )
     provider: _OptionalText = Field(
-        default=None, description="LLM provider id. Unset uses ZIRO_LLM_PROVIDER, else openrouter."
+        default=None, description="LLM provider id. Unset uses ZIRO_LLM_PROVIDER, else the first provider with an API key."
     )
     reasoning_effort: _OptionalText = Field(
         default=None,

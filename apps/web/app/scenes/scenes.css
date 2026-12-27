@@ -1,0 +1,198 @@
+/* The instrument. Shared by the page and the social image, so sizes are either
+   SVG user units or em, never viewport units.
+   Colour has a job: neon is the agent and what it is allowed to do, bone is your
+   rules, muted is everything standing by. */
+
+.art {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.art .seg,
+.art .hit,
+.art .ripple,
+.art .gate-halo,
+.art .trail,
+.art .tether {
+  fill: none;
+  stroke-linecap: butt;
+}
+
+.core-z { fill: var(--neon); }
+
+.ring-gate .seg { stroke: var(--bone); stroke-width: 6; }
+.ring-wall .seg { stroke: var(--bone); stroke-width: 1.4; opacity: 0.75; }
+.ring-gate[data-dim] { opacity: 0.3; }
+.ring-wall[data-dim] { opacity: 0.22; }
+
+.chip-box { fill: var(--neon); stroke: var(--neon); stroke-width: 2; }
+.chip-text {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 21px;
+  font-weight: 500;
+  fill: var(--ink);
+}
+
+.gate-halo { stroke: var(--neon); stroke-width: 9; opacity: 0; }
+/* A waiting call is an outline. Allowed, it fills with the agent's colour. */
+.call-wait .chip-box { fill: var(--ink); stroke: var(--bone); }
+.call-wait .chip-text { fill: var(--bone); }
+
+.place {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 21px;
+  fill: var(--muted);
+}
+.trail { stroke: var(--muted); stroke-width: 2; stroke-dasharray: 2 9; stroke-linecap: round; opacity: 0.8; }
+.trail-ok { stroke: var(--neon); }
+.hit { stroke: var(--bone); stroke-width: 18; }
+.ripple { stroke: var(--bone); stroke-width: 3; opacity: 0; }
+.bullet circle { fill: var(--ink); stroke: var(--bone); stroke-width: 2.5; }
+.bullet path { stroke: var(--bone); stroke-width: 3; stroke-linecap: round; }
+
+.tether { stroke: var(--neon); stroke-width: 2; opacity: 0.6; }
+.helper-ring { fill: var(--ink-raised); stroke: var(--ink-line); stroke-width: 5; }
+.helper-spin path { fill: none; stroke: var(--bone); stroke-width: 5; }
+.helper-spin { opacity: 0; }
+.helper-done { fill: none; stroke: var(--neon); stroke-width: 5; }
+.helper .chip-text { fill: var(--bone); font-size: 20px; }
+.job { fill: var(--neon); opacity: 0; }
+
+.sweep { opacity: 0; }
+.sweep path { fill: var(--bone); opacity: 0.09; }
+.tool { fill: var(--bone); opacity: 0.28; }
+.tool-hole { fill: none; stroke: var(--neon); stroke-width: 2; stroke-dasharray: 3 5; }
+
+/* ---------- panels: what the terminal says while it happens ---------- */
+
+.panel {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 1em;
+  line-height: 1.65;
+  text-align: left;
+  color: var(--bone);
+  background: var(--ink-raised);
+  border: 1px solid var(--ink-line);
+  border-radius: 6px;
+  padding: 0.85em 1.1em;
+}
+.panel p, .panel pre { margin: 0; font: inherit; }
+.panel-title { color: var(--muted); }
+.panel-title b { color: var(--bone); font-weight: 500; }
+.panel .k { font-style: normal; color: var(--neon); }
+.yl { display: block; white-space: pre; }
+.panel-rules .panel-title { margin-bottom: 0.3em; }
+
+.log { display: flex; justify-content: space-between; gap: 1.2em; white-space: nowrap; }
+.log > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.log-sub > span:first-child { padding-left: 1.2em; color: var(--muted); }
+.log-out { color: var(--muted); }
+.log-out[data-state="ok"] { color: var(--neon); }
+.log-out[data-state="no"] { color: var(--bone); }
+
+.choices { display: flex; flex-wrap: wrap; gap: 0.5em; margin-top: 0.7em; }
+.choice {
+  appearance: none;
+  font: inherit;
+  color: var(--bone);
+  background: var(--ink);
+  border: 1px solid #4a504c;
+  border-radius: 4px;
+  padding: 0.35em 0.9em;
+  cursor: pointer;
+}
+.choice:first-child { background: var(--neon); border-color: var(--neon); color: var(--ink); }
+.verdict { min-height: 1.65em; margin-top: 0.5em !important; color: var(--muted); }
+
+/* ---------- the terminal ---------- */
+
+.tui {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 1em;
+  color: var(--bone);
+  background: var(--ink-raised);
+  border: 1px solid var(--ink-line);
+  border-radius: 8px;
+  overflow: hidden;
+  text-align: left;
+}
+.tui p { margin: 0; }
+.tui .k { font-style: normal; color: var(--neon); }
+.tui-bar {
+  display: flex;
+  align-items: center;
+  gap: 1.1em;
+  padding: 0.75em 1.2em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--ink-line);
+}
+.tui-bar b { color: var(--bone); font-weight: 500; }
+.tui-dot { width: 0.65em; height: 0.65em; border-radius: 50%; background: var(--neon); }
+.tui-model { margin-left: auto; }
+.tui-body { padding: 1.4em 1.4em 1.6em; }
+
+/* Every row is 3em tall, so the rails can be placed without measuring. */
+.lanes { --row: 3em; --lane: 42%; position: relative; height: calc(var(--row) * 6); }
+.tui-row { height: 3em; line-height: 3em; white-space: nowrap; }
+.lanes .tui-row { position: absolute; padding-left: 1.9em; }
+.la { left: 0; }
+.lb { left: var(--lane); }
+.r1 { top: 0; }
+.r2 { top: var(--row); }
+.r4 { top: calc(var(--row) * 3); }
+.r5 { top: calc(var(--row) * 4); }
+.r6 { top: calc(var(--row) * 5); }
+.node {
+  position: absolute;
+  left: 0.15em;
+  top: 1.13em;
+  width: 0.74em;
+  height: 0.74em;
+  border-radius: 50%;
+  background: var(--neon);
+}
+.rail { position: absolute; width: 2px; background: var(--neon); }
+.rail-a { left: calc(0.52em - 1px); top: 1.5em; height: 3em; }
+.rail-ghost { left: calc(0.52em - 1px); top: 4.5em; height: 9em; background: var(--ink-line); }
+.rail-b { left: calc(var(--lane) + 0.52em - 1px); top: 10.5em; height: 6em; }
+.rail-bend { position: absolute; left: 0.52em; top: 4.5em; width: var(--lane); height: 6em; overflow: visible; }
+.rail-bend path { fill: none; stroke: var(--neon); stroke-width: 2; }
+.ghost { color: var(--muted); opacity: 0.4; text-decoration: line-through; }
+.ghost .node { background: var(--ink-raised); border: 2px solid var(--muted); }
+.tui-answer { color: var(--neon); }
+.node-end { box-shadow: 0 0 0 0.3em rgb(196 240 60 / 0.2); }
+.tui-input { padding: 0.9em 1.4em; border-top: 1px solid var(--ink-line); white-space: nowrap; }
+.tui-caret { display: inline-block; width: 0.55em; height: 1.15em; margin-left: 0.2em; background: var(--neon); vertical-align: -0.2em; }
+
+/* ---------- the gimbal ---------- */
+
+/* 1em = 1% of the stage width, set by whoever places it. */
+.gimbal { position: absolute; inset: 0; perspective: 190em; pointer-events: none; }
+.g-tilt, .g-ring, .g-core { position: absolute; transform-style: preserve-3d; }
+.g-tilt { inset: 0; }
+.g-ring { left: 50%; top: 50%; }
+.g-ring svg, .g-core svg { position: absolute; inset: 0; width: 100%; height: 100%; backface-visibility: visible; }
+.g-outer { width: 83em; height: 83em; margin: -41.5em; }
+.g-mid { width: 74em; height: 74em; margin: -37em; transform: rotate(var(--z, 34deg)) rotateX(var(--x, 54deg)) rotate(var(--spin, 0deg)) scale(var(--k, 1)); }
+.g-inner { width: 65em; height: 65em; margin: -32.5em; transform: rotate(var(--z, -26deg)) rotateX(var(--x, 62deg)) rotate(var(--spin, 0deg)) scale(var(--k, 1)); }
+.g-ring svg:nth-child(1) { transform: translateZ(-0.9em); }
+.g-ring svg:nth-child(1) .rf-edge { stroke-opacity: 0.3; }
+.g-ring svg:nth-child(2) { transform: translateZ(-0.3em); }
+.g-ring svg:nth-child(3) { transform: translateZ(0.3em); }
+.g-ring svg:nth-child(4) { transform: translateZ(0.9em); }
+.rf-band { fill: none; stroke: url(#lit); }
+.rf-side { fill: none; stroke: #262b27; }
+.rf-edge { fill: none; stroke: var(--bone); stroke-width: 0.8; }
+.rf-edge-in { stroke-opacity: 0.55; }
+.rf-ticks { fill: none; stroke: var(--bone); stroke-width: 0.45; stroke-opacity: 0.6; }
+.rf-pin { fill: var(--neon); }
+.g-outer .rf-edge, .g-outer .rf-ticks { stroke: var(--muted); }
+.g-core { left: 50%; top: 50%; width: 34em; height: 29.47em; margin: -14.73em -17em; }
+.g-core path { fill: #7d9b22; }
+.g-core svg:nth-child(1) { transform: translateZ(-2.4em); }
+.g-core svg:nth-child(2) { transform: translateZ(-0.8em); }
+.g-core svg:nth-child(3) { transform: translateZ(0.8em); }
+.g-core svg:nth-child(4) { transform: translateZ(2.4em); }
+.g-core svg:nth-child(4) path { fill: var(--neon); }

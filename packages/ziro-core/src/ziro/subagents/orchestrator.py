@@ -496,14 +496,14 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
                 # agent_node substituted a canned reply; say why the model gave none.
                 line += f" [model fallback: {fallback or 'empty response'}]"
             rendered.append(line)
-        from ziro.core.paths import resolve_workspace_data_dir
+        from ziro.core.paths import data_identity
 
         store.put(
             ("subagent_runs", parent_thread),
             run_id,
             # data_dir: the store is per user, threads per workspace; a thread delete drops only its own runs
             {"agent_id": agent_id, "run_id": run_id, "transcript": "\n".join(rendered),
-             "data_dir": str(resolve_workspace_data_dir())},
+             "data_dir": data_identity()},
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("subagent transcript persist failed for {}: {}", run_id, exc)
@@ -705,11 +705,11 @@ def _record_fields(
     depth: int, attempt: int, model: str, provider: str, route: "Route | None", effort: str | None,
     fmt: dict[str, object] | None, child_config: "RunnableConfig", ceiling_rights: set[str], session_id: str | None,
 ) -> dict[str, object]:
-    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import data_identity
 
     conf = cast("dict[str, object]", child_config["configurable"])
     return {
-        "data_dir": str(resolve_workspace_data_dir()), "user_id": str(cfg.get("user_id", "default")),
+        "data_dir": data_identity(), "user_id": str(cfg.get("user_id", "default")),
         "session_id": session_id, "root_thread": str(cfg.get("root_thread", parent_thread)),
         "parent_thread": parent_thread, "parent_ai_message_id": call["ai"], "parent_position": call["pos"],
         "task_index": call["index"], "parent_agent_id": cfg.get("agent_id"), "agent_id": agent_id, "task": task,
@@ -979,7 +979,8 @@ async def run_subagent(
     route = route or cfg.get("route")
     # A parent-chosen route (already validated by the spawn tool) moves the child
     # to that instance and runs the model the check saw.
-    active_provider = route.instance if route is not None else (cfg.get("provider") or get_default_provider())
+    active_provider = route.instance if route is not None else (
+        cfg.get("provider") or get_default_provider(getattr(spawn_ctx, "secret_store", None)))
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
     # F45 phase 5: an SDK-supplied prebuilt graph runs in place of a ziro-compiled one. Depth, caps,
     # allowlist and the ceiling still apply; the graph is bound already, so it has one candidate and no model.
@@ -1084,6 +1085,14 @@ async def run_subagent(
         durable_grants=load_parent_durable_grants(spawn_ctx.store, config, spawn_ctx.ceiling),
         session_grants=frozenset(session_grants),
     )
+    from ziro.permissions.commands import PARENT_COMMANDS_KEY, child_command_rules
+    from ziro.permissions.mode import child_mode_keys, resolve_spec
+
+    # The parent's command rules bind the child's shell too, so delegating is no way round them.
+    parent_spec = resolve_spec(config, spawn_ctx.ceiling.modes_config)
+    command_rules = child_command_rules(spawn_ctx.ceiling.policy, parent_spec, cfg)
+    if compiled is not None and command_rules:  # a foreign graph would not read them: no shell for it
+        withheld_rights |= {q for q in parent_rights if q.endswith(":run_shell")}
     ceiling_rights = parent_rights - withheld_rights
     # D87: a `#` run's disallowed-tools bind spawned children (and their descendants) too.
     turn_exclude = list(cfg.get("turn_exclude_tools") or [])
@@ -1132,11 +1141,9 @@ async def run_subagent(
     code_hooks = getattr(spawn_ctx.runner, "code_hooks", ())
     active_ids = frozenset(_parent_active_ids(cfg))
     file_stop = _file_stop_runner(child_profile)
-    from ziro.permissions.mode import child_mode_keys, resolve_spec
-
     # 8.1: the child's mode is the parent's RESOLVED one (custom rules included) unless its file says otherwise
     child_modes = child_mode_keys(
-        resolve_spec(config, spawn_ctx.ceiling.modes_config), getattr(child_profile, "permission_mode", None),
+        parent_spec, getattr(child_profile, "permission_mode", None),
         untrusted=bool(getattr(child_profile, "untrusted_project", False)))
     if spawn_ctx.runner is not None:
         try:
@@ -1205,6 +1212,7 @@ async def run_subagent(
                 "skill_library": skill_lib,
                 "plugins_headless": cfg.get("plugins_headless", True),
                 **child_modes,
+                **({PARENT_COMMANDS_KEY: command_rules} if command_rules else {}),
                 **({"plugin_gate": cfg["plugin_gate"]} if cfg.get("plugin_gate") is not None else {}),
                 **({"turn_exclude_tools": turn_exclude} if turn_exclude else {}),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active
@@ -1422,6 +1430,12 @@ async def _run_recovered(
     skill_lib = _child_skill_library(root_cfg, spawn_ctx, profile)
     if getattr(profile, "untrusted_project", False) and conf.get("child_mode"):
         conf["child_mode_untrusted"] = True  # the project's trust NOW decides, not what it was when the child started
+    from ziro.permissions.commands import PARENT_COMMANDS_KEY, child_command_rules
+    from ziro.permissions.mode import resolve_spec
+
+    # The rules it was spawned under, plus the recovering agent's own as they are now.
+    if rules := child_command_rules(spawn_ctx.ceiling.policy, resolve_spec(config, spawn_ctx.ceiling.modes_config), conf):
+        conf[PARENT_COMMANDS_KEY] = rules
     conf.update({
         "memory_write_kinds": kinds_from(conf.get("memory_write_kinds")), "skill_library": skill_lib,
         "_wait_clock": wait_clock, CHILD_TOOL_RAN_KEY: tool_ran, OWNS_KEY: durable.owns,
@@ -1495,7 +1509,7 @@ async def mark_detached(spawn_ctx: SpawnContext, run_id: str) -> None:
 async def orphaned_children(spawn_ctx: SpawnContext, root_thread: str, user_id: str) -> list[dict[str, object]]:
     """The root's ``running`` children that no live process holds: lease expired or owner provably dead
     (never this process's own), deepest first. Scoped to this workspace and user."""
-    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import data_identity
     from ziro.subagents.leases import OwnerId, keeper_for, owner_is_dead
 
     records = _records(spawn_ctx)
@@ -1504,7 +1518,7 @@ async def orphaned_children(spawn_ctx: SpawnContext, root_thread: str, user_id: 
     keeper = keeper_for(records)
     now = time.time()
     orphans = []
-    for row in await records.running_for_root(root_thread, str(resolve_workspace_data_dir()), user_id):
+    for row in await records.running_for_root(root_thread, data_identity(), user_id):
         if row["owner"] == keeper.owner_key:
             continue
         try:

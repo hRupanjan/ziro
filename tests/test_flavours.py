@@ -62,6 +62,8 @@ def test_project_flavour_shadows_bundled(monkeypatch, tmp_path) -> None:
     )
     monkeypatch.setenv("ZIRO_PROJECT", str(proj))
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nouser"))
+    assert ap.get_flavour("research").description != "PROJECT research"  # not until the project is trusted
+    monkeypatch.setenv("ZIRO_TRUST_ALL", "1")
     man = ap.get_flavour("research")
     assert man.description == "PROJECT research"  # project shadows bundled
     assert "myflavour" in ap.list_flavour_names()  # project-only added

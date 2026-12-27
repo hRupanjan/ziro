@@ -64,9 +64,9 @@ python -m ziro_cli.main --user <U> -p "<MSG>" [--json] # F12 headless: one turn 
 python -m ziro_cli.cli.chat_once --user <U> --message <MSG> [--agent <A>] [--json]   # single-shot
 python -m ziro_cli.cli.chat_once --user <U> --agent <A> --message <MSG> --submit     # F13: enqueue bg job
 python -m ziro_cli.cli.chat_once --user <U> --status <JOB_ID|all>                     # F13: poll / list jobs
-python -m ziro_cli.cli.manage_agents list|add|remove|enable|disable|set-default|set-model ...
-python -m ziro_cli.cli.manage_agents add-subagent <A> --tools a,b --namespaces rag --skills x  # → .subagents/<id>.agent.md
-python -m ziro_cli.cli.manage_agents remove-subagent <A>
+ziro agents list|add|remove|enable|disable|set-default|set-model ...
+ziro agents add-subagent <A> --tools a,b --namespaces rag --skills x  # → .subagents/<id>.agent.md
+ziro agents remove-subagent <A>
 python -m ziro_cli.cli.guard_check         # smoke-check the guardrail backends
 ziro plugin list|install|update|remove|enable|disable|info|config ...   # Track J plugins (consent-gated; --yes|--safe; config prompts on a TTY)
 ziro plugin validate <dir> [--strict] [--json]   # read-only check of a plugin or marketplace dir (exit 1 on errors; --strict: warnings too)
@@ -101,6 +101,7 @@ JS/TS (`pnpm-workspace.yaml`+`turbo.json`) are managed independently.
 ```
 apps/docs/                     # @ziro/docs — Mintlify docs (docs.ziro-agent.com); docs.json OWNS the sidebar
 apps/web/                      # @ziro/web — Next.js landing (ziro-agent.com)
+apps/launch-video/             # @ziro/launch-video — hand-drawn launch film (`line/`) + og image; masters stay outside the repo
 packages/ziro-core/src/ziro/   # the Python engine (import pkg `ziro`; uv workspace member, own pyproject/wheel)
 packages/ziro-core/src/ziro/skills/  # bundled SKILL.md files (read by path) + the skills index loader
 packages/ziro-cli/src/ziro_cli/      # the CLI front-end (main.py, tui/, commands/, onboarding/, cli/)
@@ -128,7 +129,14 @@ pyproject.toml                 # virtual workspace root: publishes nothing; dev 
 
 ## Runtime modes (by `DATABASE_URL` env)
 
-- **Dev** (unset): `SqliteStore` (`./data/memories.db`) + `RetainingSqliteSaver` (`./data/checkpoints.db`), FAISS.
+- **Dev** (unset): `SqliteStore` (`./data/memories.db`) + `RetainingSqliteSaver` (`<data dir>/checkpoints.db`), FAISS.
+  The data dir (`paths.resolve_workspace_data_dir`) of a project is `~/.ziro/projects/<key>/data` (`data.location: home`,
+  the default), never `<project>/.ziro/data`: a chat saved in the folder can carry approvals (grants, pending calls, a
+  turn marker, spawn records) and a clone can ship one. `project` keeps it in the folder: from `ZIRO_DATA_LOCATION`
+  (process env only, `env_store._PROCESS_ONLY_ENV`) always, from the user's own `~/.ziro/settings.yaml` only in a
+  trusted folder; a project's settings never set it. Rows saved outside the data dir (spawn records, tool journal,
+  subagent transcripts, leases) are tagged with `paths.data_identity()`, the in-folder path in either mode, so a chat
+  copied home (`ziro/state/chat_copy.py`, the launch question, `ziro config copy-chats`) keeps matching them.
   The saver (`memory/checkpointer.py`, #241) keeps only each turn's end once the next turn starts (resume
   reads the newest row, fork reads turn ends), deletes `<id>::sub::*` with the thread, and sweeps + VACUUMs
   an older DB once (`PRAGMA user_version`). Subagent children run `durability="sync"` for crash recovery and are deleted after the run.
@@ -156,7 +164,8 @@ persona + running compaction summary into the system prompt each call.
   policy files below. Missing file → built-in defaults. Resolution most-specific-first:
   `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → bundled. Per-agent **on/off** (`enabled`),
   **model** (`meta.yaml model`, else `OPENROUTER_MODEL`), **provider** (`meta.yaml provider`, else
-  `ZIRO_LLM_PROVIDER`/`openrouter`).
+  `ZIRO_LLM_PROVIDER`, else the first of openrouter/anthropic/openai with a key; no bundled agent pins one).
+  `ziro agents ...` writes only the user layer (`~/.ziro/agents/<id>/settings.yaml`), never the package.
 - **Consolidated config**: the **bundled agents now ship as one
   `agents/<id>/settings.yaml`** (sections keyed by the file stem minus `_policy`:
   `shell`, `permissions`, `tools`, `meta`, ...). `AgentProfile._section` dual-reads
@@ -167,7 +176,7 @@ persona + running compaction summary into the system prompt each call.
   keys from lower layers), not wholesale replace. Host-resource
   knobs lift to a **layer-root** `settings.yaml`: `resources:` (subagent fan-out,
   job pool, scratch/bg-shell GC - instance wins, per-agent fallback, see
-  `core/resources.py`), a `security:` floor (`fs_deny_paths`, extend-only) and
+  `core/resources.py`), a `security:` floor (`fs_deny_paths`, extend-only: every layer's list adds up) and
   `skills.ref_extensions` (file types `load_skill_ref` may list/read; ignored from an
   untrusted project). MCP
   server defs live in a shared layer-root `mcp.servers` catalog; per-agent `mcp` is
@@ -323,7 +332,18 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
 - **Per-parent policy** `subagent_policy.yaml`: `enabled`, `allowed_children`/`denylist`, `max_depth`
   (default 1), `max_spawns_per_thread`, `enable_parallel`/`max_parallel`, `background`/`timeout_s`/
   `max_background`, `notify_on_completion`/`auto_reinvoke`, `model_defaults[agent][provider]`.
-  From an untrusted project `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`) and
+  From an untrusted project whole sections are ignored (`trust.DANGEROUS_SECTIONS`: anything that can widen
+  permissions, read outside the project, or send data or a key to a URL; `tests/test_untrusted_project_gate.py`
+  makes you classify a new section), its flavours never shadow a user or bundled one, it does not pick the
+  default agent, and the plugins it ships are off (`Plugin.untrusted_project`: even a remote MCP server needs consent;
+  an "on" is stored per folder, `discovery._folder_key`). Its agents, skills and plugin names come last, so they never replace
+  another one, and for an agent the user already has its `meta` is ignored. A config loader given no path returns the
+  defaults: never fall back to a file in the current folder (a cloned repo's root `hooks.yaml` ran that way).
+  `.ziro/data` can come with a clone too. It is read only with `data.location: project` (see Runtime modes), and
+  then nothing read from it may run code: the document index goes through
+  `retriever._IndexUnpickler`, checkpoints through `checkpointer._SERDE` (list a new state class there), and a
+  `threads.json` ziro did not write (`threads_index._seal`) loses its mode, plugin and model choices.
+  `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`, which also covers shell, `tools` and `meta` keys) and
   the limits (`enabled`, depth/spawn/parallel/background caps, `timeout_s`, `auto_reinvoke`,
   `child_recursion_count_default`, `allowed_children` intersect, `denylist` union) only tighten (`trust.NARROW_KEYS`).
   Same for every `resources.*` key (`resources._resource` takes the min with a floor of 1, since `Queue(maxsize=0)` is unbounded, a bool towards off; a non-finite number
@@ -702,7 +722,26 @@ commit asks once per thread under grant key `shell:run_shell#git-commit`. Splitt
 `bash -c`/`python -c` code, `$(...)`, eval and wrappers are classified too; subcommands are an
 ALLOWLIST (unknown = an alias = asks); a `git <subcommand>` word inside any other command asks;
 `checkout <existing local branch>` is safe via `branch_checker` only as a lone command (TOCTOU). Classification runs in `asyncio.to_thread`. The prompt carries `git status` +
-`diff --stat` (or says it is unavailable). `auto` mode skips it. A backstop, not exhaustive. Modules: `models.py`, `policy.py` (`evaluate`), `gate.py` (`check_permission`/
+`diff --stat` (or says it is unavailable). `auto` mode skips it. A backstop, not exhaustive.
+
+**Command rules** (`permissions.commands`, `permissions/commands.py`; off by default, on for `researcher`): `judge()`
+sorts every part of a command line into a category (read, write, delete, install, network, secrets, system, outside,
+other), each mapped to `allow | sandbox | ask_once | ask | deny`; the riskiest part wins, user `rules` match ONE simple
+command. Fixed rules on purpose, not a model. They only TIGHTEN: applied last in `_f06_verdict` (`_command_overlay`), so
+a policy ask/deny and the git overlay stand. `command_verdict()` is the ONE entry point; a new path that starts a shell
+command must call it (today: tool node, `plugins/shell_blocks.py`, `plugins/monitors.py`). A child gets its ancestors' rules
+as plain JSON in `configurable["parent_command_rules"]`; a compiled child with a shell is refused. `ask` is never
+remembered, whatever grant exists; `ask_once` is remembered under `shell:run_shell#command-<category>` in the thread.
+`sandbox` sets `configurable["shell_force_sandbox"]` for that one call, only if the backend is `ready()`; else
+`commands.no_sandbox` decides (`ask_once` by default, `ask`, `allow` = host with no prompt, `deny`; strictest of agent and
+parents; `allow` trips R1). So on Windows, or without `srt`, by default unattended `python -c` and scripts of `researcher` are REFUSED, and its
+plugin monitors with an unknown command do not start. `_Judge.look()` is the ONE check of every path word and
+redirect (share, device, secret, user-denied path) and must never touch a network path. An approval carries a token of
+what was judged (with a hash of the scripts read) and is dropped if
+the command means something else when it runs. `config_doctor` reports a bad key as FAILS (strict models). A backstop, not
+a boundary: spec `docs/superpowers/specs/2026-12-26-command-rules-design.md`.
+
+Modules: `models.py`, `policy.py` (`evaluate`), `gate.py` (`check_permission`/
 `redact_args`), `hook.py`, `store.py` (durable grants), `mode.py` (execution-mode overlay), `validate.py`.
 
 ## HITL interrupts (F06/F07/clarify) — one shared module

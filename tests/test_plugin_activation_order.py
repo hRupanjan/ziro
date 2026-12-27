@@ -55,6 +55,9 @@ def test_project_enabled_plugins(tmp_path, monkeypatch):
     (proj / ".claude" / "settings.json").write_text(json.dumps({"enabledPlugins": {"a@m": False}}), encoding="utf-8")
     monkeypatch.setattr(ccs, "default_project_dir", lambda: proj)
     _reg(_p("m/a"))
+    assert discovery.effective_active_ids(None) == {"m/a"}  # a project the user has not trusted changes nothing
+    monkeypatch.setenv("ZIRO_TRUST_ALL", "1")
+    discovery._cc_cache.clear()
     assert discovery.effective_active_ids(None) == set()
 
 
@@ -181,11 +184,11 @@ def test_trusted_project_true_may_override_user_false(tmp_path, monkeypatch):
     assert discovery.effective_active_ids(None) == {"m/a", "m/b"}
 
 
-def test_project_false_always_disables(tmp_path, monkeypatch):
+def test_project_false_disables_once_trusted(tmp_path, monkeypatch):
     _cc(tmp_path, monkeypatch, {"a@m": True})
     _proj_settings(tmp_path, monkeypatch, {"a@m": False})
     _reg(_p("m/a"))
-    assert discovery.effective_active_ids(None) == set()
+    assert discovery.effective_active_ids(None) == {"m/a"}
     monkeypatch.setenv("ZIRO_TRUST_ALL", "1")
     assert discovery.effective_active_ids(None) == set()
 

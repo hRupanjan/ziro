@@ -3,6 +3,10 @@
 The engine is ``ziro.config_doctor``; this adds the theme check (themes live in
 ``ziro_cli``), the report renderer and the exit code (0 clean or warnings only,
 1 on any error, 2 on a usage error).
+
+``ziro config copy-chats`` copies a project's saved chats from the location that is
+not active (``data.location``) into the one that is; :func:`ask_copy` is the one-time
+question an interactive launch asks after the trust question.
 """
 from __future__ import annotations
 
@@ -91,13 +95,101 @@ def render(report: Report) -> str:
     return "\n".join(lines)
 
 
+def _pick(prompt: str) -> str | None:
+    """``"1"`` or ``"2"``; a bare Enter asks again (a stray key must not answer). None on EOF or Ctrl-C."""
+    while True:
+        try:
+            answer = input(prompt).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if answer in ("1", "2"):
+            return answer
+
+
+def _do_copy(src: Path, dst: Path) -> int:
+    from ziro.state.chat_copy import SETTING_HINT, copy_chats, record_answer
+
+    try:
+        count = copy_chats(src, dst)
+    except Exception as exc:  # noqa: BLE001  OSError, sqlite3.Error: the source is never touched
+        print(f"The copy failed ({exc}); nothing in {src} was changed. Try again with: ziro config copy-chats")
+        return 1
+    record_answer("copied", src)
+    print(f"Copied {count} saved chat{'s' if count != 1 else ''} to {dst}. The originals stay in {src}.")
+    print(SETTING_HINT)
+    return 0
+
+
+def ask_copy() -> None:
+    """Interactive launch only, after the trust question: offer once to copy this project's
+    old in-folder chats home, or print the one line when the other location holds chats."""
+    from ziro.state.chat_copy import COMMAND, notice, pending_offer, record_answer, recorded_answer, titles
+
+    try:
+        offer = pending_offer()
+    except Exception:  # noqa: BLE001  never block a launch on the offer
+        return
+    if offer is None:
+        line = notice() if recorded_answer() != "declined" else None
+        if line:
+            print(line + "\n")
+        return
+    s = "s" if offer.count != 1 else ""
+    print(f"\nFound {offer.count} saved chat{s} in this project's folder ({offer.src}). "
+          "Copy them to your home folder and open them?")
+    for title in titles(offer):
+        print(f'  - "{title}"')
+    print("Only say yes if you made them here: a saved chat can carry approvals.")
+    print("  1) Copy them to my home folder (recommended)\n  2) Not now")
+    choice = _pick("Choose 1 or 2: ")
+    if choice == "1":
+        _do_copy(offer.src, offer.dst)
+    elif choice == "2":
+        record_answer("declined", offer.src)
+        print(f"Not copied. They stay in {offer.src}; to copy them later: {COMMAND}")
+    print()
+
+
+def copy_main(yes: bool) -> int:
+    """``ziro config copy-chats``: the same checks as the launch question, in either direction."""
+    from ziro.state.chat_copy import blocker, new_chats, pair
+
+    found = pair()
+    if found is None:
+        print("Not in a project: run this in a folder with a .ziro folder.", file=sys.stderr)
+        return 2
+    src, dst, root = found
+    reason = blocker(src, dst, root)
+    if reason:
+        print(f"Not copied: {reason}.", file=sys.stderr)
+        return 1
+    count = len(new_chats(src, dst))
+    if not yes:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            print("Pass --yes to copy without a prompt.", file=sys.stderr)
+            return 2
+        print(f"Copy {count} saved chat{'s' if count != 1 else ''} from {src} to {dst}?")
+        print("Only say yes if you made them: a saved chat can carry approvals.")
+        print("  1) Copy them (recommended)\n  2) Not now")
+        if _pick("Choose 1 or 2: ") != "1":
+            print("Not copied.")
+            return 1
+    return _do_copy(src, dst)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ziro config", description="Check Ziro's config files.")
     sub = parser.add_subparsers(dest="command")
     doctor = sub.add_parser("doctor", help="find problems in every config file Ziro reads")
     doctor.add_argument("--json", action="store_true", help="print the report as JSON")
     doctor.add_argument("--project", type=Path, help="check the project at this directory")
+    copy = sub.add_parser("copy-chats", help="copy this project's saved chats from the other location "
+                          "(project folder or home folder) into the one in use")
+    copy.add_argument("--yes", action="store_true", help="copy without asking")
     args = parser.parse_args(argv)
+    if args.command == "copy-chats":
+        return copy_main(args.yes)
     if args.command != "doctor":
         parser.print_usage(sys.stderr)
         return 2

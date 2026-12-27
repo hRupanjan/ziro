@@ -102,7 +102,7 @@ async def test_purge_thread_never_raises(ws, monkeypatch):
 def media(ws, monkeypatch):
     from ziro.io import media_store
 
-    monkeypatch.setattr(media_store, "DATA_DIR", ws / "data")
+    monkeypatch.setattr(media_store, "media_root", lambda: ws / "data" / "media")
     return media_store
 
 

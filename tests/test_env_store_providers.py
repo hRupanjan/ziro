@@ -15,6 +15,7 @@ def user_home(tmp_path, monkeypatch):
     # Clear any keys that might be in the actual environment
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
     return tmp_path / "home"
 
@@ -186,3 +187,37 @@ def test_default_provider_builtin_behavior_unchanged(user_home, monkeypatch):
 
     monkeypatch.setenv("ZIRO_LLM_PROVIDER", "totally-bogus-label")
     assert env_store.default_provider() == "openrouter"
+
+
+def test_default_provider_follows_the_key_that_is_set(monkeypatch):
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.core.config import get_default_provider, missing_provider_key
+
+    for var in ("ZIRO_LLM_PROVIDER", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    assert get_default_provider() == "openrouter"
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    assert get_default_provider() == "openai"
+    # no built-in agent pins a provider, so one key of any provider is enough
+    for agent in ("default", "researcher"):
+        assert get_agent_profile(agent).provider is None
+        assert missing_provider_key(agent) is None
+    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
+    assert get_default_provider() == "openrouter"
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "anthropic")  # an explicit choice always wins
+    assert get_default_provider() == "anthropic"
+
+
+def test_default_provider_reads_only_the_agents_own_store(monkeypatch):
+    from ziro.core.config import get_default_provider
+
+    class Store:
+        def get(self, name):
+            return "x" if name == "ANTHROPIC_API_KEY" else None
+
+        def names(self):
+            return ["ANTHROPIC_API_KEY"]
+
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
+    assert get_default_provider(Store()) == "anthropic"

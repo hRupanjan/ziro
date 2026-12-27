@@ -89,7 +89,6 @@ function Get-ShimBody {
         '@echo off',
         'setlocal',
         "set `"ZIRO_ROOT=$ZiroHome`"",
-        'if defined ZIRO_HOME set "ZIRO_ROOT=%ZIRO_HOME%"',
         'if not exist "%ZIRO_ROOT%\current" goto :broken',
         'set /p ZIRO_VER=<"%ZIRO_ROOT%\current"',
         "set `"ZIRO_EXE=%ZIRO_ROOT%\versions\%ZIRO_VER%\Scripts\$Name.exe`"",

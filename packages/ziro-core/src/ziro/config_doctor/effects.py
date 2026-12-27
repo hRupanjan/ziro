@@ -16,7 +16,7 @@ AGENT_YAML = (
     "meta and persona use lower layers or defaults, plugins are disabled, "
     "and every other section of this agent fails to load."
 )
-LAYER_YAML = "Host settings (resources, security, skills, MCP catalog) fail to load."
+LAYER_YAML = "Host settings (resources, security, skills, MCP catalog, data location) fail to load."
 RESOURCES_FAIL = "Ziro fails when it reads this resource setting."
 REGISTRY_DEFAULT = "Ignored; the default agent is 'default'."
 REGISTRY_FALLBACK = "The first enabled agent is used instead."
@@ -25,6 +25,9 @@ FLAVOUR_AGENT = "Not shown in this flavour."
 OVERLAY_IGNORED = "Overlay ignored."
 OVERLAY_VALUE = "Ignored; the agent's own value applies."
 UNTRUSTED = "Ignored until this project is trusted."
+DATA_PROJECT = ("Ignored; only your own ~/.ziro/settings.yaml or the ZIRO_DATA_LOCATION env var "
+                "can say where chats are saved.")
+DATA_LOCATION = "Chats are saved in your home folder (~/.ziro/projects)."
 
 
 def narrow_only(layer: str | None) -> str:
@@ -61,6 +64,8 @@ def section_effect(section: str, inner: tuple[str | int, ...], *, unknown_key: b
         return PLUGINS_OFF  # strict, unknown keys rejected: the gate fails closed
     if section == "attachments" and inner == ("max_image_bytes",):
         return LEGACY_IMAGE_CAP  # pre-@ key load_attachment_config still honours
+    if section == "permissions" and inner[:1] == ("commands",):
+        return FAILS  # strict: a misspelled rule must not leave a command unguarded
     if unknown_key:
         return IGNORED
     if section == "meta" and inner[:1] == ("retry",):

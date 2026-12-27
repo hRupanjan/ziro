@@ -17,6 +17,23 @@
       "title": "BackgroundShellResources",
       "type": "object"
     },
+    "DataConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "location": {
+          "default": "home",
+          "description": "Where a project's saved chats live. home (default): ~/.ziro/projects/<key>/data. project: <project>/.ziro/data, used only in a trusted folder. A chat saved in the folder can carry approvals, so pick project only for folders whose chats you made. The env var ZIRO_DATA_LOCATION wins and applies in any folder. Ignored in a project's settings.",
+          "enum": [
+            "home",
+            "project"
+          ],
+          "title": "Location",
+          "type": "string"
+        }
+      },
+      "title": "DataConfig",
+      "type": "object"
+    },
     "HttpServer": {
       "additionalProperties": false,
       "properties": {
@@ -346,7 +363,7 @@
               "type": "null"
             }
           ],
-          "description": "Path globs added to the built-in fs deny list for every agent. The built-in entries can never be removed; a higher layer's list replaces a lower one's.",
+          "description": "Path globs added to the built-in fs deny list for every agent. The built-in entries can never be removed, and every layer's list adds to the others.",
           "title": "Fs Deny Paths"
         }
       },
@@ -711,6 +728,17 @@
   "additionalProperties": false,
   "description": "Host-level config shared by every agent in a layer: <layer>/settings.yaml.",
   "properties": {
+    "data": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DataConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "mcp": {
       "anyOf": [
         {

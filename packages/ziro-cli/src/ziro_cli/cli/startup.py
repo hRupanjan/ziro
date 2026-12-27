@@ -17,10 +17,10 @@ VOICES_DIR = MODELS_DIR / "voices"
 def ensure_spacy() -> None:
     try:
         import spacy
-        if spacy.util.is_package("en_core_web_lg"):
-            return
     except ImportError:
-        pass
+        return  # guardrails-local not installed: opt-in, nothing to do
+    if spacy.util.is_package("en_core_web_lg"):
+        return
     print("[startup] Downloading spaCy en_core_web_lg...")
     subprocess.check_call([sys.executable, "-m", "spacy", "download", "en_core_web_lg"])
 

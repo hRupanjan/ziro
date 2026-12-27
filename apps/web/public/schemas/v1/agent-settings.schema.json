@@ -176,6 +176,197 @@
       "title": "ClarifyConfig",
       "type": "object"
     },
+    "CommandCategories": {
+      "additionalProperties": false,
+      "properties": {
+        "delete": {
+          "default": "ask",
+          "description": "Deletes or truncates files, or overwrites one by a move.",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "Delete",
+          "type": "string"
+        },
+        "install": {
+          "default": "ask",
+          "description": "Package managers that install or run packages (pip, npm, npx, uvx, brew).",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "Install",
+          "type": "string"
+        },
+        "network": {
+          "default": "ask",
+          "description": "Uses the network (curl, wget, ssh, git clone/fetch/pull/push).",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "Network",
+          "type": "string"
+        },
+        "other": {
+          "default": "sandbox",
+          "description": "Everything not recognised, including inline code and scripts.",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "Other",
+          "type": "string"
+        },
+        "outside": {
+          "default": "ask",
+          "description": "Writes outside the project and the scratch folder, redirects included.",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "Outside",
+          "type": "string"
+        },
+        "read": {
+          "default": "allow",
+          "description": "Known read-only commands (ls, cat, rg, git status).",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "Read",
+          "type": "string"
+        },
+        "secrets": {
+          "default": "ask",
+          "description": "Reads or prints credentials, key files or the environment.",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "Secrets",
+          "type": "string"
+        },
+        "system": {
+          "default": "ask",
+          "description": "Changes the machine: sudo, services, users, chmod, kill, registry, schedulers.",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "System",
+          "type": "string"
+        },
+        "write": {
+          "default": "allow",
+          "description": "Creates or changes files inside the project or the scratch folder.",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "Write",
+          "type": "string"
+        }
+      },
+      "title": "CommandCategories",
+      "type": "object"
+    },
+    "CommandRule": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "description": "What to do with a command that matches.",
+          "enum": [
+            "allow",
+            "sandbox",
+            "ask_once",
+            "ask",
+            "deny"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "match": {
+          "description": "Glob for ONE simple command, such as `npm run *`. It never covers a whole `a && b` line.",
+          "minLength": 1,
+          "title": "Match",
+          "type": "string"
+        }
+      },
+      "required": [
+        "match",
+        "action"
+      ],
+      "title": "CommandRule",
+      "type": "object"
+    },
+    "CommandRules": {
+      "additionalProperties": false,
+      "properties": {
+        "categories": {
+          "$ref": "#/$defs/CommandCategories",
+          "description": "Action per kind of command: allow, sandbox (run this call in the OS sandbox; no_sandbox says what happens where none can start), ask_once (once per conversation), ask (every time) or deny."
+        },
+        "enabled": {
+          "default": false,
+          "description": "Turns the rules on. Off: a command is judged by the tool's permission only.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "no_sandbox": {
+          "default": "ask_once",
+          "description": "What happens to a command whose action is sandbox where no sandbox can start: ask_once (once per conversation; refused when nobody can answer), ask (every time), allow (run it on this machine without asking, also when nobody is there) or deny.",
+          "enum": [
+            "ask_once",
+            "ask",
+            "allow",
+            "deny"
+          ],
+          "title": "No Sandbox",
+          "type": "string"
+        },
+        "rules": {
+          "default": [],
+          "description": "Your own rules, checked before the categories; the first match wins.",
+          "items": {
+            "$ref": "#/$defs/CommandRule"
+          },
+          "title": "Rules",
+          "type": "array"
+        }
+      },
+      "title": "CommandRules",
+      "type": "object"
+    },
     "CompactionConfig": {
       "additionalProperties": false,
       "properties": {
@@ -1336,7 +1527,7 @@
             }
           ],
           "default": null,
-          "description": "LLM provider id. Unset uses ZIRO_LLM_PROVIDER, else openrouter.",
+          "description": "LLM provider id. Unset uses ZIRO_LLM_PROVIDER, else the first provider with an API key.",
           "title": "Provider"
         },
         "reasoning_effort": {
@@ -1651,6 +1842,10 @@
           },
           "title": "Ask",
           "type": "array"
+        },
+        "commands": {
+          "$ref": "#/$defs/CommandRules",
+          "description": "Rules for shell commands, by what the command does."
         },
         "dangerous_default_deny": {
           "default": [
