@@ -2,8 +2,10 @@
 // read this file. Seconds.
 import mouths from "./mouths.json" with { type: "json" };
 
-export const FPS = 30;
-export const DRAWINGS = 12; // new drawings a second; the camera runs at full rate
+/** New pictures a second, for everything there is to see: the film is drawn on paper. */
+export const DRAWINGS = 12;
+/** The time of the picture that is up at `t`. */
+export const onGrid = (t) => Math.floor(t * DRAWINGS + 1e-6) / DRAWINGS;
 
 /** A story is told, rewound to `back`, and told again. The voices set the pace;
  * every join, a new story or the end of a rewind, is on a beat of the music. */
@@ -24,7 +26,7 @@ export const STORY = Object.fromEntries(TELL.map((s) => {
   clock = again + s.ziro;
   return [s.name, { ...s, from, turn, again, to: clock }];
 }));
-export const DURATION = Math.round(clock * FPS) / FPS;
+export const DURATION = Math.round(clock * 10) / 10;
 const { files, allow, days, road, plug, end } = STORY;
 
 /* ---------- inside the stories: seconds on the clock of that telling ---------- */

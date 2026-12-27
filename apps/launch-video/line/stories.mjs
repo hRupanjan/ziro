@@ -409,9 +409,10 @@ function days(tall) {
   const day = (d) => (tall ? [d * W + 545, 1] : [d * W + 760, 1.12]);
   const a = DAYS, b = DAYS2, two = tall ? [N + 540, 1] : [N + 830, 1];
   return {
-    there: DAYS.sun[0],
+    there: DAYS.sun[0], glide: 0.8,
     pain, ziro,
-    painCam: [[0.42, ...day(0)], [a.fall[0] + 0.06, ...day(0)], [a.at[1] - 0.12, ...day(1)], [a.fall[1] + 0.06, ...day(1)], [a.at[2] - 0.12, ...day(2)], [FAR, ...day(2)]],
+    // Half a second to the next morning, so that five or six pictures carry the move.
+    painCam: [[0.42, ...day(0)], [a.fall[0] - 0.08, ...day(0)], [a.at[1] + 0.09, ...day(1)], [a.fall[1] - 0.08, ...day(1)], [a.at[2] + 0.09, ...day(2)], [FAR, ...day(2)]],
     ziroCam: [[b.go - 0.06, ...day(0)], [b.notes[0] + 0.12, ...two], [99, ...two]],
   };
 }

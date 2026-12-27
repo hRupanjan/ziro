@@ -10,12 +10,12 @@ pnpm install
 pnpm --filter @ziro/launch-video render --out ../ziro-launch-masters
 ```
 
-That one command composes the film, renders both cuts at 60 fps, and writes a web
-version and a poster of each, `ziro-launch*`, and the spoken lines,
-`ziro-launch.vtt`, into `apps/web/public/`. If the length changes, change it in
+That one command composes the film, renders both cuts, and writes a web version
+and a poster of each, `ziro-launch*`, and the spoken lines, `ziro-launch.vtt`,
+into `apps/web/public/`. If the length changes, change it in
 `apps/web/app/Film.tsx` and in the structured data in `layout.tsx` too. The
 masters go to `--out`, which must be outside the repository. Add `--draft` for a
-quick 30 fps look that leaves `apps/web` alone. It needs Node 22 or newer and
+quick, rougher look that leaves `apps/web` alone. It needs Node 22 or newer and
 FFmpeg.
 
 `WORKERS=2` lowers memory use, about 450 MB each; more cores and memory allow
@@ -48,6 +48,12 @@ length of a story by whole beats and the joins stay on them.
 
 `stills.mjs` and `check.mjs` need `@napi-rs/canvas`, which is not a dependency
 here; point `CANVAS` at the `index.js` of a copy.
+
+The film is drawn, so everything in it moves at 12 pictures a second: line,
+camera, captions, marker, rewinds and type. `film()` in `line/film.mjs` rounds the
+time once, for all of them. The files run at 24 frames a second for the players,
+with every picture held for two frames. Do not add motion that runs smoother than
+that, and give a camera move enough pictures to be followed.
 
 Every frame depends only on its time: no clocks, callbacks or random numbers.
 Keep it that way, because several workers render different parts at once.

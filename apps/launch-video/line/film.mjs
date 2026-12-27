@@ -1,6 +1,6 @@
 // What the picture is at any time `t`. Nothing here remembers the last frame.
 import { clamp, lerp } from "./ink.mjs";
-import { DRAWINGS, LEAD, SAY, STORY } from "./cues.mjs";
+import { DRAWINGS, LEAD, onGrid, SAY, STORY } from "./cues.mjs";
 import { BUILD, EDGE } from "./stories.mjs";
 
 const NAMES = Object.keys(BUILD);
@@ -58,6 +58,13 @@ function lay(tall) {
 const laid = {};
 export const layout = (tall) => (laid[tall ? 1 : 0] ??= lay(tall));
 
+/** The camera in a rewind: a few seconds a second is too fast for a move between
+ * two places, so it is spread over `glide` story seconds either side. */
+const rewound = (keys, u, back, glide = 0) => {
+  const w = Math.min(glide, u - back), near = Array.from({ length: 13 }, (_, i) => pose3(keys, u + ((i - 6) / 6) * w));
+  return Object.fromEntries(["x", "y", "z"].map((m) => [m, near.reduce((q, r) => q + r[m], 0) / near.length]));
+};
+
 /** Which story, which telling, and how far in. In a rewind the clock runs back. */
 export function when(t) {
   const name = NAMES.find((n) => t < STORY[n].to) ?? last(NAMES);
@@ -95,13 +102,13 @@ const travel = (a, b, tip, sheet, W) => {
   return calm(calm(raw));
 };
 
-/** Everything `paint` needs for time `t`. */
-export function film(t, tall = false) {
+/** Everything `paint` needs for time `time`. The one place where time becomes steps:
+ * line, camera, captions, marker, rewinds and type all follow from `t`. */
+export function film(time, tall = false) {
+  const t = onGrid(time);
   const { st, sheet, W, H } = layout(tall);
-  const twos = (v) => Math.floor(v * DRAWINGS + 1e-6) / DRAWINGS;
   const w = when(t), s = st[w.name], S = STORY[w.name];
-  // New drawings on twos by the film's clock; too fast for twos in a rewind.
-  const at = w.back ? w.at : Math.max(0, twos(t) - (w.tell === "pain" ? S.from : S.again)) + 1e-4;
+  const at = w.back ? w.at : Math.max(0, t - (w.tell === "pain" ? S.from : S.again)) + 1e-4;
   const enter = (q, u) => q[STORY[q.name].pain ? "pain" : "ziro"](early(u, q.there));
   const cams = (q) => (STORY[q.name].pain ? q.painCam : q.ziroCam);
   const view = (q, u) => {
@@ -114,15 +121,15 @@ export function film(t, tall = false) {
   const first = w.name !== NAMES[0] && !w.back && w.tell === (S.pain ? "pain" : "ziro");
   const shot = first ? enter(s, at) : s[w.tell](at);
   const next = w.tell === "ziro" && t > S.to - LEAD ? st[NAMES[NAMES.indexOf(w.name) + 1]] : null;
-  const ahead = next && enter(next, twos(t) - S.to + 1e-4);
+  const ahead = next && enter(next, t - S.to + 1e-4);
   const still = shot.still && !w.back && !ahead;
-  const cam = ahead ? view(next, t - S.to) : first ? view(s, w.at) : pose3(w.tell === "pain" ? s.painCam : s.ziroCam, w.at);
+  const cam = ahead ? view(next, t - S.to) : first ? view(s, w.at) : w.back ? rewound(s.painCam, w.at, S.back, s.glide) : pose3(w.tell === "pain" ? s.painCam : s.ziroCam, w.at);
   const far = [W / 2 / cam.z + 20, H / 2 / cam.z + 20];
   const seen = NAMES.slice(0, NAMES.indexOf(w.name)).map((n) => st[n]).filter(({ box: b }) => b[0] < cam.x + far[0] && b[2] > cam.x - far[0] && b[1] < cam.y + far[1] && b[3] > cam.y - far[1]);
   const all = [...seen.map((q) => ({ ...q.done, upto: Infinity })), shot, ...(ahead ? [ahead] : [])];
   const say = SAY.find((q) => t >= q.from && t < q.to);
-  // The boil: a new version every other drawing, none when it is still.
-  const boil = still ? 0 : 1 + (Math.floor(twos(t) * 6 + 1e-6) % 3);
+  // The boil: a new version with every drawing, none when it is still.
+  const boil = still ? 0 : 1 + (Math.round(t * DRAWINGS) % 3);
   return {
     cam, sheet, boil, say: say?.say,
     marks: all.flatMap((q) => q.marks.map((m) => ({ ...m, at: q.at }))),

@@ -1,9 +1,9 @@
-// node line/check.mjs: the promises a still cannot show. For both formats, six
-// times a second: no ink under a caption, and any moment can be asked for in any
-// order. For the voices: nobody talks over anybody. Needs CANVAS, as stills.mjs.
+// node line/check.mjs: the promises a still cannot show. For both formats: no ink
+// under a caption (every other picture), nothing changes between two pictures, and
+// any moment can be asked for in any order. For the voices: nobody talks over anybody. Needs CANVAS, as stills.mjs.
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { DURATION, LINES, SAY } from "./cues.mjs";
+import { DRAWINGS, DURATION, LINES, SAY } from "./cues.mjs";
 import mouths from "./mouths.json" with { type: "json" };
 import { film, layout } from "./film.mjs";
 import { paperTile } from "./ink.mjs";
@@ -17,7 +17,7 @@ const { W, H } = layout(tall), c = createCanvas(W, H), g = c.getContext("2d"), t
 const { x, y, size, lead } = SUB[tall ? "portrait" : "landscape"];
 const rest = () => new Promise(setImmediate); // the canvas gives its memory back only between turns
 let run = null;
-for (let t = 0; t < DURATION; t += 1 / 6) {
+for (let t = 0; t < DURATION; t += 2 / DRAWINGS) {
   const f = film(t, tall), lines = f.say?.split("|");
   if (!f.say) continue;
   await rest();
@@ -34,6 +34,8 @@ const T = Array.from({ length: 24 }, (_, i) => ((i + 0.4) / 24) * DURATION), A =
 for (const t of T) A.push(await hash(t));
 for (const i of T.map((_, i) => (i * 7) % 24)) if ((await hash(T[i])) !== A[i]) fail(`the picture at ${T[i].toFixed(2)} depends on what came before`);
 const spokenFor = (f) => (mouths[f].findLastIndex((v) => v > 4) + 1) / 48; // without the breath after it
+const seen = (t) => { const { lines, marks, ...f } = film(t, tall); return JSON.stringify([f, lines.map((l) => [l.line.p, l.upto, l.boil]), marks.map((m) => [m.u, m.at])]); };
+for (let n = 0; n < DURATION * DRAWINGS; n++) if (seen(n / DRAWINGS) !== seen((n + 0.99) / DRAWINGS)) fail(`the picture at ${(n / DRAWINGS).toFixed(2)} changes before the next one is due`);
 LINES.reduce((end, l) => { if (l.at < end - 0.001) fail(`"${l.say}" starts ${(end - l.at).toFixed(2)} s before the line before it is over`); return l.at + spokenFor(l.file); }, 0);
 console.log(bad ? `${bad} problems` : `${tall ? "portrait" : "landscape"} ok, ${SAY.length} captions, ${LINES.length} lines, ${DURATION} s`);
 process.exit(bad ? 1 : 0);
