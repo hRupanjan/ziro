@@ -118,7 +118,7 @@ export default function Home() {
         </div>
 
         <section className="film shell" id="film" data-spot>
-          <h2>See it move.</h2>
+          <h2>Sound familiar?</h2>
           <Film />
         </section>
 

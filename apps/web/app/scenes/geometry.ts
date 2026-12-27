@@ -1,6 +1,6 @@
 // One instrument, one coordinate system. Every scene draws into a 640x600 box
-// with the agent at the centre, so the rings line up from scene to scene, with
-// the 3D gimbal behind the hero, and with the launch video.
+// with the agent at the centre, so the rings line up from scene to scene and
+// with the 3D gimbal behind the hero.
 export const W = 640;
 export const H = 600;
 export const CX = 320;

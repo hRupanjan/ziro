@@ -117,8 +117,8 @@ apps/web/
 │   ├── scenes/
 │   │   ├── geometry.ts     # the one coordinate system every scene draws in
 │   │   ├── art.tsx         # each scene as server-rendered markup, finished state
-│   │   ├── timelines.ts    # one GSAP timeline per scene, driven by the page or the film
-│   │   └── scenes.css      # how scenes look, shared with the launch film
+│   │   ├── timelines.ts    # one GSAP timeline per scene, driven by the page
+│   │   └── scenes.css      # how scenes look, shared with the social image
 │   ├── Motion.tsx          # scrubbing, the live gate, the marker, the two buttons
 │   ├── journey.ts          # carries the buttons from the marker to the closing mark
 │   ├── hint.ts             # opens the sound button into a pill, once per visitor
@@ -127,7 +127,7 @@ apps/web/
 │   ├── MotionGate.tsx      # loads GSAP and Motion.tsx once the page is readable
 │   ├── Dial.tsx            # the scene marker, plain anchor links
 │   ├── SteerRun.tsx        # /steer as one long line, the only sideways scene
-│   ├── Film.tsx            # poster, then the video on click
+│   ├── Film.tsx            # poster, then the video on click; upright on phones
 │   └── InstallCommand.tsx  # OS tabs and copy button
 ├── next.config.ts          # /docs redirects + headers for the scripts and schemas
 ├── .env.example            # NEXT_PUBLIC_GA_ID template
@@ -205,8 +205,8 @@ the two in sync.
   and the closing mark. Keep it free: 50px on narrow layouts, the page's own margin
   on wide ones.
 
-The launch film in `apps/launch-video` imports `scenes/`, so a change to a scene
-changes the next render too.
+The film, its posters and its captions in `public/` are written by
+`apps/launch-video`. That package also makes `og.png` from the hero's gimbal.
 
 ## Deploying to Vercel
 

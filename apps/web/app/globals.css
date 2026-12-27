@@ -262,21 +262,11 @@ h2 a:focus-visible {
   fill: currentColor;
 }
 
+/* The upright cut, on the same phones as in Film.tsx. */
 @media (max-width: 599.98px) {
-  /* On the small poster it would cover the drawing, so it goes below. */
-  .film-poster {
-    aspect-ratio: auto;
-    border-radius: 0;
-    background: none;
-  }
-  .film-poster img {
-    height: auto;
-    border-radius: 10px;
-  }
-  .film-play {
-    position: static;
-    width: fit-content;
-    margin-top: 16px;
+  .film-frame {
+    width: min(100%, calc((100svh - 32px) * 9 / 16));
+    aspect-ratio: 9 / 16;
   }
 }
 

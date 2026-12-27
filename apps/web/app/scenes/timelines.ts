@@ -1,12 +1,12 @@
 // One function per scene. Each takes the scene's root element, rewinds the
 // finished artwork to its first frame, and returns a PAUSED timeline that ends
 // exactly on the markup art.tsx renders. Nothing here reads layout, a clock or a
-// random number. The page ties a scene to the scroll position and the video seeks
-// it; the few parameters are for motion that only makes sense on a clock.
+// random number. The page ties a scene to the scroll position; the few
+// parameters are for motion that only makes sense on a clock.
 //
 // After each timeline comes the list of its moments that can be heard, in its own
-// seconds. The page plays them as it passes them (sense.ts); the video has its own
-// soundtrack. When a tween moves, its cue has to move too.
+// seconds. The page plays them as it passes them (sense.ts). When a tween
+// moves, its cue has to move too.
 import gsap from "gsap";
 import type { Cue } from "../sound";
 import { CX, CY, GATE, WALL } from "./geometry";

@@ -1,4 +1,4 @@
-// The page's voices, computed like the launch film's: sine waves, filtered noise
+// The page's voices, computed: sine waves, filtered noise
 // from a seeded generator, and envelopes. No recordings. Loaded by sense.ts after
 // the reader's first click, tap or key.
 export type Voice = "tick" | "click" | "thud" | "pluck" | "whoosh" | "chime" | "impact" | "bend";

@@ -86,11 +86,12 @@ const JSON_LD = JSON.stringify({
     {
       "@type": "VideoObject",
       name: "Ziro launch film",
-      description: "A 44 second look at Ziro: rules, approvals, the sandbox, helpers, tools and steering a run.",
+      description:
+        "Five everyday problems with AI agents, drawn in one ink line. Each one is rewound and told again with Ziro, which asks before it deletes, remembers your project, takes a turn mid-task and switches models.",
       thumbnailUrl: `${SITE}/ziro-launch-poster.jpg`,
       contentUrl: `${SITE}/ziro-launch.mp4`,
-      uploadDate: "2026-12-26T00:00:00Z",
-      duration: "PT44S",
+      uploadDate: "2026-12-27T00:00:00Z",
+      duration: "PT1M8S",
       publisher: { "@id": `${SITE}/#org` },
     },
   ],
