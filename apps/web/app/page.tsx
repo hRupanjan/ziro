@@ -58,6 +58,7 @@ export default function Home() {
       </nav>
 
       <Dial marks={["Start", ...CHAPTERS.map((c) => c.id), "steer"]} />
+      <div className="controls" />
 
       <main>
         <div className="story">
@@ -78,7 +79,6 @@ export default function Home() {
               <div className="plate shell">
                 <div className="cell">
                   <Gimbal />
-                  <span className="pause-slot" data-pause="" />
                 </div>
               </div>
             </div>
@@ -145,7 +145,8 @@ export default function Home() {
           </div>
           <div className="cell" data-scene="close">
             <Gimbal />
-            <span className="pause-slot" data-pause="" />
+            {/* Where the pause and sound buttons come to rest. */}
+            <span className="berth" />
           </div>
         </section>
       </main>

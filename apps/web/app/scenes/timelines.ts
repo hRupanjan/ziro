@@ -3,7 +3,12 @@
 // exactly on the markup art.tsx renders. Nothing here reads layout, a clock or a
 // random number. The page ties a scene to the scroll position and the video seeks
 // it; the few parameters are for motion that only makes sense on a clock.
+//
+// After each timeline comes the list of its moments that can be heard, in its own
+// seconds. The page plays them as it passes them (sense.ts); the video has its own
+// soundtrack. When a tween moves, its cue has to move too.
 import gsap from "gsap";
+import type { Cue } from "../sound";
 import { CX, CY, GATE, WALL } from "./geometry";
 
 type Tl = gsap.core.Timeline;
@@ -43,6 +48,16 @@ export function rules(root: Element): Tl {
   return tl;
 }
 
+const RULES: Cue[] = [
+  ...[0.35, 0.6, 0.85, 1.05].map((t, i): Cue => [t, "tick", 0.3, -0.3 + i * 0.2]),
+  // The segments go round, and rise until the ring is whole.
+  ...[1.25, 1.37, 1.49, 1.61, 1.73].map((t, i): Cue => [t, "click", 0.28, Math.sin((i + 0.5) * 1.26) * 0.7, i * 2]),
+  [1.95, "pluck", 0.5],
+  ...[2.3, 2.55].map((t): Cue => [t, "tick", 0.3]),
+  ...[2.95, 3.09, 3.23, 3.37].map((t, i): Cue => [t, "click", 0.32, Math.sin((i + 0.5) * 1.57) * 0.8, i * 2 - 9]),
+  [3.7, "thud", 0.7],
+];
+
 /* ---------- 2. gate ---------- */
 
 const CALL_WAIT = 80; // how far below its resting place the call is held
@@ -72,6 +87,12 @@ export function gateArrive(root: Element, pulses = 3): Tl {
   return tl;
 }
 
+const GATE_ARRIVE: Cue[] = [
+  [0.27, "whoosh", 0.3],
+  [0.8, "thud", 0.8, 0, 0, 12],
+  [0.94, "click", 0.35, 0, -12],
+];
+
 /** What happens next, continuing from the end of gateArrive. */
 export function gateDecide(root: Element, choice: Choice): Tl {
   const q = pick(root);
@@ -90,6 +111,14 @@ export function gateDecide(root: Element, choice: Choice): Tl {
   if (choice === "allow") tl.to(q(".leaf"), { rotation: 0, duration: 0.45, ease: "back.out(1.6)" }, 0.95);
   return tl;
 }
+
+const OPEN: Cue[] = [[0.01, "click", 0.5, 0, 0, 10], [0.12, "whoosh", 0.35], [0.62, "chime", 0.6]];
+export const ANSWERS: Record<Choice, Cue[]> = {
+  allow: [...OPEN, [1.2, "click", 0.5, 0, -12]],
+  allow_session: OPEN,
+  allow_always: OPEN,
+  deny: [[0.01, "thud", 0.9, 0, -3, 18], [0.16, "thud", 0.5, 0, -8]],
+};
 
 /* ---------- 3. wall ---------- */
 
@@ -130,6 +159,15 @@ export function wall(root: Element, settle = "elastic.out(1, 0.55)"): Tl {
   });
   return tl;
 }
+
+const WALL_CUES: Cue[] = [
+  [0.5, "tick", 0.3],
+  [0.92, "pluck", 0.4, 0, -12], // lands softly, inside
+  ...([[0.6, 1.5], [-0.6, 2.5]] as const).flatMap(([pan, t], i): Cue[] => [
+    [t + 0.22, "whoosh", 0.3, pan / 2],
+    [t + 0.54, "thud", 1, pan, -i, 14],
+  ]),
+];
 
 /* ---------- 4. team ---------- */
 
@@ -172,6 +210,16 @@ export function team(root: Element): Tl {
   });
   return tl;
 }
+
+const TEAM: Cue[] = ([[0, 2.5], [0.7, 1.9], [-0.7, 3.0]] as const).flatMap(([pan, back], i): Cue[] => {
+  const t = 0.5 + i * 0.12;
+  return [
+    [t, "tick", 0.35, pan / 2], // off it goes
+    [t + 0.52, "click", 0.45, pan, i * 2 - 7], // in its place
+    [back, "pluck", 0.35, pan, [4, 0, 7][i]], // done
+    [back + 0.46, "thud", 0.45, pan / 3, 5], // and home
+  ];
+});
 
 /* ---------- 5. tools ---------- */
 
@@ -216,6 +264,19 @@ export function tools(root: Element): Tl {
   beat(tl, q(".core"), 2.95);
   return tl;
 }
+
+const TOOLS: Cue[] = [
+  [0.4, "whoosh", 0.35, -0.5, -7],
+  ...[0.6, 0.85, 1.1, 1.35, 1.6].map((t): Cue => [t, "tick", 0.3, Math.cos((((t - 0.4) / 1.5) * 360 - 150) * (Math.PI / 180)) * 0.9]),
+  [2.05, "tick", 0.35, -0.5],
+  [2.27, "tick", 0.35, 0.5],
+  [2.72, "thud", 0.7, -0.4, 3, 12],
+  [2.95, "thud", 0.7, 0.4, 5, 12],
+  [3.05, "pluck", 0.4, 0, 7],
+];
+
+/** What the page can hear of its scenes. /steer is a scene of its own there. */
+export const CUES: Record<string, Cue[]> = { rules: RULES, gate: GATE_ARRIVE, wall: WALL_CUES, team: TEAM, tools: TOOLS };
 
 /* ---------- 6. steer ---------- */
 

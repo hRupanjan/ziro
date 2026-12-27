@@ -119,7 +119,10 @@ apps/web/
 │   │   ├── art.tsx         # each scene as server-rendered markup, finished state
 │   │   ├── timelines.ts    # one GSAP timeline per scene, driven by the page or the film
 │   │   └── scenes.css      # how scenes look, shared with the launch film
-│   ├── Motion.tsx          # scrubbing, the live gate, the marker, the pause button
+│   ├── Motion.tsx          # scrubbing, the live gate, the marker, the two buttons
+│   ├── journey.ts          # carries the buttons from the marker to the closing mark
+│   ├── sense.ts            # when the page may be heard and felt
+│   ├── sound.ts            # the voices, computed; loaded after the first click or key
 │   ├── MotionGate.tsx      # loads GSAP and Motion.tsx once the page is readable
 │   ├── Dial.tsx            # the scene marker, plain anchor links
 │   ├── SteerRun.tsx        # /steer as one long line, the only sideways scene
@@ -179,6 +182,24 @@ the two in sync.
   phone on its side the whole install command is in the first. Fixed controls have
   a reserved strip of their own.
 - Animate `transform` and `opacity` only.
+
+### Sound and touch
+
+- Sounds belong to moments, not to scroll distance. Each scene in `timelines.ts`
+  has a list of cues in its own seconds (`story.ts` for `/steer` and the
+  handovers), played when that timeline passes them, softer and lower on the way
+  back. When a tween moves, move its cue.
+- Scrolling faster than anyone can watch, or a jump through the marker, plays one
+  whoosh and the arrival. At most 8 voices at once and 10 a second. Nothing plays
+  while the page is being placed: on load, on resize, on play.
+- Browsers allow sound only after a click, a tap or a key. Until then nothing is
+  downloaded or created and the button wears a neon pin. Off is remembered. Pause,
+  a hidden tab and the film playing with sound all silence the page.
+- The strong moments also pulse on phones that can (`navigator.vibrate`), under the
+  same switch. iPhones offer web pages no such thing, so they get sound only.
+- The buttons ride in a lane along the right edge on their way between the marker
+  and the closing mark. Keep it free: 50px on narrow layouts, the page's own margin
+  on wide ones.
 
 The launch film in `apps/launch-video` imports `scenes/`, so a change to a scene
 changes the next render too.

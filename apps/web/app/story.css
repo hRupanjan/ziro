@@ -17,6 +17,15 @@
   position: relative;
   --gap: 18px;
 }
+:root {
+  /* The pause and sound buttons. */
+  --btn: 32px;
+}
+@media (any-pointer: coarse) {
+  :root {
+    --btn: 44px;
+  }
+}
 
 .cell {
   position: relative;
@@ -641,18 +650,17 @@ main {
   }
 }
 
-/* ---------- the marker and the pause button ---------- */
+/* ---------- the marker, the pause and the sound button ---------- */
 
 .dial {
   position: fixed;
   z-index: 5;
   right: max(4px, env(safe-area-inset-right));
-  top: 50%;
-  transform: translateY(-50%);
+  /* Centred together with the buttons below it. */
+  top: calc(50% - 106px - var(--btn));
+  width: var(--btn);
   display: none;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
+  justify-content: center;
   transition: opacity 0.2s ease, visibility 0.2s;
 }
 .dial[data-away] {
@@ -693,50 +701,60 @@ main {
   width: 30px;
   height: 28px;
 }
-.pause-slot {
-  display: block;
-  width: 44px;
-  height: 44px;
-  pointer-events: auto;
+/* journey.ts moves them from here to the berth and back. */
+.controls {
+  position: fixed;
+  z-index: 5;
+  right: max(4px, env(safe-area-inset-right));
+  top: calc(50% + 100px - var(--btn));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transform-origin: 0 0;
 }
-.dial .pause-slot {
-  width: 32px;
-  height: 32px;
-}
-@media (pointer: coarse) {
-  .dial .pause-slot {
-    width: 44px;
-    height: 44px;
-  }
-}
-/* The corner of the box that a ring can never reach. */
-.cell .pause-slot {
+/* The corner of the closing mark's box, which a ring can never reach. */
+.berth {
   position: absolute;
   right: 0;
   bottom: 0;
+}
+@media (min-width: 640px) and (max-height: 519.98px) {
+  /* Too small a box for two: they stay in the margin next to it. */
+  .berth {
+    right: -44px;
+  }
 }
 @media (min-width: 900px), (min-width: 640px) and (max-height: 599.98px) {
   .dial {
     display: flex;
   }
-  .rig .pause-slot {
-    display: none;
-  }
 }
 @media (max-width: 899.98px) and (min-height: 600px), (max-width: 639.98px) {
-  /* Lies along the bottom, in the strip every stacked frame keeps free. */
+  :root {
+    --btn: 44px;
+  }
+  /* Lies along the bottom, in the strip every stacked frame keeps free, with the
+     buttons next to it. */
   :root[data-story] .dial {
     display: flex;
-    flex-direction: row;
-    gap: 14px;
+    width: auto;
     top: auto;
     right: auto;
-    left: 50%;
+    left: calc(50% - 151px);
     bottom: max(7px, env(safe-area-inset-bottom));
-    transform: translateX(-50%);
   }
-  :root[data-story] .dial:not([data-away="top"]) ~ main .rig .pause-slot {
-    visibility: hidden;
+  .controls {
+    top: auto;
+    right: 3px;
+    bottom: max(7px, env(safe-area-inset-bottom));
+  }
+  :root[data-story] .controls {
+    flex-direction: row;
+    right: auto;
+    left: calc(50% + 57px);
+  }
+  .berth {
+    bottom: -28px;
   }
   .dial-arc {
     width: 196px;
@@ -753,16 +771,47 @@ main {
     width: 28px;
     height: 44px;
   }
-  .dial .pause-slot {
-    width: 44px;
-    height: 44px;
+}
+@media (scripting: enabled) and (prefers-reduced-motion: no-preference) and (max-width: 899.98px) and (min-height: 600px),
+  (scripting: enabled) and (prefers-reduced-motion: no-preference) and (max-width: 639.98px) {
+  /* The lane the buttons travel along, once they have left the strip. */
+  .film,
+  .index .shell {
+    padding-right: 50px;
+  }
+  .close {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .close > :first-child {
+    padding-right: 30px;
+  }
+  .close .cmd code {
+    font-size: min(14px, 3.6vw);
+  }
+  .close .install-note {
+    font-size: clamp(11px, calc((100vw - 70px) / 27.7), 13px);
+  }
+  :root[data-still] {
+    & .story .plate {
+      padding-right: 50px;
+    }
+    & .foot {
+      padding-right: 60px;
+    }
+    & .stage > .panel {
+      font-size: min(15px, calc((100vw - 70px) / 24.2));
+    }
+    & .steer .tui {
+      font-size: min(11.5px, calc((100vw - 70px) / 24.4));
+    }
   }
 }
 .motion-toggle {
+  position: relative;
   display: grid;
   place-items: center;
-  width: 100%;
-  height: 100%;
+  width: var(--btn);
+  height: var(--btn);
   padding: 0;
   border: 1px solid #4a504c;
   border-radius: 50%;
@@ -772,7 +821,49 @@ main {
 }
 .motion-toggle svg {
   width: 41%;
+  overflow: visible;
   fill: currentColor;
+}
+.motion-toggle .line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+}
+.sound-toggle[data-sound="off"] {
+  color: var(--muted);
+}
+/* On, but the browser waits for a first click: a pin like the marker's, and three
+   quiet rings. */
+.sound-toggle[data-sound="waiting"]::before,
+.sound-toggle[data-sound="waiting"]::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+}
+.sound-toggle[data-sound="waiting"]::before {
+  top: 0;
+  right: 0;
+  width: 9px;
+  height: 9px;
+  background: var(--neon);
+  border: 2px solid var(--ink);
+}
+.sound-toggle[data-sound="waiting"]::after {
+  inset: -1px;
+  border: 1px solid var(--neon);
+  opacity: 0;
+  pointer-events: none;
+  animation: sound-hint 2.4s ease-out 1.5s 3;
+}
+@keyframes sound-hint {
+  from {
+    opacity: 0.8;
+  }
+  60%,
+  to {
+    opacity: 0;
+    transform: scale(1.5);
+  }
 }
 
 /* Without scripts nobody can answer, so the picture is of a call that waits. */
