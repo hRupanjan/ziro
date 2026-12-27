@@ -1,27 +1,19 @@
 ---
 title: "Installation"
-description: "Prerequisites, install paths, optional extras, storage modes, upgrades, and where Ziro keeps its state."
+description: "One command installs Ziro into its own folder, and one command upgrades it."
 icon: "/icons/installation.svg"
 keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
 ---
 
-## Prerequisites
+import { HomesPicture } from "/snippets/pictures.jsx";
 
-| Requirement | Needed for | Notes |
-|---|---|---|
-| Python | Everything | 3.11.9 or newer |
-| A model provider API key | Every model call | OpenRouter, Anthropic, OpenAI, or a custom endpoint |
-| [uv](https://docs.astral.sh/uv/) | A source checkout | The install script does not need it |
-| Docker | Optional | PostgreSQL + pgvector, SearXNG, and the PDF sandbox image |
+You need [Python](https://www.python.org/downloads/) 3.11.9 or newer and an API key from a model
+provider.
 
 ## Choose an install path
 
 <Tabs>
   <Tab title="Install script">
-    The recommended way in. The script creates an isolated environment under
-    `~/.ziro/versions/<version>`, installs Ziro into it, and puts a `ziro` command on your PATH.
-    It needs nothing but Python 3.11.9 or newer: no pipx, no uv, no admin rights.
-
     <CodeGroup>
 
     ```bash macOS and Linux
@@ -34,377 +26,335 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
 
     </CodeGroup>
 
-    Run `ziro` when it finishes. The first launch walks you through setup.
-
-    <Tip>
-    Piping a script from the internet into a shell is worth being careful about.
-    Read it first: both are served as plain text over HTTPS at
-    [ziro-agent.com/install.sh](https://ziro-agent.com/install.sh) and
-    [ziro-agent.com/install.ps1](https://ziro-agent.com/install.ps1).
-    </Tip>
-
-    Options on macOS and Linux:
-
-    | Option | Effect |
-    |---|---|
-    | `--version <v>` | Install a specific version instead of the latest |
-    | `--uninstall` | Remove the environments and the commands. Your settings and data are kept |
-    | `--help` | Print usage |
-
-    When you pipe the script, pass options after `-s --`:
-
+    It needs no admin rights. You can read the script first:
+    [install.sh](https://ziro-agent.com/install.sh),
+    [install.ps1](https://ziro-agent.com/install.ps1).
+  </Tab>
+  <Tab title="pipx">
     ```bash
-    curl -fsSL https://ziro-agent.com/install.sh | bash -s -- --version 0.4.0
+    pipx install --pip-args="--find-links https://test.pypi.org/simple/ziro/ \
+      --find-links https://test.pypi.org/simple/ziro-core/" ziro
     ```
 
-    The PowerShell script takes `-Version <v>`, `-Uninstall`, and `-NoModifyPath` when
-    you run it as a file. Piped to `iex` it cannot take options, so set the matching
-    environment variable first:
-
-    ```powershell
-    $env:ZIRO_VERSION = "0.4.0"
-    iwr -useb https://ziro-agent.com/install.ps1 | iex
-    ```
-
-    The variables both scripts read, such as the install location and a private index,
-    are listed under [Installer variables](/reference/environment#installer).
+    For an [optional extra](#optional-dependency-groups), end the command with
+    `"ziro[guardrails-local]"`, `"ziro[voice-local]"` or `"ziro[all]"` instead of `ziro`.
   </Tab>
   <Tab title="Source checkout">
-    Needs [uv](https://docs.astral.sh/uv/). From the repository root:
+    With [uv](https://docs.astral.sh/uv/), in the root of the repository:
 
     ```bash
     uv sync
     uv run ziro
     ```
 
-    `uv sync` also installs the development tools, the local guardrail backends, and
-    local voice.
-  </Tab>
-  <Tab title="pipx">
-    Ziro is a normal Python package, so any installer that makes isolated
-    environments works. Point it at the release index:
-
-    ```bash
-    pipx install --pip-args="--find-links https://test.pypi.org/simple/ziro/ \
-      --find-links https://test.pypi.org/simple/ziro-core/" ziro
-    ```
-
-    To include an [optional extra](#optional-dependency-groups), end the command with
-    `"ziro[guardrails-local]"`, `"ziro[voice-local]"`, or `"ziro[all]"`.
-
-    Ziro publishes to TestPyPI today while its third-party dependencies resolve
-    from prod PyPI. Only the `ziro` and `ziro-core` project pages are taken from
-    TestPyPI: adding the whole of TestPyPI as an index would let anyone who
-    uploads a same-named dependency there replace a real one. This is the same
-    setup `ziro upgrade` uses.
+    This also installs the development tools and both optional extras.
   </Tab>
 </Tabs>
 
-### What the install script does
-
-<Steps>
-  <Step title="Finds a suitable Python">
-    Checks the `py` launcher and the usual interpreter names for one at 3.11.9 or
-    newer, and stops with a clear message rather than failing deep inside pip.
-    Set `ZIRO_PYTHON` to force a specific interpreter.
-  </Step>
-  <Step title="Creates an isolated environment">
-    A plain `venv` at `~/.ziro/versions/<version>`, built in a staging directory
-    and renamed into place once the version is known. Nothing is installed into
-    your system or user site-packages, and a different version you already have is
-    never written to: the new one is built beside it. Installing the version you
-    already have replaces that environment.
-  </Step>
-  <Step title="Points the launcher at it">
-    A one-line `~/.ziro/current` file names the live version. The shims read it
-    on every launch, so switching versions is a single atomic file replace.
-  </Step>
-  <Step title="Installs from the release index">
-    Ziro from TestPyPI, dependencies from prod PyPI.
-  </Step>
-  <Step title="Puts a command on your PATH">
-    Small wrapper scripts for `ziro`, `ziro-once`, and `manage-agents` in
-    `~/.local/bin` (macOS and Linux) or `%LOCALAPPDATA%\Programs\ziro\bin`
-    (Windows). Only those three are exposed; the environment's own `python` and
-    `pip` stay off your PATH. On Windows the directory is added to your user PATH
-    and to the current session. On macOS and Linux the script prints the line to
-    add if the directory is not already there.
-  </Step>
-  <Step title="Verifies">
-    Confirms the package reports a version and that the `ziro` command exists
-    before claiming success.
-  </Step>
-</Steps>
-
-<Tip>
-Re-running the script installs the newest release beside the one you have and
-switches to it. `ziro upgrade` does the same without the script.
-</Tip>
-
-## Optional dependency groups
-
-Two extras are large and off by default. A source checkout already has both.
-
-| Extra | What it gives you |
-|---|---|
-| `guardrails-local` | [Guardrail](/concepts/guardrails) backends that run on your machine: Presidio for PII, Llama Guard for content safety |
-| `voice-local` | [Voice](/guides/voice) without a cloud service: faster-whisper for speech to text, Piper for text to speech |
-
-With the install script, add them from a chat:
-
-```text
-/capability add guardrails-local
-/capability add voice-local
-```
-
-The first also turns on the input and output guards for the agent you are talking to.
-With pipx, name the extra in the install command.
-
-<Note>
-`ziro upgrade` builds a fresh environment without extras, so add them again after an
-upgrade. If `/capability add` cannot find an installer then, install
-[uv](https://docs.astral.sh/uv/) so that it is on your PATH and retry.
-</Note>
-
-## Run a Python module
-
-A few commands in these docs start with `python -m`. In a checkout, use
-`uv run python -m ...`. The install script keeps its Python off your PATH, so name it in
-full:
-
-<CodeGroup>
-
-```bash macOS and Linux
-~/.ziro/versions/$(cat ~/.ziro/current)/bin/python -m ziro_cli.cli.startup
-```
-
-```powershell Windows
-& "$HOME\.ziro\versions\$(Get-Content $HOME\.ziro\current)\Scripts\python.exe" -m ziro_cli.cli.startup
-```
-
-</CodeGroup>
-
-## Pre-cache the local models
-
-Ziro downloads the embedding model the first time something uses it. To do that ahead of
-time, run `python -m ziro_cli.cli.startup` as shown above. It downloads only what is
-missing, in this order:
-
-| Asset | Used by | Downloaded when |
-|---|---|---|
-| `all-MiniLM-L6-v2` embeddings and a small reranker | Document search and semantic memory | Always |
-| spaCy `en_core_web_lg` | The Presidio PII guardrail | `guardrails-local` is installed |
-| Llama Guard 3 1B | The Llama Guard content safety guardrail | Always |
-| A default Piper voice | Local text to speech | `voice-local` is installed |
-
-<Warning>
-The Llama Guard step calls `huggingface-cli`, which current Hugging Face releases no
-longer support, so the command can stop there with an error. The embeddings are cached by
-then. If you want Llama Guard, download it yourself with the `hf` command and run the step
-again:
+Then start it. The first start asks for your key and a model:
 
 ```bash
-hf download QuantFactory/Llama-Guard-3-1B-GGUF \
-  --include Llama-Guard-3-1B.Q4_K_M.gguf --local-dir ~/.ziro/models
+ziro
 ```
 
-`hf` is in the same folder as Ziro's Python. In a checkout, use `./data/models`.
-</Warning>
+<Accordion title="Install a certain version, or uninstall">
+  | macOS and Linux | Windows, run as a file | What it does |
+  | --- | --- | --- |
+  | `--version <v>` | `-Version <v>` | Installs this version, not the latest |
+  | `--uninstall` | `-Uninstall` | Removes the program and its commands. Your settings and chats stay |
+  | | `-NoModifyPath` | Does not change your PATH |
+  | `--help` | | Shows the options |
 
-Once the embeddings and the reranker are cached, Ziro starts in Hugging Face offline mode,
-which skips a round of network checks on every launch. The UI never waits for these models
-to load.
+  With the one-line command, write options after `-s --`:
 
-## Storage modes
+  ```bash
+  curl -fsSL https://ziro-agent.com/install.sh | bash -s -- --version 0.4.0
+  ```
 
-The storage backend is selected by one environment variable. Set `DATABASE_URL` and
-Ziro runs in production mode; leave it unset and it runs entirely on local files.
+  On Windows, set a variable first:
 
-| Mode | Trigger | Long-term memory | Checkpoints | Vectors |
-|---|---|---|---|---|
-| Dev | no `DATABASE_URL` | SQLite (`~/.ziro/memories.db`) | SQLite (`checkpoints.db`) | FAISS |
-| Prod | `DATABASE_URL` set | PostgreSQL | PostgreSQL | pgvector |
+  ```powershell
+  $env:ZIRO_VERSION = "0.4.0"
+  iwr -useb https://ziro-agent.com/install.ps1 | iex
+  ```
 
-### Dev mode
+  For the install folder, a private index and more, see
+  [Installer variables](/reference/environment#installer).
+</Accordion>
 
-Nothing to do. The SQLite files and the FAISS index are created on demand. Checkpoints and
-the index live in `<project>/.ziro/data/`, or in `~/.ziro/data/` when you are not in a
-project. A source checkout keeps everything in `./data/`.
+<Accordion title="What the install script does" id="what-the-install-script-does">
+  1. It looks for Python 3.11.9 or newer, and stops with a clear message if there is none.
+  2. It installs Ziro into its own folder, `~/.ziro/versions/<version>`. Your other Python packages
+     are not touched, and neither is another version of Ziro.
+  3. It checks that the new version works, and makes it the current one.
+  4. It puts three commands on your PATH: `ziro`, `ziro-once` and `manage-agents`. They are in
+     `~/.local/bin`, or in `%LOCALAPPDATA%\Programs\ziro\bin` on Windows.
 
-### Production mode
+  Ziro itself comes from TestPyPI, and everything it needs comes from PyPI.
 
-You need a PostgreSQL server with the pgvector extension. The repository has one ready;
-from a source checkout:
+  <Visibility for="agents">
+    `ZIRO_PYTHON` forces an interpreter. The environment is a plain `venv`, built in a staging
+    folder and renamed into place. Installing a version you already have replaces that environment.
+    `~/.ziro/current` is a one-line file that names the live version; the commands read it on
+    every start. The environment's own `python` and `pip` stay off your PATH. On Windows the
+    command folder is added to the user PATH and the current session. On macOS and Linux the script
+    prints the line to add if the folder is not on the PATH. Running the script again installs the
+    newest release beside the old one and switches to it.
 
-```bash
-docker compose up -d postgres
-```
-
-Then point Ziro at it by setting `DATABASE_URL` in `~/.ziro/.env`, in the wizard's
-**Advanced** section (`ziro setup`), or with `/settings`. The next launch uses it for
-memory, checkpoints, and vectors. See [Environment variables](/reference/environment).
-
-<Note>
-The two modes are not synchronized. Threads and memories written in dev mode live in
-SQLite and are not visible after switching to PostgreSQL, and vice versa.
-</Note>
+    With pipx, only the project pages of `ziro` and `ziro-core` are taken from TestPyPI. With all
+    of TestPyPI as an index, anyone could upload a package with the name of a dependency and
+    replace the real one. `ziro upgrade` uses the same setup.
+  </Visibility>
+</Accordion>
 
 ## Where state lives
 
-Ziro keeps configuration and per-user state outside the repository, so an installed
-package behaves the same as a source checkout.
+<Visibility for="humans">
+  <HomesPicture />
+</Visibility>
 
-| Path | Contents |
-|---|---|
-| `~/.ziro/versions/<version>/` | One environment per installed release |
-| `~/.ziro/current` and `previous` | The live version, and the rollback target |
-| `~/.ziro/tools/` | The uv used to build environments (created on first upgrade) |
-| `~/.ziro/secrets.enc` | Your provider API keys, encrypted. See [API keys](/guides/configuration#api-keys) |
-| `~/.ziro/.env` | Provider, default models, Langfuse keys, `DATABASE_URL` |
-| `~/.ziro/settings.yaml` | Your machine-wide settings, if you create it |
-| `~/.ziro/agents/<id>/` | Your changes to a built-in agent, or an agent you added yourself |
-| `~/.ziro/.subagents/`, `~/.ziro/skills/` | Subagents and skills you added |
-| `~/.ziro/plugins/` | Installed plugins at user scope |
-| `~/.ziro/custom_providers.json` | Custom LLM providers (any OpenAI- or Anthropic-compatible endpoint) |
-| `~/.ziro/users.json` | The users registry, most-recently-used order, and the last user and flavour |
-| `~/.ziro/memories.db` | Long-term memory (dev mode) |
-| `~/.ziro/projects/<key>/memory/` | Project memory, one folder per project |
-| `~/.ziro/models/` | Downloaded guardrail and voice models |
-| `<project>/.ziro/data/` | Checkpoints, the FAISS index, and `threads.json` (thread titles, agents, and times). `~/.ziro/data/` when you are not in a project |
+<Visibility for="agents">
+  Picture: two folders. `~/.ziro` holds the user's keys, settings, chats and memory. A project's
+  `.ziro` folder holds settings for that project, and counts only when the user trusts it.
+</Visibility>
 
-A source checkout keeps its data in `./data/` in the repository instead.
+Everything Ziro knows about you is in one folder, `~/.ziro`. Your chats are there too, not in your
+project, because a saved chat can contain approvals you gave.
 
-To keep a second, separate home, start Ziro with `--home`:
+<Accordion title="Keep the chats in the project instead">
+  ```yaml
+  # ~/.ziro/settings.yaml
+  data:
+    location: project    # home is the default
+  ```
 
-```bash
-ziro --home work       # uses ~/.ziro-work
-ziro --home ~/clients/acme
-```
+  Ziro then saves a project's chats in `<project>/.ziro/data/`, but only in folders you trust.
+  `ZIRO_DATA_LOCATION=project` does the same for every folder and wins over the file.
 
-Settings, keys, memory, and plugins then come from that folder. Setting `ZIRO_HOME` does
-the same. Neither changes where Ziro is installed. See
-[Homes](/reference/cli#homes).
+  To bring existing chats along, run this in the project:
 
-<Note>
-If you installed Ziro before v0.4.0, run the install script once more before you use
-`ZIRO_HOME`: older launchers also looked for the installation there.
-</Note>
+  ```bash
+  ziro config copy-chats
+  ```
 
-Checkpoints remain the source of truth for conversation content; `threads.json` only
-carries metadata. The workspace key is `<basename>-<sha256 of the real path, first 8
-chars>`, so two same-named repositories in different directories never collide.
+  It copies the chats that are missing in the place you use now, from the other one. The originals
+  stay. If you have older chats in the project's folder, `ziro` offers this when it starts.
 
-### Config layering
+  <Warning>
+  Copy only chats you made yourself. A chat that came with someone else's project can carry
+  approvals you never gave.
+  </Warning>
 
-Each agent is configured by one `settings.yaml` (with an optional section per
-concern), resolving **most-specific-first** across three roots and deep-merging
-per section:
+  <Visibility for="agents">
+    `--yes` skips the question. The copy is refused if the folder is not trusted, if git tracks
+    files under `.ziro/data` (the chats then came with the repository), or if the folder contains a
+    link. A chat with the same id in both places stays as it is. Logs and the audit trail are not
+    copied. `ZIRO_DATA_LOCATION` counts only as a real environment variable. An unknown value means
+    `home`, and `ziro config doctor` reports it. The setting is read only from the user's own
+    `~/.ziro/settings.yaml`.
+  </Visibility>
+</Accordion>
 
-```text
-<project>/.ziro/agents/<id>/  →  ~/.ziro/agents/<id>/  →  the bundled package
-```
+<Accordion title="Every file and folder">
+  | Path | What it holds |
+  | --- | --- |
+  | `~/.ziro/versions/<version>/` | One folder per installed version |
+  | `~/.ziro/current`, `previous` | The version in use, and the one to go back to |
+  | `~/.ziro/tools/` | uv, if an upgrade had to download it |
+  | `~/.ziro/secrets.enc` | Your API keys, encrypted. See [API keys](/guides/configuration#api-keys) |
+  | `~/.ziro/.env` | Provider, default models, Langfuse keys, `DATABASE_URL` |
+  | `~/.ziro/settings.yaml` | Settings for the whole machine, if you create it |
+  | `~/.ziro/trusted.json` | The projects you trust |
+  | `~/.ziro/agents/<id>/` | Your agents, and your changes to the shipped ones |
+  | `~/.ziro/.subagents/`, `~/.ziro/skills/` | Subagents and skills you added |
+  | `~/.ziro/plugins/` | Plugins you installed for yourself |
+  | `~/.ziro/custom_providers.json` | Your own model providers |
+  | `~/.ziro/users.json` | The users, the last one, and the last flavour |
+  | `~/.ziro/memories.db` | Long-term memory, without PostgreSQL |
+  | `~/.ziro/models/` | Downloaded guardrail and voice models |
+  | `~/.ziro/projects/<key>/memory/` | [Memory](/concepts/memory) about one project |
+  | `~/.ziro/projects/<key>/data/` | That project's chats, their titles in `threads.json`, the document index, logs |
+  | `~/.ziro/data/` | The same, when you are not in a project |
 
-That means you configure an installed Ziro by dropping a `settings.yaml` under
-`~/.ziro/agents/<id>/` without ever editing the package. A section missing at
-every layer degrades to built-in defaults. Legacy split `*_policy.yaml` files
-still resolve as an alternative to the matching section. See
-[Configuration](/guides/configuration).
+  `<key>` is the folder's name and a short code, so two projects with the same name never mix. A
+  source checkout uses `./data/` when you are not in a project.
 
-<Warning>
-Config that can run code or widen access is ignored when it comes from a project folder
-you have not trusted. Changing any file in the project's `.ziro/` folder, apart from
-`data/`, ends that trust until you confirm it again. See
-[Trust gate](/guides/configuration#trust-gate).
-</Warning>
+  <Visibility for="agents">
+    The key is `<basename>-<first 8 characters of the sha256 of the real path>`. `checkpoints.db`
+    is the source of truth for the content of a chat. `threads.json` has only titles, agents and
+    times. For how settings from several places combine, see
+    [Configuration](/guides/configuration).
+  </Visibility>
+</Accordion>
 
-## Re-run the wizard
+<Accordion title="Use a second, separate home">
+  ```bash
+  ziro --home work           # uses ~/.ziro-work
+  ziro --home ~/clients/acme
+  ```
 
-```bash
-ziro setup
-```
+  Settings, keys, memory, chats and plugins then come from that folder. The environment variable
+  `ZIRO_HOME` does the same. Neither moves the program itself. See [Homes](/reference/cli#homes).
 
-This re-opens the first-run wizard with every field prefilled, even when a key is
-already configured. Use it to re-key, switch the default model or provider, change
-theme, or add a custom provider. The same sections are reachable in-session with
-`/settings`.
+  If you installed Ziro before version 0.4.0, run the install script once more before you use
+  `ZIRO_HOME`. The older commands looked for the program there too.
+</Accordion>
 
 ## Upgrade
 
 ```bash
-ziro upgrade                  # install the latest release and switch to it
-ziro upgrade --version 0.4.0  # install a specific one
-ziro upgrade --list           # what is installed, and which one is live
-ziro upgrade --rollback       # go back to the previous version
+ziro upgrade                  # the latest version
+ziro upgrade --version 0.4.0  # a certain one
+ziro upgrade --list           # what is installed
+ziro upgrade --rollback       # back to the previous version
 ```
 
-The new version is built in its own environment under `~/.ziro/versions/` and the
-`current` pointer is replaced only after it verifies. Nothing that is running is
-ever written to, so a failed download or a broken release leaves your working install
-exactly as it was.
+The new version is built beside the old one and used only after it was checked. A failed upgrade
+leaves the version you have as it was.
 
-The two most recent versions are kept, so `--rollback` needs no download. The
-index host is configurable with `ZIRO_PYPI_HOST` and defaults to `test.pypi.org`.
+<Accordion title="Upgrade details">
+  - Ziro keeps the new version and the one before it, so going back needs no download.
+  - Your optional extras are not carried over. [Add them again](#optional-dependency-groups).
+  - With pipx, `uv tool` or a source checkout, `ziro upgrade` runs a plain pip upgrade in place, and
+    the three options do not work.
 
-<Note>
-Upgrades use [uv](https://docs.astral.sh/uv/) when it is available, and fetch it
-into `~/.ziro/tools` when it is not. uv links files out of its cache, so a second
-version costs only the packages that changed. Without uv it falls back to pip, which
-copies every file and is much slower.
-</Note>
+  <Visibility for="agents">
+    Upgrades use uv, and download it into `~/.ziro/tools` when it is missing. uv links files from
+    its cache, so a second version costs only the packages that changed. Without uv, Ziro uses pip,
+    which copies every file and is much slower. `ZIRO_PYPI_HOST` sets the index host; the default is
+    `test.pypi.org`.
+  </Visibility>
+</Accordion>
 
-Installs made by pipx, `uv tool`, or a source checkout are left to whatever made
-them: `ziro upgrade` runs the plain in-place pip upgrade there, and `--version`,
-`--list`, and `--rollback` do not apply.
+## Add what you need
 
-## Optional services
+<Accordion title="Guardrails and voice that run on your machine" id="optional-dependency-groups">
+  Two extras are large, so they are not installed at first:
 
-These commands need a source checkout, which holds the Docker Compose file.
+  | Extra | What you get |
+  | --- | --- |
+  | `guardrails-local` | [Guardrails](/concepts/guardrails) without a cloud service: Presidio for personal data, Llama Guard for harmful content |
+  | `voice-local` | [Voice](/guides/voice) without a cloud service: faster-whisper to listen, Piper to speak |
 
-| Service | Command | What it gives you |
-|---|---|---|
-| SearXNG | `docker compose up -d searxng` | A self-hosted backend for `web_search`. Set `provider: searxng` and `searxng_url` in the agent's `websearch` section. The default backend is keyless DuckDuckGo, so this is only needed if you want your own instance |
-| PDF sandbox image | `docker compose build pdf-sandbox` | Builds `ziro-pdf:latest`, an image you can run shell commands in. Ziro uses it only when `shell.sandbox_launcher` is set to start it. See [Shell and files](/guides/shell-and-files) |
-| PostgreSQL + pgvector | `docker compose up -d postgres` | Production storage backend |
+  Add them in a chat:
 
-<Note>
-There is no automatic fallback between web-search backends. If you configure
-`searxng` and the container is not running, the tool returns a readable error rather
-than silently switching to DuckDuckGo.
-</Note>
+  ```text
+  /capability add guardrails-local
+  /capability add voice-local
+  ```
 
-## Index your own content
+  The first also turns on the input and output guards of the agent you are talking to. With pipx,
+  name the extra in the install command.
 
-Index documents for the agent's document search:
+  If `/capability add` finds no installer after an upgrade, install
+  [uv](https://docs.astral.sh/uv/) and try again.
+</Accordion>
 
-```bash
-python -m ziro.rag.indexer ./my-docs/ ./report.pdf
-```
+<Accordion title="Store everything in PostgreSQL" id="storage-modes">
+  | | Turned on by | Memory | Chats | Document index |
+  | --- | --- | --- | --- | --- |
+  | Local files | Nothing, this is the default | SQLite | SQLite | FAISS |
+  | PostgreSQL | `DATABASE_URL` | PostgreSQL | PostgreSQL | pgvector |
 
-A folder adds its `.txt` and `.md` files. Name each `.pdf` or other text file yourself. In
-dev mode every run replaces the previous index, so pass everything in one command. In a
-script install, use Ziro's own Python (see [Run a Python module](#run-a-python-module)).
+  You need a server with the pgvector extension. A source checkout has one ready:
 
-Skills need no indexing step: Ziro picks up a new `SKILL.md` on its own.
+  ```bash
+  docker compose up -d postgres
+  ```
 
-## Verify the install
+  Then set `DATABASE_URL` in the **Advanced** part of `ziro setup`, with `/settings`, or in
+  `~/.ziro/.env`. It counts from the next start.
 
-```bash
-ziro agents list
-```
+  The two do not share anything: chats and memories from one are not visible in the other.
+</Accordion>
 
-This lists every agent with its on/off state and does not call a model. It is a quick
-check that the package, the agents, and the config layers all load.
+<Accordion title="Search your own documents" id="index-your-own-content">
+  ```bash
+  python -m ziro.rag.indexer ./my-docs/ ./report.pdf
+  ```
 
-## Next steps
+  From a folder it takes the `.txt` and `.md` files. Name every PDF and every other text file
+  yourself. Without PostgreSQL, each run replaces the last index, so name everything in one command.
 
-<Columns cols={2}>
-  <Card title="Quickstart" icon="/icons/quickstart.svg" href="/quickstart">
-    Run the wizard and hold your first conversation.
-  </Card>
-  <Card title="Environment variables" icon="/icons/keys.svg" href="/reference/environment">
-    The variables you can set and what they change.
-  </Card>
-  <Card title="Providers" icon="/icons/any-model.svg" href="/guides/providers">
-    OpenRouter, Anthropic, OpenAI, and custom endpoints.
-  </Card>
-</Columns>
+  With the install script, use [Ziro's own Python](#run-a-python-module). Skills need no index:
+  Ziro finds a new `SKILL.md` by itself.
+</Accordion>
+
+<Accordion title="Download the local models ahead of time" id="pre-cache-the-local-models">
+  Ziro downloads a model when something first needs it. To do it now, use
+  [Ziro's own Python](#run-a-python-module):
+
+  ```bash
+  python -m ziro_cli.cli.startup
+  ```
+
+  | Model | Used for | Downloaded |
+  | --- | --- | --- |
+  | `all-MiniLM-L6-v2` and a small reranker | Document search and memory | Always |
+  | spaCy `en_core_web_lg` | Finding personal data with Presidio | With `guardrails-local` |
+  | Llama Guard 3 1B | Finding harmful content | Always |
+  | A Piper voice | Speaking | With `voice-local` |
+
+  <Warning>
+  The Llama Guard step can stop with an error, because it calls `huggingface-cli`, which current
+  Hugging Face versions no longer support. The first models are saved by then. If you want Llama
+  Guard, download it with `hf`, which is in the same folder as Ziro's Python, and run the step again:
+
+  ```bash
+  hf download QuantFactory/Llama-Guard-3-1B-GGUF \
+    --include Llama-Guard-3-1B.Q4_K_M.gguf --local-dir ~/.ziro/models
+  ```
+  </Warning>
+
+  <Visibility for="agents">
+    In a source checkout the folder is `./data/models`. Only what is missing is downloaded, in the
+    order of the table. Once the embedding model and the reranker are cached, Ziro starts in Hugging
+    Face offline mode, which skips network checks on every start. The interface never waits for these
+    models.
+  </Visibility>
+</Accordion>
+
+<Accordion title="Run a Python module" id="run-a-python-module">
+  Some commands in these docs start with `python -m`. The install script keeps its Python off your
+  PATH, so write the full path:
+
+  <CodeGroup>
+
+  ```bash macOS and Linux
+  ~/.ziro/versions/$(cat ~/.ziro/current)/bin/python -m ziro_cli.cli.startup
+  ```
+
+  ```powershell Windows
+  & "$HOME\.ziro\versions\$(Get-Content $HOME\.ziro\current)\Scripts\python.exe" -m ziro_cli.cli.startup
+  ```
+
+  </CodeGroup>
+
+  In a source checkout, write `uv run python -m ...`.
+</Accordion>
+
+<Accordion title="Services you can run with Docker" id="optional-services">
+  Ziro needs none of them. The commands work in a source checkout, which has the Compose file.
+
+  | Service | Command | What it is for |
+  | --- | --- | --- |
+  | SearXNG | `docker compose up -d searxng` | Your own search engine for `web_search`, instead of DuckDuckGo. Set `provider: searxng` and `searxng_url` in the agent's `websearch` section |
+  | PDF sandbox | `docker compose build pdf-sandbox` | An image, `ziro-pdf:latest`, to run shell commands in. Used only when `shell.sandbox_launcher` starts it. See [Shell and files](/guides/shell-and-files) |
+  | PostgreSQL | `docker compose up -d postgres` | [Storage](#storage-modes) |
+
+  If you chose SearXNG and it is not running, the search returns an error. Ziro does not switch to
+  DuckDuckGo by itself.
+</Accordion>
+
+<Accordion title="Check the installation, or run the setup again" id="verify-the-install">
+  ```bash
+  ziro agents list    # needs no model
+  ziro config doctor  # checks your settings files
+  ziro setup          # asks for key, provider, model and theme again
+  ```
+
+  `ziro setup` shows what you have now, so you change only what you want. In a chat, `/settings`
+  does the same.
+</Accordion>
+
+Next: [Quickstart](/quickstart).
