@@ -374,7 +374,7 @@ async def test_fork_of_a_fork_at_an_inherited_reply_keeps_only_that_replys_runs_
     from ziro.memory.checkpointer import delete_thread
     from ziro.subagents.orchestrator import load_transcript
 
-    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(media_store, "media_root", lambda: tmp_path / "data" / "media")
     key = media_store.put(b"PNG", ".png", "t")
     store = InMemoryStore()
 
@@ -518,7 +518,7 @@ async def test_image_in_copied_message_loads_after_original_deleted(tmp_path, mo
     from ziro.io import media_store
     from ziro.memory.checkpointer import delete_thread
 
-    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(media_store, "media_root", lambda: tmp_path / "data" / "media")
     key = media_store.put(b"PNG", ".png", "t")
     saver = MemorySaver()
     graph = _tiny_graph(saver)

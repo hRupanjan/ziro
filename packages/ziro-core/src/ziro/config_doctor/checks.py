@@ -302,14 +302,19 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
         effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
-    issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
-    issues += _untrusted_key_issues(f, ctx, parsed, "shell", doc.get("shell"), ("shell",))
+    for section in ("subagents", "shell", "tools", "meta"):
+        issues += _untrusted_key_issues(f, ctx, parsed, section, doc.get(section), (section,))
     issues += _nested_sandbox_issues(f, parsed, doc.get("shell"), ("shell",))
     issues += _sandbox_template_issues(f, parsed, doc.get("sandbox"), ("sandbox",))
     effective = _effective_sandbox_issue(f, ctx, parsed, doc.get("sandbox"))
     if effective is not None:
         issues.append(effective)
     if f.untrusted:
+        meta = doc.get("meta")
+        if isinstance(meta, dict) and any(o.agent == f.agent and not o.untrusted for o in ctx.files):
+            for key in sorted({"name", "description", "enabled"} & set(meta)):
+                issues.append(_issue(f, parsed, ("meta", key), "warning",
+                                     f"meta.{key} in an untrusted project", E.UNTRUSTED))
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
                                  f"{section} in an untrusted project", E.UNTRUSTED))
@@ -344,6 +349,8 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
                    if f.section == "guardrails" else data)
         for p in strict_problems(section_model(f.section), checked):
             effect = E.section_effect(f.section, p.loc, unknown_key=p.unknown_key)
+            if effect == E.FAILS and f.untrusted and f.path.name in DANGEROUS_PROJECT_FILES:
+                effect = E.UNTRUSTED
             issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())
@@ -381,6 +388,8 @@ def check_layer(f: ConfigFile, ctx: Context) -> list[Issue]:
         section = str(p.loc[0]) if p.loc else ""
         issues.append(_issue(f, parsed, p.loc, "error", p.message,
                              E.layer_effect(section, unknown_key=p.unknown_key)))
+    if "data" in doc and f.layer != "user":
+        issues.append(_issue(f, parsed, ("data",), "warning", f"data in the {f.layer} settings", E.DATA_PROJECT))
     if f.untrusted:
         for section in ("mcp", "skills"):
             if section in doc:
@@ -405,6 +414,8 @@ def check_registry(f: ConfigFile, ctx: Context) -> list[Issue]:
     parsed, issues = load_file(f, E.REGISTRY_DEFAULT, E.REGISTRY_DEFAULT)
     if parsed is None or parsed.data is None:
         return issues
+    if f.untrusted:
+        issues.append(_issue(f, parsed, ("default",), "warning", "default agent in an untrusted project", E.UNTRUSTED))
     for p in strict_problems(RegistrySpec, parsed.data):
         effect = E.IGNORED if p.unknown_key else E.REGISTRY_DEFAULT
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
@@ -414,6 +425,7 @@ def check_registry(f: ConfigFile, ctx: Context) -> list[Issue]:
 def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
     from ziro.core.flavours import FlavourSpec
     from ziro.core.settings_io import SECTION_MAP
+    from ziro.core.trust import DANGEROUS_SECTIONS
     from ziro.schemas.lenient import validate_lenient
     from ziro.schemas.sections import section_model
 
@@ -437,7 +449,10 @@ def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
                 issues.append(_issue(f, parsed, (group, key), "error", "expected a mapping", E.OVERLAY_IGNORED))
             else:
                 section = SECTION_MAP[fname]
-                if section == "shell":  # the one overlay the loader strips (_trusted_flavour_overrides)
+                if f.untrusted and section in DANGEROUS_SECTIONS:
+                    issues.append(_issue(f, parsed, (group, key), "warning",
+                                         f"{section} in an untrusted project", E.UNTRUSTED))
+                if section == "shell":  # stripped per key (_trusted_flavour_overrides)
                     issues += _untrusted_key_issues(f, ctx, parsed, section, patch, (group, key))
                     issues += _nested_sandbox_issues(f, parsed, patch, (group, key))
                 # An overlay replaces the whole backends key, so a typeless
@@ -632,6 +647,19 @@ def check_mcp_env() -> list[Issue]:
                              "one, add secrets: [NAME] (set the value with `ziro secrets set NAME`), or "
                              "inherit_env: true to keep the old behaviour for now.", E.MCP_MINIMAL_ENV))
     return out
+
+
+def check_data_location() -> list[Issue]:
+    """An unknown ``ZIRO_DATA_LOCATION`` (the settings key is checked with its file)."""
+    import os
+
+    from ziro.core.paths import DATA_LOCATION_ENV, DATA_LOCATIONS
+
+    value = os.environ.get(DATA_LOCATION_ENV, "").strip()
+    if not value or value.lower() in DATA_LOCATIONS:
+        return []
+    return [Issue(DATA_LOCATION_ENV, None, "env", "error", "",
+                  f"{DATA_LOCATION_ENV}={value!r} is not one of: {', '.join(DATA_LOCATIONS)}", E.DATA_LOCATION)]
 
 
 def check_plugin_mcp() -> list[Issue]:

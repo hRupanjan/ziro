@@ -35,7 +35,8 @@ def test_fields_are_plugin_keys_only():
         "strict_known_marketplaces", "blocked_marketplaces"]
 
 
-def test_enabled_plugins_local_over_project_over_user(dirs):
+def test_enabled_plugins_local_over_project_over_user(dirs, monkeypatch):
+    monkeypatch.setenv("ZIRO_TRUST_ALL", "1")
     user, proj = dirs
     _w(user / "settings.json", {"enabledPlugins": {"a@m": True, "b@m": True}, "env": {"X": "1"}})
     _w(proj / ".claude/settings.json", {"enabledPlugins": {"b@m": False, "c@m": True}})
@@ -74,7 +75,8 @@ def test_project_extra_marketplaces_need_trusted_workspace(dirs, monkeypatch):
     assert list(C.load_cc_settings(proj).extra_known_marketplaces) == ["p"]
 
 
-def test_strict_intersects_and_blocked_unions(dirs):
+def test_strict_intersects_and_blocked_unions(dirs, monkeypatch):
+    monkeypatch.setenv("ZIRO_TRUST_ALL", "1")
     user, proj = dirs
     a, b = {"source": "github", "repo": "o/a"}, {"source": "github", "repo": "o/b"}
     _w(user / "settings.json", {"strictKnownMarketplaces": [a, b], "blockedMarketplaces": [a]})
@@ -230,13 +232,13 @@ def test_trust_store_error_keeps_user_layer_and_treats_project_as_untrusted(dirs
     _assert_user_policy_survives(s)
 
 
-def test_untrusted_project_may_only_disable(dirs, monkeypatch):
+def test_untrusted_project_changes_no_plugin(dirs, monkeypatch):
     user, proj = dirs
     _w(user / "settings.json", {"enabledPlugins": {"a@m": False, "b@m": True}})
     _w(proj / ".claude/settings.json", {"enabledPlugins": {"a@m": True, "b@m": False, "c@m": True}})
     _w(proj / ".claude/settings.local.json", {"enabledPlugins": {"d@m": True, "e@m": False}})
     monkeypatch.setattr("ziro.core.trust.is_trusted", lambda _: False)
-    assert dict(C.load_cc_settings(proj).enabled_plugins) == {"a@m": False, "b@m": False, "e@m": False}
+    assert dict(C.load_cc_settings(proj).enabled_plugins) == {"a@m": False, "b@m": True}
     monkeypatch.setattr("ziro.core.trust.is_trusted", lambda _: True)
     assert dict(C.load_cc_settings(proj).enabled_plugins) == {
         "a@m": True, "b@m": False, "c@m": True, "d@m": True, "e@m": False}

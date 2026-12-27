@@ -1312,7 +1312,7 @@ def _maybe_prompt_trust() -> None:
     import sys
 
     try:
-        from ziro.core.paths import find_project_root
+        from ziro.core.paths import find_project_root, forget_data_location
         from ziro.core import trust
     except Exception:  # noqa: BLE001
         return
@@ -1329,16 +1329,17 @@ def _maybe_prompt_trust() -> None:
     stale = trust.is_recorded(proj)
     note = " (its config changed since you trusted it)" if stale else ""
     print(f"\nThis directory ships project config ({', '.join(found)}){note}:\n  {proj}")
-    print("Trusting it lets its permissions/MCP/hooks/.env load. Only trust code you know.")
+    print("Trusting it lets its permissions, MCP, hooks, plugins, .env and safety settings load. Only trust code you know.")
     try:
         ans = input("Trust this directory? [y/N] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         ans = ""
     if ans in ("y", "yes"):
         trust.record_trust(proj)
+        forget_data_location()
         print("Trusted. Its project config will load.\n")
     else:
-        print("Left untrusted: project permissions/MCP/hooks/.env are ignored.\n")
+        print("Left untrusted: those project settings are ignored and its plugins stay off.\n")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1501,10 +1502,13 @@ def _home_flag() -> str:
 
 def main() -> None:
     import json
+    import os
     import sys
 
     from ziro_cli.homes import apply_home
 
+    # Windows looks in the current folder first, so a cloned repo's git.exe would run instead of git.
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     sys.argv = [sys.argv[0], *apply_home(sys.argv[1:])]  # idempotent; covers `python -m ziro_cli.main`
 
     # Harden stdio to UTF-8 up front so EVERY path prints safely — including the
@@ -1665,8 +1669,13 @@ def main() -> None:
             sys.exit(EXIT_STEP_LIMIT)
         return
 
-    # Interactive only: offer to trust a project .ziro/ before building the engine.
+    # Interactive only: offer to trust a project .ziro/ before building the engine, then (trusted
+    # folders only) to copy the chats it saved in the folder before they moved home.
     _maybe_prompt_trust()
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from ziro_cli.cli.config import ask_copy
+
+        ask_copy()
 
     try:
         # 2) TUI — default on a real terminal when Textual is importable. Runs the

@@ -12,7 +12,7 @@ def test_load_agent_config_returns_system_prompt(tmp_path, monkeypatch):
 
     import ziro.core.config as config
     importlib.reload(config)
-    result = config.load_agent_config()
+    result = config.load_agent_config(tmp_path / "agent_config.yaml")
 
     assert result.system_prompt == "You are a pirate. Respond only in pirate speak."
 

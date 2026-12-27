@@ -274,10 +274,10 @@ class _Saver:
 
 
 def _record(**updates) -> dict:
-    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import data_identity, resolve_workspace_data_dir
 
     return {
-        "run_id": "root::sub::tester::1-abc", "data_dir": str(resolve_workspace_data_dir()), "user_id": "u",
+        "run_id": "root::sub::tester::1-abc", "data_dir": data_identity(), "user_id": "u",
         "session_id": "root", "root_thread": "root", "parent_thread": "root", "parent_ai_message_id": "ai1",
         "parent_position": 0, "task_index": 0, "parent_agent_id": "default", "agent_id": "tester", "task": "go",
         "depth": 1, "attempt": 0, "model": "m", "provider": "openrouter", "route": None, "effort": None,
@@ -475,7 +475,7 @@ async def test_paused_child_not_swept(tmp_path):
 
     u = uuid.uuid4().hex[:8]
     root, child, finished = f"root-{u}", f"root-{u}::sub::tester::1-abc::m0", f"root-{u}::sub::tester::2-def::m0"
-    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import data_identity, resolve_workspace_data_dir
 
     async def present(cp, thread) -> bool:
         return await cp.aget_tuple({"configurable": {"thread_id": thread}}) is not None
@@ -486,7 +486,7 @@ async def test_paused_child_not_swept(tmp_path):
                           {"source": "input", "step": 0, "parents": {}}, {})
         await cp.spawn_records.put(_record(
             run_id=f"{root}::sub::tester::1-abc", root_thread=root, parent_thread=root, session_id=root,
-            data_dir=str(resolve_workspace_data_dir()), configurable={"thread_id": child}))
+            data_dir=data_identity(), configurable={"thread_id": child}))
         await cp.adelete_thread(child)  # the cleanup after a cancelled attempt must not take a running child
         if hasattr(cp, "_sweep"):  # the old-DB sweep is the sqlite saver's
             await cp._sweep()

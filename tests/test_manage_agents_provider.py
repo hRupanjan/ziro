@@ -44,10 +44,15 @@ def test_changes_to_a_built_in_agent_take_effect_and_leave_the_package_alone() -
     assert ma.cmd_remove(_args(agent_id="researcher")) == 1
 
 
-def test_a_project_that_overrides_the_key_is_reported(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_only_a_trusted_project_can_override_the_key_and_that_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     d = tmp_path / ".ziro" / "agents" / "researcher"
     d.mkdir(parents=True)
     (d / "settings.yaml").write_text("meta:\n  enabled: true\n", encoding="utf-8")
+    monkeypatch.delenv("ZIRO_TRUST_ALL", raising=False)
+    assert ma.cmd_disable(_args(agent_id="researcher")) == 0  # untrusted: it cannot turn the agent back on
+    monkeypatch.setenv("ZIRO_TRUST_ALL", "1")
     assert ma.cmd_disable(_args(agent_id="researcher")) == 1
     assert "this project's" in capsys.readouterr().err
 

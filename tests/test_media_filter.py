@@ -11,7 +11,7 @@ from ziro.llm import capabilities as caps
 
 @pytest.fixture(autouse=True)
 def _env(tmp_path, monkeypatch):
-    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(media_store, "media_root", lambda: tmp_path / "media")
     caps.reset_rejections()
 
 
