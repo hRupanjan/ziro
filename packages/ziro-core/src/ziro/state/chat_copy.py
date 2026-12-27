@@ -38,8 +38,9 @@ _ANSWER_FILE = "chats-copy.json"
 # not chats, and the destination keeps its own: this session may hold its logs open, and an audit
 # trail is never overwritten (the old one stays in the source)
 _SKIP = frozenset({"logs", "audit"})
-# The tables of checkpoints.db, and the column that says which chat a row is part of.
-_THREAD_COLUMN = {"checkpoints": "thread_id", "writes": "thread_id", "spawn_record": "root_thread"}
+# The tables of checkpoints.db, and what in a row names a chat: all of them must be among the copied ones.
+_THREAD_COLUMNS = {"checkpoints": ("thread_id",), "writes": ("thread_id",),
+                   "spawn_record": ("root_thread", "COALESCE(parent_thread, root_thread)")}
 
 
 @dataclass(frozen=True)
@@ -143,8 +144,10 @@ def blocker(src: Path, dst: Path, root: Path) -> str | None:
     link = _link_inside(src) or (_link_inside(dst) if dst == project_data_dir(root) else None)
     if link is not None:
         return f"{link} is a link; copy refused"
+    if not _roots(src):
+        return f"no chats could be read in {src}"
     if not new_chats(src, dst):
-        return f"every chat in {src} is already in {dst}, or it cannot be read"
+        return f"every chat in {src} is already in {dst}"
     return None
 
 
@@ -246,33 +249,44 @@ def _copy_new(src: Path, dst: Path) -> None:
             part.unlink(missing_ok=True)
 
 
+def _columns(con: sqlite3.Connection, schema: str, table: str) -> list[str]:
+    return [row[1] for row in con.execute(f"PRAGMA {schema}.table_info({table})")]
+
+
 def _copy_threads(src: Path, dst: Path, chats: set[str]) -> None:
-    """Add the rows of ``chats`` to ``dst`` in one transaction. Reads a live DB as it is, its WAL included."""
+    """Add the rows of ``chats`` to ``dst`` in one transaction. Reads a live DB as it is, its WAL included.
+    The tables are always ziro's own: a table definition from the source would rule every later chat."""
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    from ziro.subagents.records import _SQLITE_SCHEMA
+
+    with closing(_ro(src)) as old:
+        vacuum, version = (int(old.execute(f"PRAGMA {p}").fetchone()[0]) for p in ("auto_vacuum", "user_version"))
     with closing(sqlite3.connect(dst.resolve().as_uri(), uri=True, timeout=30, isolation_level=None)) as con:
+        if not con.execute("SELECT 1 FROM sqlite_master").fetchone():  # new: maintained as the old one was
+            con.execute(f"PRAGMA auto_vacuum = {vacuum}")
+            con.execute(f"PRAGMA user_version = {version}")
+        SqliteSaver(con).setup()
+        for statement in _SQLITE_SCHEMA:
+            con.execute(statement)
+        # after the setup: its journal_mode would also go to the read-only source
         con.execute("ATTACH DATABASE ? AS old", (f"{src.resolve().as_uri()}?mode=ro",))
         con.create_function("copied", 1, lambda thread: str(thread).split("::", 1)[0] in chats)
-        if not con.execute("SELECT 1 FROM main.sqlite_master").fetchone():  # a new DB: set up as the old one was
-            con.execute(f"PRAGMA main.auto_vacuum = {con.execute('PRAGMA old.auto_vacuum').fetchone()[0]}")
-            con.execute("PRAGMA main.journal_mode = WAL")
-            con.execute(f"PRAGMA main.user_version = {con.execute('PRAGMA old.user_version').fetchone()[0]}")
         con.execute("BEGIN IMMEDIATE")
-        have = {name for (name,) in con.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
-        for table, sql in con.execute("SELECT name, sql FROM old.sqlite_master WHERE type='table'").fetchall():
-            if (key := _THREAD_COLUMN.get(table)) is None:
-                continue
-            if table not in have:
-                con.execute(sql)
-            columns = ", ".join(f'"{row[1]}"' for row in con.execute(f"PRAGMA old.table_info({table})"))
-            con.execute(f"INSERT OR IGNORE INTO main.{table} ({columns}) SELECT {columns} FROM old.{table} "
-                        f"WHERE copied({key})")
-        con.execute("COMMIT")  # an error before this line leaves dst as it was
+        for table, threads in _THREAD_COLUMNS.items():
+            theirs = _columns(con, "old", table)
+            columns = ", ".join(c for c in _columns(con, "main", table) if c in theirs)
+            if columns:
+                con.execute(f"INSERT OR IGNORE INTO main.{table} ({columns}) SELECT {columns} FROM old.{table} WHERE "
+                            + " AND ".join(f"copied({t})" for t in threads))
+        con.execute("COMMIT")  # an error before this line leaves dst's chats as they were
 
 
 def copy_chats(src: Path, dst: Path) -> int:
     """Add the chats of ``src`` that ``dst`` (the active location) lacks; return how many.
 
-    Their files go first, then their thread list entries, then the chats in one transaction. So a
-    crash leaves at most files no chat uses, and the next copy still finds the chats missing."""
+    Their files go first, then the chats in one transaction, and the thread list last. So a failure
+    leaves at most files no chat uses, and the next copy still finds the chats missing."""
     from ziro.state.fileio import load_json
     from ziro.state.threads_index import _edit
 
@@ -294,5 +308,5 @@ def copy_chats(src: Path, dst: Path) -> int:
             if thread in chats and isinstance(value, dict) and "flavour" in value:
                 # a chat from the folder may not start in auto mode or switch a plugin on
                 index[thread] = {k: v for k, v in value.items() if not in_folder or k not in ("mode", "plugins")}
-    _copy_threads(_chats_db(src), _chats_db(dst), chats)
+        _copy_threads(_chats_db(src), _chats_db(dst), chats)  # the list is saved only when this worked
     return len(chats)

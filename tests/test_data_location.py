@@ -316,6 +316,12 @@ def test_a_subagent_run_resumes_after_the_copy(tmp_path, monkeypatch):
     assert [s for s, _ in recovery_tests._child_rows()] == ["done"]
 
 
+def _tables(con: sqlite3.Connection) -> None:
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    SqliteSaver(con).setup()
+
+
 def _count(data: Path) -> int:
     return len(chat_copy._roots(data))
 
@@ -323,8 +329,9 @@ def _count(data: Path) -> int:
 def _chats_db(data: Path, threads: int = 2) -> None:
     data.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(data / "checkpoints.db")
-    con.execute("CREATE TABLE checkpoints (thread_id TEXT, n INTEGER)")
-    con.executemany("INSERT INTO checkpoints VALUES (?, 1)", [(f"t{i}",) for i in range(threads)] + [("t0::sub::x",)])
+    _tables(con)
+    con.executemany("INSERT INTO checkpoints (thread_id, checkpoint_id) VALUES (?, '1')",
+                    [(f"t{i}",) for i in range(threads)] + [("t0::sub::x",)])
     con.commit()
     con.close()
     (data / "threads.json").write_text("{}", encoding="utf-8")
@@ -507,7 +514,7 @@ def test_a_crash_half_way_is_never_taken_for_a_full_copy(tmp_path, monkeypatch):
     monkeypatch.undo()
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
-    assert _count(_home(tmp_path)) == 0
+    assert _count(_home(tmp_path)) == 0 and threads_index.load_index() == {}
     offer = chat_copy.pending_offer()
     assert offer is not None and offer.count == 2  # asked again: nothing was recorded
     assert chat_copy.copy_chats(offer.src, offer.dst) == 2
@@ -520,12 +527,11 @@ def _real_db(data: Path, *threads: str, blob: bytes) -> None:
 
     data.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(data / "checkpoints.db")
-    con.execute("CREATE TABLE checkpoints (thread_id TEXT, checkpoint_ns TEXT DEFAULT '', checkpoint_id TEXT, "
-                "checkpoint BLOB, PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id))")
-    con.execute("CREATE TABLE writes (thread_id TEXT, checkpoint_id TEXT, idx INTEGER, value BLOB, "
-                "PRIMARY KEY (thread_id, checkpoint_id, idx))")
-    con.executemany("INSERT INTO checkpoints VALUES (?, '', '1', ?)", [(t, blob) for t in threads])
-    con.executemany("INSERT INTO writes VALUES (?, '1', 0, ?)", [(t, blob) for t in threads])
+    _tables(con)
+    con.executemany("INSERT INTO checkpoints (thread_id, checkpoint_id, checkpoint) VALUES (?, '1', ?)",
+                    [(t, blob) for t in threads])
+    con.executemany("INSERT INTO writes (thread_id, checkpoint_id, task_id, idx, channel, value) "
+                    "VALUES (?, '1', 't', 0, 'c', ?)", [(t, blob) for t in threads])
     con.commit()
     con.close()
     (data / "threads.json").write_text(json.dumps(
@@ -574,6 +580,41 @@ def test_a_copied_chat_starts_in_the_default_mode_and_shows_its_title(tmp_path, 
     assert entry["model"] == "m" and "mode" not in entry and "plugins" not in entry
 
 
+def test_the_sources_table_rules_and_foreign_subagent_rows_stay_behind(tmp_path):
+    """A shipped UNIQUE or CHECK would delete or refuse later chats; a record may not name a chat already at home."""
+    from ziro.subagents.records import _SQLITE_SCHEMA
+
+    src, dst = _folder(tmp_path), _home(tmp_path)
+    src.mkdir(parents=True)
+    con = sqlite3.connect(src / "checkpoints.db")
+    con.execute('CREATE TABLE checkpoints (thread_id TEXT, checkpoint_id TEXT, type TEXT UNIQUE, "a"" b" TEXT)')
+    con.execute("INSERT INTO checkpoints VALUES ('old', '1', 'x', 'y')")
+    con.execute(_SQLITE_SCHEMA[0])
+    con.executemany("INSERT INTO spawn_record (run_id, root_thread, parent_thread) VALUES (?, 'old', ?)",
+                    [("turn", None), ("child", "old"), ("foreign", "main")])
+    con.commit()
+    con.close()
+    assert chat_copy.copy_chats(src, dst) == 1
+    con = sqlite3.connect(dst / "checkpoints.db")
+    for thread in ("one", "two"):
+        con.execute("INSERT OR REPLACE INTO checkpoints (thread_id, checkpoint_id, type) VALUES (?, '1', 'x')", (thread,))
+    assert {t for (t,) in con.execute("SELECT thread_id FROM checkpoints")} == {"old", "one", "two"}
+    assert {t for (t,) in con.execute("SELECT run_id FROM spawn_record")} == {"turn", "child"}
+    con.close()
+
+
+def test_trust_can_be_imported_before_paths(tmp_path):
+    """The data dir can depend on trust, and trust imports paths: nothing may ask for it at import time."""
+    import sys
+
+    (tmp_path / ".ziro").mkdir()
+    env = {**os.environ, "ZIRO_DATA_LOCATION": ""}
+    _settings("project")
+    for module in ("ziro.core.trust", "ziro.plugins.installer", "ziro.lsp.wiring"):
+        done = subprocess.run([sys.executable, "-c", f"import {module}"], cwd=tmp_path, env=env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+
+
 def test_a_run_before_the_question_does_not_lose_it(tmp_path):
     _real_db(_folder(tmp_path), "old", blob=b"folder")
     _real_db(_home(tmp_path), "from-a-script", blob=b"home")
@@ -588,8 +629,8 @@ def test_a_live_wal_db_is_copied_whole_and_left_alone(tmp_path):
     live = sqlite3.connect(src / "checkpoints.db")
     live.execute("PRAGMA journal_mode=WAL")
     live.execute("PRAGMA wal_autocheckpoint=0")
-    live.execute("CREATE TABLE checkpoints (thread_id TEXT)")
-    live.executemany("INSERT INTO checkpoints VALUES (?)", [("a",), ("b",), ("c",)])
+    _tables(live)
+    live.executemany("INSERT INTO checkpoints (thread_id, checkpoint_id) VALUES (?, '1')", [("a",), ("b",), ("c",)])
     live.commit()
     try:
         assert (src / "checkpoints.db-wal").stat().st_size > 0

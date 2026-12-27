@@ -2,7 +2,7 @@
 
 The resolver *functions* re-read the environment on every call (no import-time
 caching) so a test can `monkeypatch.setenv` and observe the effect. The module
-constants (`DATA_DIR`, `MODELS_DIR`, `WORKSPACE_ROOT`, `USER_ROOT`) are
+constants (`MODELS_DIR`, `WORKSPACE_ROOT`, `USER_ROOT`) are
 import-time snapshots and are asserted only for their dev-checkout value.
 
 Dev-checkout invariant: this repo has a `pyproject.toml` at PACKAGE_ROOT, so

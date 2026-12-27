@@ -379,10 +379,13 @@ def uses_project_data(workspace: Path | None = None) -> bool:
     root = (workspace or resolve_workspace_root()).resolve()
     key = (str(root), str(resolve_user_root()), *(os.environ.get(n, "") for n in (DATA_LOCATION_ENV, "ZIRO_TRUST_ALL")))
     if key not in _USES_PROJECT_DATA:
-        from ziro.core.trust import is_trusted
-
         location, source = data_location()
-        _USES_PROJECT_DATA[key] = location == "project" and (source == "env" or is_trusted(root))
+        uses = location == "project"
+        if uses and source != "env":
+            from ziro.core.trust import is_trusted
+
+            uses = is_trusted(root)
+        _USES_PROJECT_DATA[key] = uses
     return _USES_PROJECT_DATA[key]
 
 
@@ -442,9 +445,6 @@ def resolve_models_dir() -> Path:
 WORKSPACE_ROOT = resolve_workspace_root()
 USER_ROOT = resolve_user_root()
 
-# Back-compat data constants. Their *value* now honors the partition (DATA_DIR is
-# per-project workspace data; MODELS_DIR is per-user), but in a dev checkout both
-# resolve to the repo dirs exactly as before. Per-USER sinks (ui_prefs, model
-# catalog, OAuth tokens) import resolve_user_data_dir() directly, not DATA_DIR.
-DATA_DIR = resolve_workspace_data_dir()
+# Per-user; the repo's own folder in a dev checkout. There is no such constant for the
+# per-project data: where it lives can depend on trust, which imports this module.
 MODELS_DIR = resolve_models_dir()
