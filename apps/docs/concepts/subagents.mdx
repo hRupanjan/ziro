@@ -1,103 +1,79 @@
 ---
 title: "Subagents"
-description: "Context isolation by delegation: a parent hands a self-contained subtask to a child agent and gets back one concise result."
+description: "An agent can hand a task to a helper that works on its own and brings back one short result."
 icon: "/icons/subagents.svg"
 keywords: ["subagent", "delegation", "agent.md", "context isolation", "spawn_subagent"]
 ---
 
-A subagent runs a self-contained subtask in an **isolated context**: its own
-persona, an empty message history, and a restricted toolset. The parent gets back
-one compact result instead of every file and page the child read. You do not pick a
-subagent yourself; the agent you talk to starts it, or you ask it to ("have the
-reviewer look at this diff").
+import { SubagentPicture } from "/snippets/pictures.jsx";
+
+<Visibility for="humans">
+  <SubagentPicture />
+</Visibility>
+
+<Visibility for="agents">
+  Picture: the agent hands one task to a subagent in its own closed space. The subagent reads many
+  files there. Only one short result comes back.
+</Visibility>
+
+The agent starts a subagent when that helps. You can also ask for one:
+
+```text
+Have the reviewer look at this diff.
+```
+
+The helper starts with an empty history and its own character. What it reads does not fill up
+your chat.
 
 ## The shipped children
 
-Nine children ship:
-
-| Subagent | Does | Available to |
-|---|---|---|
+| Subagent | What it does | Who can start it |
+| --- | --- | --- |
 | `scout` | Research with sources | Every agent |
-| `planner` | Plans an implementation, read-only | `coder` |
-| `solver` | Drives a problem to a verified result | `coder`, `analyst`, `researcher` |
+| `planner` | Plans a change, read-only | `coder` |
+| `solver` | Works on a problem until the result is checked | `coder`, `analyst`, `researcher` |
 | `tester` | Runs and writes tests | `coder` |
 | `reviewer` | Reviews code, read-only | `default`, `coder`, `architect` |
 | `doc_writer` | Writes documentation | `coder` |
-| `fact_checker` | Checks claims with files and the web | `default`, `researcher`, `analyst`, `writer` |
-| `summarizer` | Condenses files and pages, read-only | `default`, `researcher`, `writer` |
-| `reflector` | Reflection coach | `default`, `product_manager` |
-
-`default` and `coder` can delegate straight away; the other agents load the
-delegation tools when they need them.
+| `fact_checker` | Checks claims against files and the web | `default`, `researcher`, `analyst`, `writer` |
+| `summarizer` | Shortens files and pages, read-only | `default`, `researcher`, `writer` |
+| `reflector` | Helps you think back on something | `default`, `product_manager` |
 
 ## What a child may do
 
-A child never has more rights than its parent:
+**Never more than its parent.** It gets only the tools that its own file names and that the
+parent may use too. It cannot start another child and cannot ask you questions.
 
-- Its tools are the **intersection** of what its file declares and what the parent
-  may use now.
-- A tool that can write or run commands is withheld when the parent itself would
-  have to ask you for it, unless you already granted it. The result then names the
-  withheld tools. So a child that you add for `default` gets no shell or file
-  writes until you allow them for the session, while a `tester` started by `coder`
-  has both.
-- A child cannot ask you questions or start another child.
+If it needs your approval, the prompt appears in your chat.
 
-When a child does need your approval, for example for an MCP tool, the prompt
-appears in your session. If you are typing at that moment the footer shows
-`1 requests (ctrl+r)`; press Ctrl+R to open it.
+<Accordion title="Tools a child does not get, and how approvals reach you">
+  A tool that can write files or run commands is held back when the parent itself would have to
+  ask you for it, unless you already allowed it. The result then names the missing tools. So a
+  child you add for `default` gets no shell and no file writes until you allow them for the
+  session. A `tester` started by `coder` has both.
+
+  If you are typing when a child asks, the footer shows `1 requests (ctrl+r)`. Press
+  <kbd>Ctrl</kbd>+<kbd>R</kbd> to open it.
+
+  <Visibility for="agents">
+    A child's tools are the intersection of what its file declares and what the parent may use
+    now. `default` and `coder` have the delegation tools as core tools, the other agents load
+    them when they need them. A shell command of a child passes the command rules of the child
+    and of its parents.
+  </Visibility>
+</Accordion>
 
 ## Background work
 
-A child can run while the conversation goes on. The parent gets a **handle**, and
-background shells work the same way. `/tasks` lists them all.
+A child can run while you go on talking. One that takes longer than `timeout_s` moves to the
+background on its own. `/tasks` lists everything that runs, and the agent is told when a child
+is done.
 
-- The agent starts a child in the background when that fits, or when you ask for
-  it. A child that runs longer than `timeout_s` moves there by itself instead of
-  being stopped.
-- Several children can run at once, each with its own handle.
-- The agent can read a handle's result or stop it, and is told when a child
-  finishes.
-
-A headless run has no background: it waits and returns one result per child.
-
-## Settings
-
-The `subagents` section of the parent's `settings.yaml`:
-
-```yaml
-# ~/.ziro/agents/coder/settings.yaml
-subagents:
-  enabled: true
-  allowed_children: [planner, solver, tester, reviewer, doc_writer, scout]
-  background: auto            # or always, never
-  max_spawns_per_thread: 10
-  timeout_s: 300
-```
-
-| Key | Default | Meaning |
-|---|---|---|
-| `allowed_children` | empty | Which children this agent may start. Empty means any. Shipped agents each set a list. |
-| `max_depth` | 1 | Children cannot start children of their own. |
-| `max_spawns_per_thread` | 8 | Total children in one thread. |
-| `max_parallel` | 3 | Children running at once in one request. |
-| `max_background` | 4 | Children running in the background. |
-| `auto_reinvoke` | false | Start a turn by itself when a background child finishes. |
-
-`max_parallel` and `max_background` are better set once for the machine, in
-`resources.subagents`; that value wins. See
-[Agent files](/reference/agent-files).
-
-A child runs on the parent's provider, with the
-[model tier](/guides/providers#model-tiers) its file names or else the execution
-tier. The parent can also pick a provider and tier for one child; see
-[Subagent routes](/guides/providers#subagent-routes).
+With `-p` there is no background: the run waits for every child.
 
 ## Add your own
 
-A subagent is one Markdown file, `<id>.agent.md`, in `~/.ziro/.subagents/` or
-`<project>/.ziro/.subagents/`. The frontmatter sets its tools and the body is its
-prompt:
+Write one Markdown file, here `~/.ziro/.subagents/db_expert.agent.md`:
 
 ```markdown
 ---
@@ -105,46 +81,65 @@ name: DB expert
 description: Reviews SQL migrations for locking and data loss.
 tools: [fs:read_file, fs:grep, fs:glob_files]
 ---
-You review SQL migrations. Report risky statements with file and line.
+You review SQL migrations.
+Report risky statements with file and line.
 ```
 
-Or let the command write it:
+Then add `db_expert` to `allowed_children` of the agent that should use it. That list replaces
+the shipped one, so repeat the children you want to keep.
 
-```bash
-ziro agents add-subagent db_expert --name "DB expert" \
-  --description "Reviews SQL migrations" --tools fs:read_file,fs:grep
-```
+<Accordion title="Let a command write the file">
+  ```bash
+  ziro agents add-subagent db_expert --name "DB expert" \
+    --description "Reviews SQL migrations" --tools fs:read_file,fs:grep
+  ```
+</Accordion>
 
-<Note>
-Every shipped agent has an `allowed_children` list, so a child you add is offered
-only after you add its id there. The list replaces the shipped one: repeat the
-children you want to keep.
-</Note>
+<Accordion title="Every useful key in the file">
+  | Key | Meaning |
+  | --- | --- |
+  | `name`, `description` | What the parent reads when it chooses a child |
+  | `tools`, `namespaces` | Single tools, or whole namespaces such as `fs` |
+  | `skills` | The only skills this child sees |
+  | `model`, `provider`, `reasoning_effort` | The model, best as a tier such as `${EXECUTION_MODEL}` |
+  | `requires` | What the model must be able to do: `vision`, `reasoning`, `long_context` |
+  | `response_format` | A JSON Schema. The result comes back as JSON |
+  | `permissionMode` | A stricter mode for this child, such as `plan` |
+  | `omit_agents_md` | Do not send the project's `AGENTS.md` to this child |
 
-Useful frontmatter keys:
+  A project can carry its own files in `<project>/.ziro/.subagents/`. Until you
+  [trust](/guides/configuration#trust-gate) the project, such a file cannot replace an existing
+  child, and its model settings and hooks are ignored.
+</Accordion>
 
-| Key | Meaning |
-|---|---|
-| `name`, `description` | What the parent reads when it chooses a child. |
-| `tools`, `namespaces` | Single tools, or whole namespaces such as `fs`. |
-| `skills` | The only skills this child sees. |
-| `model`, `provider`, `reasoning_effort` | Pin the model, best with a tier token. |
-| `requires` | Needed model abilities: `vision`, `reasoning`, `long_context`. |
-| `response_format` | A JSON Schema; the result comes back as JSON. |
-| `permissionMode` | Run the child in a stricter mode, such as `plan`. |
-| `omit_agents_md` | Do not send the project's `AGENTS.md` to this child. |
+<Accordion title="Settings of the parent" id="settings">
+  ```yaml
+  # ~/.ziro/agents/coder/settings.yaml
+  subagents:
+    enabled: true
+    allowed_children: [planner, solver, tester, reviewer, doc_writer, scout]
+    background: auto            # or always, never
+    max_spawns_per_thread: 10
+    timeout_s: 300
+  ```
 
-In a project you have not trusted, a subagent file cannot replace an existing one,
-and its model settings and hooks are ignored.
+  | Key | Default | Meaning |
+  | --- | --- | --- |
+  | `allowed_children` | empty | Which children this agent may start. Empty means any. Every shipped agent has a list |
+  | `max_depth` | 1 | Children cannot start children |
+  | `max_spawns_per_thread` | 8 | Children in one chat, in total |
+  | `max_parallel` | 3 | Children at once in one request |
+  | `max_background` | 4 | Children in the background |
+  | `auto_reinvoke` | false | Start a turn by itself when a background child is done |
 
-<Columns cols={3}>
-  <Card title="Agents" icon="/icons/agents.svg" href="/concepts/agents">
-    The parent side of the relationship.
-  </Card>
-  <Card title="Tools" icon="/icons/tools.svg" href="/concepts/tools">
-    Namespaces and the rights intersection.
-  </Card>
-  <Card title="Agent files" icon="/icons/agent-files.svg" href="/reference/agent-files">
-    The `subagents` section and the host limits.
-  </Card>
-</Columns>
+  Set `max_parallel` and `max_background` once for the whole machine in `resources.subagents`.
+  That value wins. See [Agent files](/reference/agent-files).
+</Accordion>
+
+<Accordion title="Which model a child uses">
+  It runs on the parent's provider, with the [tier](/guides/providers#model-tiers) its file names,
+  or the execution tier. The parent can pick another provider and tier for one child, see
+  [Subagent routes](/guides/providers#subagent-routes).
+</Accordion>
+
+Next: [Tools](/concepts/tools) explains the names you write in `tools`.

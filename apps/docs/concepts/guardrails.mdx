@@ -1,48 +1,39 @@
 ---
 title: "Guardrails"
-description: "Input and output guards that check what you send and what the agent replies, and can block a turn before any LLM call is made."
+description: "Guardrails read your message before the model sees it, and the reply before you see it."
 icon: "/icons/guardrails.svg"
 keywords: ["guardrails", "input guard", "output guard", "settings.yaml", "safety"]
 ---
 
-Guardrails check a turn at two points. The **input guard** reads your message
-before anything else happens; if it blocks, the turn ends with a refusal and **no
-LLM call is made at all**. The **output guard** reads the final reply before it
-reaches you, and a block replaces it with a refusal.
+There are two checks:
 
-Both are set per agent in the `guardrails` section of `settings.yaml`. A guard only
-does something when it has at least one **enabled rule**: turning on
-`enable_output_guard` without a rule checks nothing.
+- The **input guard** reads your message first. If it blocks, the turn ends with a refusal and
+  **no model is called**.
+- The **output guard** reads the final reply. If it blocks, you get a refusal instead.
 
-## What ships
+The [picture of a turn](/concepts/architecture) shows both. Guardrails only read text. What a
+tool may do is decided by [Permissions](/guides/permissions).
 
-| Agent | Input guard | Output guard |
-|---|---|---|
-| `default` | On, with the prompt-injection patterns rule | Off |
-| `researcher` | On, with the prompt-injection patterns rule | Off, and no output rules |
-| All others | No rules, so nothing is checked | No rules, so nothing is checked |
+## What is on
 
-`default` also carries rules that ship switched off:
+| Agent | Your message | The reply |
+| --- | --- | --- |
+| `default`, `researcher` | Checked for known prompt-injection patterns | Not checked |
+| All others | Not checked | Not checked |
 
-| Rule | Side | Backend | Checks for |
-|---|---|---|---|
-| `prompt_injection_ml` | Input | `local_classifier` | Prompt injection, with a small local model |
-| `harmful_content` | Input | `llama_guard` | Harmful requests |
-| `harmful_content_in_response` | Output | `llama_guard` | Harmful replies |
-| `pii_leakage` | Output | `presidio` | Personal identifiers in replies |
-
-The `research` [flavour](/concepts/flavours) turns both guards off. The `safe`
-flavour turns both on for `default` and `researcher`.
+The `research` [flavour](/concepts/flavours) turns both guards off. The `safe` flavour turns both
+on for `default` and `researcher`.
 
 <Warning>
-In `safe`, your messages are checked against the injection patterns, but **replies
-are not checked** as shipped: the output guard is on and has no enabled rule. Enable
-one as below to check them.
+  A guard needs at least one **enabled rule**. The shipped output rules are off, so even in
+  `safe` **replies are not checked** until you enable one.
 </Warning>
 
 ## Check replies
 
-Add this to `~/.ziro/agents/default/settings.yaml`:
+This blocks a reply that contains personal data. Install the
+[`guardrails-local` extra](/installation#optional-dependency-groups) first, then add this to
+`~/.ziro/agents/default/settings.yaml`:
 
 ```yaml
 guardrails:
@@ -56,52 +47,58 @@ guardrails:
       refusal_message: I held that reply back because it contained personal details.
 ```
 
-A list replaces the whole list from the layer below, so write out every rule you
-want to keep. `severity: block` stops the turn; `severity: flag` only records the
-finding.
+`severity: block` stops the reply. `severity: flag` only records the finding. The list
+**replaces** the shipped list, so write out every rule you want to keep.
 
-For `researcher`, use the same block in its own `settings.yaml` and also define the
-backend, which it does not ship with:
+<Accordion title="If a guard cannot run, it blocks">
+  Without the extra, the rule above refuses **every reply**. That is on purpose. With
+  `fail_open: true` on a backend, text passes when its model fails, but never when the extra is
+  missing.
+</Accordion>
 
-```yaml
-guardrails:
-  backends:
-    presidio: { type: presidio }
-```
+<Accordion title="The same rule for researcher">
+  `researcher` does not ship with the `presidio` backend. Add it next to the rule:
 
-<Warning>
-A guard that cannot run blocks. If you enable `pii_leakage` without its extra
-installed, **every reply is refused**, so install the
-[`guardrails-local` extra](/installation#optional-dependency-groups) first.
-Setting `fail_open: true` on a backend lets text through when its model fails, but
-never when the extra is missing.
-</Warning>
+  ```yaml
+  guardrails:
+    backends:
+      presidio: { type: presidio }
+  ```
+</Accordion>
 
-## Backends
+<Accordion title="Rules that ship switched off" id="what-ships">
+  `default` has these, ready to enable:
 
-| Type | What it does | Needs |
-|---|---|---|
-| `regex_injection` | Matches known prompt-injection patterns | Nothing |
-| `local_classifier` | A local prompt-injection model | A one-time model download |
-| `llama_guard` | Llama Guard, running locally | The guardrails extra and a large model file |
-| `presidio` | Finds personal data | The guardrails extra and a language model |
-| `openai` | Asks a hosted model to judge the text | A `base_url`, `model`, and `api_key_env` |
+  | Rule | Checks | Backend | Looks for |
+  | --- | --- | --- | --- |
+  | `prompt_injection_ml` | Your message | `local_classifier` | Prompt injection, with a small local model |
+  | `harmful_content` | Your message | `llama_guard` | Harmful requests |
+  | `harmful_content_in_response` | The reply | `llama_guard` | Harmful replies |
+  | `pii_leakage` | The reply | `presidio` | Personal data |
 
-The models can be downloaded ahead of time; see
-[Pre-cache the local models](/installation#pre-cache-the-local-models). With
-`openai`, the text being checked is sent to that service.
+  <Visibility for="agents">
+    The rule that is on is `prompt_injection_regex`, type `regex_injection`. The backend of
+    `prompt_injection_ml` is named `deberta` in the settings, its type is `local_classifier`.
+    `researcher` ships only `prompt_injection_regex` and no output rules.
+  </Visibility>
+</Accordion>
 
-Guardrails read text. They are not a permission system: what a tool may do is
-decided per call by [Permissions](/guides/permissions).
+<Accordion title="Every kind of backend" id="backends">
+  | Type | What it does | Needs |
+  | --- | --- | --- |
+  | `regex_injection` | Matches known prompt-injection patterns | Nothing |
+  | `local_classifier` | A local prompt-injection model | A one-time model download |
+  | `llama_guard` | Llama Guard on your machine | The guardrails extra and a large model file |
+  | `presidio` | Finds personal data | The guardrails extra and a language model |
+  | `openai` | Asks a hosted model | A `base_url`, `model` and `api_key_env` |
 
-<Columns cols={3}>
-  <Card title="Architecture" icon="/icons/architecture.svg" href="/concepts/architecture">
-    Where the guard nodes sit in the agent loop.
-  </Card>
-  <Card title="Permissions" icon="/icons/permissions.svg" href="/guides/permissions">
-    The other gate: per tool call, not per turn.
-  </Card>
-  <Card title="Flavours" icon="/icons/workspaces.svg" href="/concepts/flavours">
-    The `safe` flavour turns both guards on.
-  </Card>
-</Columns>
+  You can [download the models ahead of time](/installation#pre-cache-the-local-models). With
+  `openai`, the text is sent to that service.
+</Accordion>
+
+<Accordion title="In a project you do not trust">
+  Ziro ignores the `guardrails` section of a project until you
+  [trust](/guides/configuration#trust-gate) it, so a cloned folder cannot switch your guards off.
+</Accordion>
+
+Next: [Architecture](/concepts/architecture) shows where the guards sit in a turn.
