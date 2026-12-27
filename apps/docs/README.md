@@ -45,6 +45,11 @@ boundary, a line is something moving. Icons shared with "Also on board" are the
 same drawings as in `apps/web/app/page.tsx`, so change both together. Draw new ones
 on a 24 by 24 grid with 1.9 wide strokes, in plain black: the site colours them.
 
+Mintlify shows them as images, which CSS cannot recolour, so `style.css` leaves them
+black on light, turns them bone with a filter on dark, and puts a lime tile behind
+the page you are on or the link you point at. Keep the files plain black, or the
+filter gives the wrong colour, and check a new one at 16 px, its size in the sidebar.
+
 ## Analytics
 
 Google Analytics 4 is wired in `docs.json`:

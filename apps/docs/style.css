@@ -50,6 +50,33 @@ h3 {
   background-color: var(--ziro-ink);
 }
 
+/* Page icons (icons/*.svg) are black files that Mintlify renders as <img>, so CSS
+   cannot set their colour. Black passes for ink on light; the filter turns it into
+   bone, #e8eae3, on dark. The path is matched anywhere because the live site serves
+   the files from a CDN. */
+.dark img[src*="/icons/"] {
+  filter: invert(0.96) sepia(0.01) saturate(8.55) hue-rotate(36deg) brightness(0.95);
+}
+
+/* Lime means "this one": the page you are on, or the link you point at. The drawing
+   stays ink and the tile behind it is lime, which reads on white and on charcoal. */
+a[aria-current="page"] img[src*="/icons/"],
+a:focus-visible img[src*="/icons/"] {
+  filter: none;
+  background-color: var(--ziro-neon);
+  box-shadow: 0 0 0 3px var(--ziro-neon);
+  border-radius: 1px;
+}
+
+@media (hover: hover) {
+  a:hover img[src*="/icons/"] {
+    filter: none;
+    background-color: var(--ziro-neon);
+    box-shadow: 0 0 0 3px var(--ziro-neon);
+    border-radius: 1px;
+  }
+}
+
 /* Secondary text token. Used by <span class="ziro-muted"> in MDX. */
 .ziro-muted {
   color: var(--ziro-muted);
