@@ -69,7 +69,7 @@ async def test_provider_round_trips_from_a_real_runner_config(_wire, monkeypatch
     default — so a one-sided rename of the ``"provider"`` key would fall through to
     the default and fail this assertion, even though the per-side unit tests (which
     each hardcode ``"provider"``) would still pass."""
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "anthropic")
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "anthropic")
     monkeypatch.setattr("ziro.core.config.get_default_model", lambda p=None: "x/default")
     monkeypatch.setattr(
         "ziro.subagents.orchestrator.resolve_subagent_run_config",

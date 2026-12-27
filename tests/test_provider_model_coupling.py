@@ -40,7 +40,7 @@ def test_get_agent_llm_pins_incompatible_model_falls_back(monkeypatch):
         return object()
 
     monkeypatch.setattr(config, "get_llm", _fake_get_llm)
-    monkeypatch.setattr(config, "get_default_provider", lambda: "anthropic")
+    monkeypatch.setattr(config, "get_default_provider", lambda *_: "anthropic")
     monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
 
     class _Profile:

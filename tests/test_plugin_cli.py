@@ -226,3 +226,20 @@ def test_marketplace_search_also_benefits_from_preapproved_registration(
     assert run(["marketplace", "search", "git"]) == 0
     assert "premkt2:git-tools" in capsys.readouterr().out
     assert "premkt2" in marketplace.list_marketplaces()
+
+
+@pytest.mark.parametrize(("answer", "decision"), [
+    ("n", "cancel"), ("no", "cancel"), ("cancel", "cancel"), ("isntall", "cancel"),
+    ("safe", "safe_only"), ("yes", "install"), ("install", "install"), ("", "install"),
+])
+def test_only_a_clear_yes_trusts_a_dangerous_plugin(monkeypatch, answer, decision):
+    import argparse
+    from types import SimpleNamespace
+
+    from ziro.plugins import consent
+    from ziro_cli.cli import plugin
+
+    monkeypatch.setattr(consent, "render_consent_manifest", lambda _m: "")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda _prompt: answer)
+    assert plugin._consent_for(argparse.Namespace())(SimpleNamespace(has_dangerous=True)) == decision

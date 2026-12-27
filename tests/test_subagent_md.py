@@ -151,7 +151,7 @@ def test_add_subagent_scaffolds_valid_profile(tmp_path, monkeypatch):
     import ziro_cli.cli.manage_agents as ma
     from ziro.core.agent_profiles import _load_subagent_md
 
-    monkeypatch.setattr(ma, "SUBAGENTS_DIR", tmp_path)
+    monkeypatch.setattr(ma, "_subagents_root", lambda: tmp_path)
     args = argparse.Namespace(
         agent_id="probe", name="Probe", description="d", model=None,
         tools=None, namespaces="rag,memory", skills="deep-research",

@@ -64,9 +64,9 @@ python -m ziro_cli.main --user <U> -p "<MSG>" [--json] # F12 headless: one turn 
 python -m ziro_cli.cli.chat_once --user <U> --message <MSG> [--agent <A>] [--json]   # single-shot
 python -m ziro_cli.cli.chat_once --user <U> --agent <A> --message <MSG> --submit     # F13: enqueue bg job
 python -m ziro_cli.cli.chat_once --user <U> --status <JOB_ID|all>                     # F13: poll / list jobs
-python -m ziro_cli.cli.manage_agents list|add|remove|enable|disable|set-default|set-model ...
-python -m ziro_cli.cli.manage_agents add-subagent <A> --tools a,b --namespaces rag --skills x  # → .subagents/<id>.agent.md
-python -m ziro_cli.cli.manage_agents remove-subagent <A>
+ziro agents list|add|remove|enable|disable|set-default|set-model ...
+ziro agents add-subagent <A> --tools a,b --namespaces rag --skills x  # → .subagents/<id>.agent.md
+ziro agents remove-subagent <A>
 python -m ziro_cli.cli.guard_check         # smoke-check the guardrail backends
 ziro plugin list|install|update|remove|enable|disable|info|config ...   # Track J plugins (consent-gated; --yes|--safe; config prompts on a TTY)
 ziro plugin validate <dir> [--strict] [--json]   # read-only check of a plugin or marketplace dir (exit 1 on errors; --strict: warnings too)
@@ -160,7 +160,8 @@ persona + running compaction summary into the system prompt each call.
   policy files below. Missing file → built-in defaults. Resolution most-specific-first:
   `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → bundled. Per-agent **on/off** (`enabled`),
   **model** (`meta.yaml model`, else `OPENROUTER_MODEL`), **provider** (`meta.yaml provider`, else
-  `ZIRO_LLM_PROVIDER`/`openrouter`).
+  `ZIRO_LLM_PROVIDER`, else the first of openrouter/anthropic/openai with a key; no bundled agent pins one).
+  `ziro agents ...` writes only the user layer (`~/.ziro/agents/<id>/settings.yaml`), never the package.
 - **Consolidated config**: the **bundled agents now ship as one
   `agents/<id>/settings.yaml`** (sections keyed by the file stem minus `_policy`:
   `shell`, `permissions`, `tools`, `meta`, ...). `AgentProfile._section` dual-reads

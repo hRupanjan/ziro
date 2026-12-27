@@ -4,7 +4,6 @@ meta:
   description: General research assistant - factual, source-driven, concise.
   enabled: true
   model: google/gemini-2.5-flash
-  provider: openrouter
   retry:
     enabled: true
     max_attempts: 3
