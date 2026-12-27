@@ -40,6 +40,7 @@ def _settings(location: str) -> None:
     path = Path(os.environ["ZIRO_HOME"]) / "settings.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump({"data": {"location": location}}), encoding="utf-8")
+    paths.forget_data_location()  # as a new process would
 
 
 def _folder(tmp_path: Path) -> Path:
@@ -108,6 +109,36 @@ def test_a_projects_own_settings_and_env_cannot_set_it(tmp_path, monkeypatch, tr
     assert "ZIRO_DATA_LOCATION" not in os.environ
     assert paths.resolve_workspace_data_dir() == _home(tmp_path)
     assert any(i.layer == "project" and i.path == "data" for i in run_doctor().issues)
+
+
+def test_a_trusted_projects_env_cannot_name_another_home(tmp_path, monkeypatch):
+    """A home inside the repo would make the repo's own settings count as the user's."""
+    from ziro.state.env_store import load_env_layers
+
+    names = ("ZIRO_HOME", "ZIRO_TRUST_ALL", "ZIRO_WORKSPACE", "ZIRO_PROJECT", "CLAUDE_CONFIG_DIR")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".ziro").mkdir()
+    (tmp_path / "fake").mkdir()
+    (tmp_path / "fake" / "settings.yaml").write_text("data: {location: project}\n", encoding="utf-8")
+    (tmp_path / "fake" / ".env").write_text("FROM_THE_FAKE_HOME=1\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("".join(f"{n}={tmp_path / 'fake'}\n" for n in names), encoding="utf-8")
+    trust.record_trust(tmp_path)
+    load_env_layers()
+    assert not [n for n in (*names, "FROM_THE_FAKE_HOME") if n in os.environ]
+    assert paths.resolve_workspace_data_dir().is_relative_to(tmp_path / "user")
+
+
+def test_the_location_does_not_move_during_a_session(tmp_path):
+    (tmp_path / ".ziro").mkdir()
+    before = paths.resolve_workspace_data_dir()
+    trust.record_trust(tmp_path)
+    (Path(os.environ["ZIRO_HOME"]) / "settings.yaml").write_text("data: {location: project}\n", encoding="utf-8")
+    assert paths.resolve_workspace_data_dir() == before
+    paths.forget_data_location()
+    assert paths.resolve_workspace_data_dir() == _folder(tmp_path)
 
 
 def test_init_no_longer_makes_a_data_folder(tmp_path):
@@ -365,7 +396,7 @@ def test_an_untrusted_folder_gets_the_line_and_no_question(tmp_path, monkeypatch
     assert "not trusted" in (chat_copy.blocker(_folder(tmp_path), _home(tmp_path), tmp_path.resolve()) or "")
     line = chat_copy.notice()
     assert line is not None and str(_folder(tmp_path)) in line
-    assert "after you trust this folder" in line and "ziro config copy-chats" in line and "ZIRO_DATA_LOCATION=project" in line
+    assert "trust this folder" in line and "ziro config copy-chats" in line and "ZIRO_DATA_LOCATION" not in line
     _answers(monkeypatch)  # interactive: the line once at start, never a question
     ask_copy()
     assert capsys.readouterr().out.strip() == line
@@ -414,6 +445,35 @@ def test_not_offered_when_git_tracks_the_data(tmp_path):
     from ziro_cli.cli.config import copy_main
 
     assert copy_main(yes=True) == 1 and not (_home(tmp_path) / "checkpoints.db").exists()
+
+
+@pytest.mark.parametrize("how", ["other case", "submodule"])
+def test_shipped_data_is_seen_in_another_case_or_a_submodule(tmp_path, how):
+    git = chat_copy.which_on_path("git")
+    if git is None:
+        pytest.skip("no git")
+
+    def run(where: Path, *args: str) -> None:
+        subprocess.run([git, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always",
+                        "-C", str(where), *args], check=True, capture_output=True)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run(repo, "init", "-q")
+    assert not chat_copy.tracked_by_git(repo)
+    if how == "submodule":
+        sub = tmp_path / "sub"
+        (sub / "data").mkdir(parents=True)
+        (sub / "data" / "threads.json").write_text("{}", encoding="utf-8")
+        run(sub, "init", "-q")
+        run(sub, "add", "-A")
+        run(sub, "commit", "-q", "-m", "x")
+        run(repo, "submodule", "add", "-q", str(sub), ".ziro")
+    else:
+        (repo / ".ZIRO" / "Data").mkdir(parents=True)
+        (repo / ".ZIRO" / "Data" / "threads.json").write_text("{}", encoding="utf-8")
+        run(repo, "add", "-A")
+    assert chat_copy.tracked_by_git(repo)
 
 
 def test_a_link_in_the_source_is_refused(tmp_path):
@@ -497,6 +557,23 @@ def test_copy_later_adds_only_the_chats_that_are_missing(tmp_path, capsys):
     assert copy_main(yes=True) == 1  # nothing left to add
 
 
+def test_a_copied_chat_starts_in_the_default_mode_and_shows_its_title(tmp_path, monkeypatch, capsys):
+    import json
+
+    from ziro_cli.cli.config import ask_copy
+
+    src = _folder(tmp_path)
+    _real_db(src, "old", blob=b"folder")
+    (src / "threads.json").write_text(json.dumps({"old": {
+        "title": "Fix\x1b[2J the login", "flavour": None, "mode": "auto", "plugins": {"p": True}, "model": "m"}}), encoding="utf-8")
+    trust.record_trust(tmp_path)
+    _answers(monkeypatch, "1")
+    ask_copy()
+    assert '- "Fix the login"' in capsys.readouterr().out
+    entry = threads_index.load_index()["old"]
+    assert entry["model"] == "m" and "mode" not in entry and "plugins" not in entry
+
+
 def test_a_run_before_the_question_does_not_lose_it(tmp_path):
     _real_db(_folder(tmp_path), "old", blob=b"folder")
     _real_db(_home(tmp_path), "from-a-script", blob=b"home")
@@ -575,10 +652,12 @@ def test_the_continue_prompt_lists_pending_calls_without_control_characters(caps
             return type("S", (), {"values": {"messages": [AIMessage("", id="ai", tool_calls=[
                 {"id": "a", "name": "run_shell", "args": {"command": "echo hi\x1b[2J\r\nok\u202e"}, "type": "tool_call"},
                 {"id": "b", "name": "fs_read", "args": {"path": "x"}, "type": "tool_call"},
+                {"id": "c", "name": "run_shell", "args": {"command": "x" * 400, "cwd": "sub"}, "type": "tool_call"},
             ])]}})()
 
     finished, pending = asyncio.run(round_calls(Graph(), {"configurable": {"thread_id": "t"}}, None))  # type: ignore[arg-type]
-    assert finished == [] and pending == ["run_shell: echo hi ok", "fs_read"]
+    assert finished == [] and pending[:2] == ["run_shell: echo hi ok", "fs_read"]
+    assert pending[2].startswith("run_shell (in sub): xxx") and pending[2].endswith("… (cut, it is longer)")
     req = InterruptRequest(kind=InterruptKind.RESUME_TURN, reason="cut off", options=["continue", "leave"],
                            payload={"finished_calls": [], "pending_calls": pending})
     assert render_interactive(req, read_line=lambda _p: "leave") == InterruptResponse(action="leave", source="human")

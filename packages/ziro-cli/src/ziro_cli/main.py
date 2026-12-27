@@ -1312,7 +1312,7 @@ def _maybe_prompt_trust() -> None:
     import sys
 
     try:
-        from ziro.core.paths import find_project_root
+        from ziro.core.paths import find_project_root, forget_data_location
         from ziro.core import trust
     except Exception:  # noqa: BLE001
         return
@@ -1336,6 +1336,7 @@ def _maybe_prompt_trust() -> None:
         ans = ""
     if ans in ("y", "yes"):
         trust.record_trust(proj)
+        forget_data_location()
         print("Trusted. Its project config will load.\n")
     else:
         print("Left untrusted: those project settings are ignored and its plugins stay off.\n")

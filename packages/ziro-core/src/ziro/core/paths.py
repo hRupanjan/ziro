@@ -324,33 +324,20 @@ def skill_roots() -> list[Path]:
 
 DATA_LOCATION_ENV = "ZIRO_DATA_LOCATION"
 DATA_LOCATIONS = ("home", "project")
-_SETTINGS_CACHE: dict[str, tuple[tuple[int, int], object]] = {}
-_TRUST_CACHE: dict[tuple[str, str], bool] = {}
+_USES_PROJECT_DATA: dict[tuple[str, ...], bool] = {}
 
 
 def _user_data_setting() -> object:
-    """``data.location`` from the USER's ``settings.yaml`` (never a project's), or None.
-    Cached on the file's mtime and size: this runs on every data-dir lookup."""
+    """``data.location`` from the USER's ``settings.yaml`` (never a project's), or None."""
     path = resolve_user_root() / "settings.yaml"
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    stamp = (st.st_mtime_ns, st.st_size)
-    hit = _SETTINGS_CACHE.get(str(path))
-    if hit is not None and hit[0] == stamp:
-        return hit[1]
-    value: object = None
     try:
         import yaml
 
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
         section = doc.get("data") if isinstance(doc, dict) else None
-        value = section.get("location") if isinstance(section, dict) else None
-    except Exception:  # noqa: BLE001  a broken file is the doctor's to report; the default stands
-        value = None
-    _SETTINGS_CACHE[str(path)] = (stamp, value)
-    return value
+        return section.get("location") if isinstance(section, dict) else None
+    except Exception:  # noqa: BLE001  no file, or a broken one that is the doctor's to report
+        return None
 
 
 def data_location() -> tuple[str, str]:
@@ -365,23 +352,6 @@ def data_location() -> tuple[str, str]:
         return "home", "default"
     text = str(value).strip().lower()
     return (text if text in DATA_LOCATIONS else "home"), "settings"
-
-
-def _trusted_for_data(workspace: Path) -> bool:
-    """Folder trust, cached per process until ``trusted.json`` changes: the data dir must
-    not move under a running session because a config file was edited."""
-    store = resolve_user_root() / "trusted.json"
-    try:
-        st = store.stat()
-        stamp = f"{st.st_mtime_ns}:{st.st_size}"
-    except OSError:
-        stamp = "-"
-    key = (str(workspace), f"{store}|{stamp}|{os.environ.get('ZIRO_TRUST_ALL', '')}")
-    if key not in _TRUST_CACHE:
-        from ziro.core.trust import is_trusted
-
-        _TRUST_CACHE[key] = is_trusted(workspace)
-    return _TRUST_CACHE[key]
 
 
 def _has_project() -> bool:
@@ -403,11 +373,22 @@ def uses_project_data(workspace: Path | None = None) -> bool:
     """True when this project's chats live in its own folder. A project's saved chat can
     carry approvals, so the folder copy is believed only when the person running ziro
     chose it: the env var always (they set the process up), the settings key only in a
-    trusted folder (a hostile clone must not inherit a global preference)."""
-    location, source = data_location()
-    if location != "project":
-        return False
-    return source == "env" or _trusted_for_data((workspace or resolve_workspace_root()).resolve())
+    trusted folder (a hostile clone must not inherit a global preference).
+    Decided once per process: an edit to the settings or a trust change must not move the
+    data dir while a session has its DB open."""
+    root = (workspace or resolve_workspace_root()).resolve()
+    key = (str(root), str(resolve_user_root()), *(os.environ.get(n, "") for n in (DATA_LOCATION_ENV, "ZIRO_TRUST_ALL")))
+    if key not in _USES_PROJECT_DATA:
+        from ziro.core.trust import is_trusted
+
+        location, source = data_location()
+        _USES_PROJECT_DATA[key] = location == "project" and (source == "env" or is_trusted(root))
+    return _USES_PROJECT_DATA[key]
+
+
+def forget_data_location() -> None:
+    """Decide the location again (the person just trusted the folder)."""
+    _USES_PROJECT_DATA.clear()
 
 
 def resolve_workspace_data_dir() -> Path:

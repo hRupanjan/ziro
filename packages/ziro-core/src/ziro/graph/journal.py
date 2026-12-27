@@ -235,7 +235,13 @@ async def round_calls(
         args = call.get("args")
         command = args.get("command") if isinstance(args, Mapping) else None
         name = clean_text(call["name"], 120)
-        pending.append(f"{name}: {clean_text(command, 300)}" if isinstance(command, str) else name)
+        if not isinstance(command, str) or args is None:
+            pending.append(name)
+            continue
+        shown = clean_text(command, 301)
+        where = f" (in {clean_text(args['cwd'], 120)})" if args.get("cwd") else ""
+        cut = "… (cut, it is longer)" if len(shown) > 300 or len(command) > 2000 else ""
+        pending.append(f"{name}{where}: {shown[:300]}{cut}")
     return finished, pending
 
 

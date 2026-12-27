@@ -124,7 +124,7 @@ def _do_copy(src: Path, dst: Path) -> int:
 def ask_copy() -> None:
     """Interactive launch only, after the trust question: offer once to copy this project's
     old in-folder chats home, or print the one line when the other location holds chats."""
-    from ziro.state.chat_copy import COMMAND, notice, pending_offer, record_answer, recorded_answer
+    from ziro.state.chat_copy import COMMAND, notice, pending_offer, record_answer, recorded_answer, titles
 
     try:
         offer = pending_offer()
@@ -138,6 +138,8 @@ def ask_copy() -> None:
     s = "s" if offer.count != 1 else ""
     print(f"\nFound {offer.count} saved chat{s} in this project's folder ({offer.src}). "
           "Copy them to your home folder and open them?")
+    for title in titles(offer):
+        print(f'  - "{title}"')
     print("Only say yes if you made them here: a saved chat can carry approvals.")
     print("  1) Copy them to my home folder (recommended)\n  2) Not now")
     choice = _pick("Choose 1 or 2: ")

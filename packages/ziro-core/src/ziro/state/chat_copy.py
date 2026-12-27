@@ -80,6 +80,18 @@ def new_chats(src: Path, dst: Path) -> set[str]:
     return _roots(src) - _roots(dst)
 
 
+def titles(copy: Copy) -> list[str]:
+    """The newest few titles among the chats to copy, so the person can tell whether they made them."""
+    from ziro.plugins.text import clean_text
+    from ziro.state.fileio import load_json
+
+    missing = new_chats(copy.src, copy.dst)
+    found = [e for t, e in load_json(copy.src / "threads.json").items()
+             if t in missing and isinstance(e, dict) and e.get("title")]
+    found.sort(key=lambda e: str(e.get("last_at", "")), reverse=True)
+    return [clean_text(e["title"], 60) for e in found[:3]]
+
+
 def _in_git_repo(root: Path) -> bool:
     # A worktree's or submodule's `.git` is a file; an empty `.git` folder is no repo.
     return any((d / ".git").is_file() or (d / ".git" / "HEAD").exists() for d in (root, *root.parents))
@@ -95,7 +107,8 @@ def tracked_by_git(root: Path) -> bool:
         return _in_git_repo(root)
     try:
         out = subprocess.run(
-            [git, *_GIT_SAFE, "-C", str(root), "ls-files", "-z", "--", f"{CONFIG_DIRNAME}/data"],
+            [git, *_GIT_SAFE, "-C", str(root), "ls-files", "-z", "--recurse-submodules", "--",
+             f":(icase){CONFIG_DIRNAME}/data"],
             capture_output=True, timeout=15, stdin=subprocess.DEVNULL, check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -127,7 +140,7 @@ def blocker(src: Path, dst: Path, root: Path) -> str | None:
         return "this folder is not trusted: a saved chat can carry approvals"
     if src == project_data_dir(root) and tracked_by_git(root):
         return f"git tracks files under {CONFIG_DIRNAME}/data: those chats came with the repo"
-    link = _link_inside(src)
+    link = _link_inside(src) or (_link_inside(dst) if dst == project_data_dir(root) else None)
     if link is not None:
         return f"{link} is a link; copy refused"
     if not new_chats(src, dst):
@@ -190,11 +203,10 @@ def notice() -> str | None:
     in_folder = src == project_data_dir(root)
     if _chats_db(dst).exists() or not _chats_db(src).is_file() or (in_folder and tracked_by_git(root)):
         return None
-    head = f"Saved chats from before are in {src}; this run uses {dst}."
+    head = f"Found saved chats in {src}; this run uses {dst}."
     if is_trusted(root):
         return f"{head} To bring them over: {COMMAND}"
-    tail = " or start ziro with ZIRO_DATA_LOCATION=project" if in_folder else ""
-    return f"{head} They are used only after you trust this folder (then run {COMMAND}){tail}."
+    return f"{head} If you made them, trust this folder and run {COMMAND}."
 
 
 _NOTED: set[str] = set()
@@ -267,6 +279,7 @@ def copy_chats(src: Path, dst: Path) -> int:
     chats = new_chats(src, dst)
     if not chats:
         return 0
+    in_folder = src == project_data_dir()
     for entry in src.iterdir():
         if entry.name in _SKIP or entry.name.startswith(("threads.json", "checkpoints.db")):
             continue
@@ -279,6 +292,7 @@ def copy_chats(src: Path, dst: Path) -> int:
         for thread, value in load_json(src / "threads.json").items():
             # an entry without a flavour is from before flavours, and one would archive the whole list
             if thread in chats and isinstance(value, dict) and "flavour" in value:
-                index[thread] = value
+                # a chat from the folder may not start in auto mode or switch a plugin on
+                index[thread] = {k: v for k, v in value.items() if not in_folder or k not in ("mode", "plugins")}
     _copy_threads(_chats_db(src), _chats_db(dst), chats)
     return len(chats)
