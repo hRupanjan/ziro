@@ -9,7 +9,7 @@ keywords: ["agents", "subagents", "scaffold", "cli", "manage", "manage_agents"]
 # A copy of the coder agent with its own name and model
 ziro agents add reviewer --template coder --name "Reviewer" \
   --description "Reviews my changes"
-ziro agents set-model reviewer anthropic/claude-sonnet-4
+ziro agents set-model reviewer anthropic/claude-sonnet-5
 ```
 
 Changes are saved in `~/.ziro/agents/<id>/settings.yaml`, for shipped agents too, so an upgrade keeps them.

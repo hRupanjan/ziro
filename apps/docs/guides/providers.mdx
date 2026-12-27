@@ -52,14 +52,14 @@ ANTHROPIC_MODEL=claude-sonnet-5
   # ~/.ziro/agents/researcher/settings.yaml
   meta:
     provider: openrouter
-    model: google/gemini-2.5-flash
+    model: google/gemini-3.5-flash
   ```
 
   Or without opening a file:
 
   ```bash
   ziro agents set-provider researcher openrouter
-  ziro agents set-model researcher anthropic/claude-sonnet-4
+  ziro agents set-model researcher anthropic/claude-sonnet-5
   ziro agents set-model researcher none   # back to the provider's default
   ```
 
@@ -91,9 +91,9 @@ tier means:
 
 ```bash
 # ~/.ziro/.env
-OPENROUTER_PLANNING_MODEL=anthropic/claude-opus-4
-OPENROUTER_EXECUTION_MODEL=anthropic/claude-sonnet-4
-OPENROUTER_FAST_EXECUTION_MODEL=google/gemini-2.5-flash
+OPENROUTER_PLANNING_MODEL=anthropic/claude-opus-5
+OPENROUTER_EXECUTION_MODEL=anthropic/claude-sonnet-5
+OPENROUTER_FAST_EXECUTION_MODEL=google/gemini-3.5-flash
 ```
 
 A tier you do not set uses the provider's default model. `/model info` shows what each one is now, and
@@ -121,11 +121,11 @@ A tier you do not set uses the provider's default model. `/model info` shows wha
   ```yaml
   tiers:
     openrouter:
-      planning: anthropic/claude-opus-5-5
-      execution: anthropic/claude-sonnet-5-5
-      fast_execution: anthropic/claude-haiku-5-5
+      planning: anthropic/claude-opus-5.5
+      execution: anthropic/claude-sonnet-5.5
+      fast_execution: anthropic/claude-haiku-5.5
     openrouter-team:            # a custom provider, written as you named it
-      execution: openai/gpt-6
+      execution: openai/gpt-6-sol
 
   long_context_tokens: 200000   # from this size a model counts as long_context
   capabilities:
@@ -262,7 +262,7 @@ Then use `my-corp` wherever a provider name goes.
     ```text
     Routes (route="instance:tier"):
       anthropic:planning -> claude-opus-5-5 · 200k · reasoning ✓ vision ✓
-      openrouter:fast_execution -> anthropic/claude-haiku-5-5 · 200k · reasoning ✓ vision ✓
+      openrouter:fast_execution -> anthropic/claude-haiku-5.5 · 200k · reasoning ✓ vision ✓
     ```
 
     Each route is checked again at the start, in order: it parses, the instance has a key now, the

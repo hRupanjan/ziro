@@ -139,7 +139,7 @@ permissions:
 
 <Accordion title="Choose a model for one agent" id="per-agent-model-and-provider">
   ```bash
-  ziro agents set-model researcher anthropic/claude-sonnet-4
+  ziro agents set-model researcher anthropic/claude-sonnet-5
   ziro agents set-model researcher none          # back to the provider's default
   ziro agents set-provider researcher anthropic
   ```
@@ -156,7 +156,7 @@ permissions:
     model choice wins and brings its provider. Otherwise the provider decides, and the agent's
     pinned model is used only when it fits that provider, else the provider's default.
     Shipped values: `default`, `architect`, `product_manager`, `writer` use the planning tier,
-    `coder` and `analyst` the execution tier, `researcher` the id `google/gemini-2.5-flash`.
+    `coder`, `analyst` and `researcher` the execution tier.
   </Visibility>
 </Accordion>
 
