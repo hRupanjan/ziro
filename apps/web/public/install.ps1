@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Installs ziro into a versioned environment and puts a `ziro` shim on your user
-  PATH. Needs nothing but Python 3.11.9+; no pipx, no uv, no admin rights.
+  PATH. Needs nothing but Python 3.11.9 to 3.14; no pipx, no uv, no admin rights.
 
     iwr -useb https://ziro-agent.com/install.ps1 | iex
 
@@ -67,6 +67,7 @@ $PrevFile    = Join-Path $ZiroHome 'previous'
 # The pre-versioning layout: one environment, shims hardcoded to it.
 $LegacyVenv  = Join-Path $ZiroHome 'venv'
 $MinPy       = [version]'3.11.9'
+$MaxPy       = [version]'3.14'
 # Entry points from pyproject [project.scripts]. `ziro` is the one users type.
 $Shims       = @('ziro', 'ziro-once', 'manage-agents')
 
@@ -144,7 +145,8 @@ function Remove-Ziro {
     }
 }
 
-# Return the path of the first interpreter satisfying $MinPy, or $null.
+# Return the path of the first interpreter from $MinPy to $MaxPy, or $null. On
+# anything newer, pip would quietly pick an ancient ziro with no declared limit.
 function Find-Python {
     $candidates = @()
     if ($env:ZIRO_PYTHON) { $candidates += $env:ZIRO_PYTHON }
@@ -163,7 +165,7 @@ function Find-Python {
 
         $argv = @()
         if ($arg) { $argv += $arg }
-        $argv += @('-c', 'import sys; print(sys.executable) if sys.version_info >= (3,11,9) else sys.exit(1)')
+        $argv += @('-c', 'import sys; print(sys.executable) if (3,11,9) <= sys.version_info < (3,15) else sys.exit(1)')
 
         try {
             $found = & $exePath @argv 2>$null
@@ -182,11 +184,11 @@ Write-Host "  Ziro" -ForegroundColor Green -NoNewline
 Write-Host " installer"
 Write-Host ""
 
-Write-Step "Looking for Python $MinPy or newer"
+Write-Step "Looking for Python $MinPy to $MaxPy"
 $python = Find-Python
 if (-not $python) {
     Stop-With @"
-no Python $MinPy+ found.
+no Python $MinPy to $MaxPy found. Newer versions do not work yet.
   Install it from https://www.python.org/downloads/ or run: winget install Python.Python.3.13
   Then run this script again. Set `$env:ZIRO_PYTHON to force a specific interpreter.
 "@

@@ -292,3 +292,15 @@ def test_another_ziro_home_does_not_move_the_install(tmp_path: Path, monkeypatch
     public = Path(__file__).parents[1] / "apps" / "web" / "public"
     assert 'ZIRO_ROOT="$ZIRO_HOME"' in (public / "install.sh").read_text(encoding="utf-8")
     assert "if defined ZIRO_HOME" not in (public / "install.ps1").read_text(encoding="utf-8")
+
+
+def test_installers_and_packages_agree_on_python_versions() -> None:
+    root = Path(__file__).resolve().parents[1]
+    for package in ("ziro-core", "ziro-cli"):
+        text = (root / "packages" / package / "pyproject.toml").read_text(encoding="utf-8")
+        assert 'requires-python = ">=3.11.9,<3.15"' in text
+    public = root / "apps" / "web" / "public"
+    sh = (public / "install.sh").read_text(encoding="utf-8")
+    ps1 = (public / "install.ps1").read_text(encoding="utf-8")
+    assert "(3, 11, 9) <= sys.version_info < (3, 15)" in sh
+    assert "(3,11,9) <= sys.version_info < (3,15)" in ps1

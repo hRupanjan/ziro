@@ -71,7 +71,7 @@ export default function InstallCommand() {
       </div>
 
       <p className="install-note">
-        Python 3.11.9 or newer.{" "}
+        Python 3.11.9 to 3.14.{" "}
         <a href={os === "Windows" ? "/install.ps1" : "/install.sh"}>
           Read the script first
         </a>

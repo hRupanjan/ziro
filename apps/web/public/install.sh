@@ -2,7 +2,7 @@
 # Ziro installer for macOS and Linux.
 #
 # Installs ziro into a versioned environment and puts a `ziro` shim on PATH.
-# Needs nothing but Python 3.11.9+; no pipx, no uv, no admin rights.
+# Needs nothing but Python 3.11.9 to 3.14; no pipx, no uv, no admin rights.
 #
 #   curl -fsSL https://ziro-agent.com/install.sh | bash
 #
@@ -45,6 +45,7 @@ PREV_FILE="$ZIRO_HOME/previous"
 # The pre-versioning layout: one environment, shims hardcoded to it.
 LEGACY_VENV="$ZIRO_HOME/venv"
 MIN_PY="3.11.9"
+MAX_PY="3.14"
 # Entry points from pyproject [project.scripts]. `ziro` is the one users type.
 SHIMS="ziro ziro-once manage-agents"
 
@@ -149,13 +150,14 @@ uninstall() {
   fi
 }
 
-# Print the first interpreter that satisfies MIN_PY, or nothing.
+# Print the first interpreter from MIN_PY to MAX_PY, or nothing. On anything
+# newer, pip would quietly pick an ancient ziro that never declared a limit.
 find_python() {
   local candidates="${ZIRO_PYTHON:-} python3.14 python3.13 python3.12 python3.11 python3 python"
   for c in $candidates; do
     [ -n "$c" ] || continue
     command -v "$c" >/dev/null 2>&1 || continue
-    if "$c" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11, 9) else 1)' 2>/dev/null; then
+    if "$c" -c 'import sys; raise SystemExit(0 if (3, 11, 9) <= sys.version_info < (3, 15) else 1)' 2>/dev/null; then
       command -v "$c"
       return 0
     fi
@@ -187,10 +189,10 @@ main() {
   say "  ${BOLD}${LIME}Ziro${RESET} installer"
   say ""
 
-  step "Looking for Python $MIN_PY or newer"
+  step "Looking for Python $MIN_PY to $MAX_PY"
   local py
   if ! py="$(find_python)"; then
-    die "no Python $MIN_PY+ found on PATH.
+    die "no Python $MIN_PY to $MAX_PY found on PATH. Newer versions do not work yet.
   Install it from https://www.python.org/downloads/ (or your package manager),
   then run this script again. Set ZIRO_PYTHON=/path/to/python to force one."
   fi
