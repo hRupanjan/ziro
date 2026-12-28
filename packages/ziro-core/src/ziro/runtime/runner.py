@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from ziro.lsp.config import LspServerSpec
     from ziro.tools.registry import ToolRegistry
 
+from ziro.core.trust import one_trust_pass
 from ziro.graph.graph import build_graph
 from ziro.graph.journal import close_round
 from ziro.graph.interrupts import (
@@ -831,6 +832,7 @@ class TurnRunner:
             "ready": build_ready and model_ready and mcp_done,
         }
 
+    @one_trust_pass()
     def _rebuild_graph(self) -> None:
         """Light rebuild: a new llm + the graph that binds it, reusing the LIVE
         registry and MCP manager. For /model and /think — neither changes the tool
@@ -840,6 +842,7 @@ class TurnRunner:
             raise RuntimeError("graph rebuild requested before the registry was built")
         self._wire_graph(self._build_llm())
 
+    @one_trust_pass()
     def _wire_graph(self, llm: "BaseChatModel") -> None:
         """Bind ``llm`` into the F09 subagent spawn context and (re)build the graph
         over the live ``self._registry``. Re-registering subagent tools is idempotent

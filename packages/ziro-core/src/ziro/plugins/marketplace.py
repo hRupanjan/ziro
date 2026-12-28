@@ -50,7 +50,6 @@ import re
 import threading
 import warnings
 from collections.abc import Callable, Iterator, Mapping
-from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -424,21 +423,6 @@ def _check_reserved(name: str, source: str) -> None:
 
 # --- the Claude Code marketplace policy (D58) --------------------------------
 
-# The policy of the running pass: None outside one, [] until its first read.
-_PASS_POLICY: ContextVar["list[CCSettings] | None"] = ContextVar("ziro_marketplace_pass_policy", default=None)
-
-
-@contextlib.contextmanager
-def one_policy_read() -> Iterator[None]:
-    """Every policy check inside the block shares one read: a read hashes the project's whole
-    ``.ziro``. Nothing outlives the block, so an edited config still revokes trust at the next pass."""
-    token = _PASS_POLICY.set([])
-    try:
-        yield
-    finally:
-        _PASS_POLICY.reset(token)
-
-
 def _market_policy() -> "CCSettings":
     """The Claude Code settings the marketplace policy is read from.
 
@@ -450,13 +434,7 @@ def _market_policy() -> "CCSettings":
     """
     from ziro.plugins import cc_settings
 
-    shared = _PASS_POLICY.get()
-    if shared:
-        return shared[0]
-    policy = cc_settings.load_cc_settings(cc_settings.default_project_dir())
-    if shared is not None:
-        shared.append(policy)
-    return policy
+    return cc_settings.load_cc_settings(cc_settings.default_project_dir())
 
 
 def marketplace_source_spec(name: str) -> dict[str, object]:

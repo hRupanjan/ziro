@@ -91,34 +91,93 @@ def test_the_trust_prompt_is_not_shown_for_the_home_folder(home: Path, monkeypat
     _maybe_prompt_trust()
 
 
-def test_one_discovery_evaluates_the_policy_once(plugin_env: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
-    project = plugin_env / "proj"
-    (project / ".ziro").mkdir(parents=True)
-    monkeypatch.setenv("ZIRO_WORKSPACE", str(project))
+@pytest.fixture
+def project(plugin_env: Path, monkeypatch: pytest.MonkeyPatch) -> Path:  # noqa: F811
+    root = plugin_env / "proj"
+    (root / ".ziro").mkdir(parents=True)
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(root))
     monkeypatch.delenv("ZIRO_TRUST_ALL", raising=False)
-    monkeypatch.setattr(cc_settings, "default_project_dir", lambda: project)
-    _claude(project, "settings.json", strictKnownMarketplaces=[])
-    trust.record_trust(project)
-    cc_dir = plugin_env / "cc"
-    _cc_plugins(cc_dir, "one", "two", "three")
-    policies: list[Path | None] = []
-    real = cc_settings.load_cc_settings
+    monkeypatch.setattr(cc_settings, "default_project_dir", lambda: root)
+    trust.record_trust(root)
+    return root
 
-    def spy(project_dir: Path | None) -> cc_settings.CCSettings:
-        policies.append(project_dir)
+
+def _spy_hashes(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    hashed: list[Path] = []
+    real = trust.config_hash
+
+    def spy(project_dir: Path) -> str:
+        hashed.append(project_dir)
         return real(project_dir)
 
-    # the enabled-plugins reader shares the loader but has its own cache: keep it out of the count
-    monkeypatch.setattr(discovery, "_cc_enabled", dict)
-    monkeypatch.setattr(cc_settings, "load_cc_settings", spy)
+    monkeypatch.setattr(trust, "config_hash", spy)
+    return hashed
+
+
+def test_one_discovery_hashes_the_project_once(project: Path, plugin_env: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
+    _claude(project, "settings.json", strictKnownMarketplaces=[])
+    cc_dir = plugin_env / "cc"
+    _cc_plugins(cc_dir, "one", "two", "three")
+    hashed = _spy_hashes(monkeypatch)
     discovery.discover_plugins(claude_code_dir=cc_dir)
-    assert policies == [project]
+    assert len(hashed) == 1
     assert discovery.POLICY_BLOCKED == {"one/tool", "two/tool", "three/tool"}
 
     # an edited config revokes trust, and the very next pass sees it
     (project / ".ziro/settings.yaml").write_text("{}\n", encoding="utf-8")
     discovery.discover_plugins(claude_code_dir=cc_dir)
     assert discovery.POLICY_BLOCKED == set()
+
+
+def test_a_model_switch_hashes_the_project_once(project: Path, monkeypatch: pytest.MonkeyPatch):
+    """The graph build reads every settings section, and each read asks for the project's trust."""
+    from langchain_core.language_models import FakeListChatModel
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.graph.graph import build_graph
+
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+
+    hashed = _spy_hashes(monkeypatch)
+    build_graph(FakeListChatModel(responses=["x"]), InMemoryStore(), MemorySaver(), model="m", provider="openai")
+    assert len(hashed) == 1
+
+
+def test_a_trust_pass_ends_with_its_block(project: Path):
+    import contextvars
+
+    def edit(text: str) -> None:
+        (project / ".ziro/settings.yaml").write_text(text, encoding="utf-8")
+
+    with trust.one_trust_pass():
+        assert trust.is_trusted(project)
+        inside = contextvars.copy_context()  # what a task started here keeps for its whole life
+        trust.revoke_trust(project)
+        assert not trust.is_trusted(project)  # ziro's own change to the store counts at once
+        trust.record_trust(project)
+        assert trust.is_trusted(project)
+    edit("a: 1\n")
+    assert not trust.is_trusted(project)
+    assert not inside.run(trust.is_trusted, project)
+
+
+def test_the_hash_does_not_list_the_data_dir(project: Path, monkeypatch: pytest.MonkeyPatch):
+    (project / ".ziro/data/scratch").mkdir(parents=True)
+    (project / ".ziro/data/scratch/f").write_text("x", encoding="utf-8")
+    (project / ".ziro/agents/data").mkdir(parents=True)
+    (project / ".ziro/agents/data/f").write_text("x", encoding="utf-8")
+    seen: list[Path] = []
+    real = Path.is_file
+
+    def spy(self: Path) -> bool:
+        seen.append(self)
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", spy)
+    trust.config_hash(project)
+    names = {p.relative_to(project / ".ziro").as_posix() for p in seen if p.is_relative_to(project / ".ziro")}
+    assert names == {"agents", "agents/data", "agents/data/f"}
 
 
 def test_an_ordinary_projects_hash_is_unchanged(tmp_path: Path):

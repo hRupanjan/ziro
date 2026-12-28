@@ -440,7 +440,8 @@ def _cc_layer(plugin: Plugin) -> Mapping[str, object] | None:
 
     ``deploy@acme`` in CC's settings belongs to CC's marketplace ``acme``; a Ziro install that registered
     its own marketplace under that alias gets them only when both marketplaces have one source."""
-    cfg = cc_settings.load_cc_settings(cc_settings.default_project_dir()).plugin_configs.get(
+    # the user file only (D67), so no project and no trust check
+    cfg = cc_settings.load_cc_settings(None).plugin_configs.get(
         cc_settings.cc_key(plugin.id))
     if cfg is not None and plugin.origin != "claude-code" and plugin.origin_key != _cc_market_key(plugin.id):
         return None
@@ -673,7 +674,7 @@ def mark_configured(plugin_id: str) -> None:
 def is_configured(plugin_id: str) -> bool:
     plugin = _plugin(plugin_id)
     if plugin is None:
-        cc = cc_settings.load_cc_settings(cc_settings.default_project_dir()).plugin_configs
+        cc = cc_settings.load_cc_settings(None).plugin_configs
         return plugin_id in _load_store() or cc_settings.cc_key(plugin_id) in cc
     entry = _load_store().get(plugin_id)
     ours = entry is not None and (not plugin.origin_key or entry.get(_ORIGIN_MARK, plugin.origin_key) == plugin.origin_key)

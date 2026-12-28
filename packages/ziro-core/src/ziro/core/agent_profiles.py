@@ -68,6 +68,7 @@ from ziro.core.paths import (
 )
 from ziro.core.agent_models import PersonaConfig, RegistrySpec, ToolPolicy, parse_meta
 from ziro.core.safe_yaml import safe_load
+from ziro.core.trust import one_trust_pass
 from ziro.schemas.lenient import logger as _config_log
 from ziro.schemas.lenient import validate_lenient
 
@@ -319,6 +320,7 @@ class AgentProfile:
         cache[key] = data
         return data
 
+    @one_trust_pass()
     def _section(self, name: str, *, skip_unreadable: bool = False) -> dict | None:
         """The effective config for one section, deep-merged across layers
         most-specific-last (project overrides user overrides bundled). At EACH

@@ -354,8 +354,9 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   `_is_within` counts a path inside the untrusted `.ziro` as inside even when it is a symlink to elsewhere.
   The home folder as the workspace is never a trusted project (`trust.is_user_root`): its `.ziro` is the user root, which
   holds `versions/` (tens of thousands of files), so nothing may hash or walk it as project config. For any other
-  project `config_hash` reads the whole `.ziro`, so plugin discovery reads the marketplace policy once per pass
-  (`marketplace.one_policy_read`); do not cache it across passes, an edited config must revoke trust.
+  project every `is_trusted` hashes the whole `.ziro`, and every settings section read asks for it (a model switch asked
+  85 times), so a SYNC function that reads many sections is decorated with `trust.one_trust_pass()` (graph build,
+  registry build, plugin discovery). Never keep a verdict across passes: an edited config must revoke trust.
 - **Background**: poll (`spawn_subagent(background=True)`→handle, `read_subagent`/`kill_subagent`) plus
   push (`on_subagent_done` sink → `TurnRunner._emit_subagent_done` → TUI `SubagentDone` notice;
   `auto_reinvoke` on ⇒ event-driven turn fires unprompted). Headless→blocking (see Background execution).

@@ -24,6 +24,9 @@ import json
 import os
 import time
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
@@ -195,11 +198,42 @@ def _update(change: Callable[[dict], bool | None]) -> bool:
         if change(data) is False:
             return False
         _save(data)
+        if (running := _PASS.get()) is not None:
+            running.verdicts.clear()
         return True
 
 
 def _key(project_dir: Path) -> str:
     return str(Path(project_dir).resolve())
+
+
+@dataclass
+class _TrustPass:
+    open: bool = True
+    verdicts: dict[tuple[str, str], bool] = field(default_factory=dict)
+
+
+_PASS: ContextVar[_TrustPass | None] = ContextVar("ziro_trust_pass", default=None)
+
+
+@contextmanager
+def one_trust_pass() -> Iterator[None]:
+    """Prove each folder's trust once for the whole block (also usable as a decorator). A graph build
+    reads about 80 settings sections and each asks, and an answer hashes the project's whole ``.ziro``.
+
+    For SYNC blocks only: nothing outlives the block, so an edited config revokes trust at the next one.
+    A task started inside keeps the context, which is why a finished pass is closed, not just unset."""
+    running = _PASS.get()
+    if running is not None and running.open:
+        yield
+        return
+    current = _TrustPass()
+    token = _PASS.set(current)
+    try:
+        yield
+    finally:
+        current.open = False
+        _PASS.reset(token)
 
 
 def is_user_root(project_dir: Path) -> bool:
@@ -221,12 +255,12 @@ def config_hash(project_dir: Path) -> str:
     ziro = Path(project_dir).resolve() / CONFIG_DIRNAME
     h = hashlib.sha256()
     if ziro.is_dir():
-        for f in sorted(ziro.rglob("*")):
+        files = [f for top in ziro.glob("*") if top.name != "data"  # chats and scratch: never even listed
+                 for f in (top, *(top.rglob("*") if top.is_dir() and not top.is_symlink() else ()))]
+        for f in sorted(files):
             if not f.is_file():
                 continue
             rel = f.relative_to(ziro).as_posix()
-            if rel.startswith("data/"):
-                continue  # runtime data isn't config
             h.update(rel.encode("utf-8"))
             h.update(b"\0")
             try:
@@ -258,8 +292,15 @@ def is_recorded_current(project_dir: Path) -> bool:
     """True when the user's recorded decision covers the config as it is now. Unlike
     :func:`is_trusted` no override counts, so it can guard a new record. Never true for
     the user root: ``trusted.json`` is part of it, so writing a record changed the hash it named."""
-    entry = _load()["trusted"].get(_key(project_dir))
-    return isinstance(entry, dict) and not is_user_root(project_dir) and entry.get("hash") == config_hash(project_dir)
+    running = _PASS.get()
+    key = (_key(project_dir), str(_trust_path()))
+    if running is not None and running.open and key in running.verdicts:
+        return running.verdicts[key]
+    entry = _load()["trusted"].get(key[0])
+    verdict = isinstance(entry, dict) and not is_user_root(project_dir) and entry.get("hash") == config_hash(project_dir)
+    if running is not None and running.open:
+        running.verdicts[key] = verdict
+    return verdict
 
 
 def is_recorded(project_dir: Path | None) -> bool:

@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Liter
 
 from langchain_core.runnables import RunnableConfig
 
+from ziro.core.trust import one_trust_pass
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -396,6 +398,7 @@ class ChatSession:
             provider=provider, retry_cfg=self.profile.load_retry_config(),
         )
 
+    @one_trust_pass()
     def _bind_graph(self) -> None:
         """(Re)bind the F09 subagent SpawnContext to ``self.llm`` + rebuild the graph
         over the live tool_registry, then refresh the RunnableConfig. The identical

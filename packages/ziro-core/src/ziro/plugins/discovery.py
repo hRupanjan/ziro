@@ -29,6 +29,7 @@ from urllib.parse import quote, quote_plus, urlsplit
 
 from loguru import logger
 
+from ziro.core.trust import one_trust_pass
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import (
     Plugin,
@@ -537,6 +538,7 @@ def _apply_marketplace_policy(plugins: list[Plugin], cc_dir: Path | None = None)
         POLICY_BLOCKED_MESSAGES[p.id] = message
 
 
+@one_trust_pass()
 def discover_plugins(
     *,
     native_roots: list[Path] | None = None,
@@ -602,10 +604,7 @@ def discover_plugins(
                 read_state=injected_state is None)
 
     plugins = list(seen.values())
-    from ziro.plugins import marketplace
-
-    with marketplace.one_policy_read():
-        _apply_marketplace_policy(plugins, Path(claude_code_dir))
+    _apply_marketplace_policy(plugins, Path(claude_code_dir))
     cc = _cc_enabled()
     for p in plugins:
         choice = _recorded_choice(p, enabled_state, cc)
@@ -1598,7 +1597,7 @@ def _cc_enabled() -> dict[str, bool]:
         merged = cc_settings.load_cc_settings(project).enabled_plugins
         out = {k: v for k, v in merged.items() if isinstance(v, bool)}
         _cc_cache.clear()  # one live key per process is enough
-        _cc_cache[key] = (now, out)
+        _cc_cache[key] = (time.monotonic(), out)  # not ``now``: a read slower than the TTL was never reused
         return out
     except Exception:  # noqa: BLE001 - a settings problem must never break activation
         return {}

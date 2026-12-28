@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
 from loguru import logger
 
+from ziro.core.trust import one_trust_pass
 from ziro.redact import Redactor
 from ziro.graph.nodes import (
     _schema_bytes,
@@ -454,6 +455,7 @@ def build_hook_runner(
         max_context_chars=hooks_cfg.max_context_chars_per_hook, headless=headless, top_level=top_level)
 
 
+@one_trust_pass()
 def build_graph(
     llm,
     store: BaseStore,
