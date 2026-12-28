@@ -4615,6 +4615,27 @@ async def test_unsolicited_modal_focuses_deny_and_ignores_early_enter():
         assert fut.result().action == "deny"
 
 
+async def test_unsolicited_plan_says_what_enter_does():
+    """The plan opens on Reject, so its hint must not promise that Enter approves."""
+    from textual.widgets import Button, Static
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    app._modal_clock = _stepping_clock()
+    req = InterruptRequest(
+        kind=InterruptKind.PLAN_APPROVAL, reason="plan", payload={"plan": "do it"},
+        options=["approve", "reject"], default_action="reject",
+    )
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        fut = _push_from_thread(runner.queue, req)
+        assert await _until(pilot, lambda: isinstance(app.focused, Button) and app.focused.id == "opt-reject")
+        assert "Approve" not in str(app.screen.query_one(".modal-hint", Static).content)
+        await pilot.press("tab", "enter")
+        assert await _until(pilot, lambda: fut.done())
+        assert fut.result().action == "approve"
+
+
 def _macro_fake_approver(app, req):
     """What a model switch / macro does: a direct reply to the user's own key."""
     out: dict = {}

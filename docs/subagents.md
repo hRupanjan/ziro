@@ -145,7 +145,7 @@ tools:
   - rag:*                 # all RAG/skills tools (search_rag, search_skills, load_skill_ref)
   - memory:save_memory    # exact qualified name
   - filesystem:read_file  # one tool from an MCP server namespace
-model: google/gemini-2.5-flash   # optional; omit to inherit parent's OPENROUTER_MODEL
+model: google/gemini-3.5-flash   # optional; omit to inherit parent's OPENROUTER_MODEL
 max_active: 15            # optional; default = subagent_policy.default_max_active
 max_steps: 12             # optional loop guard
 guardrails: inherit       # inherit | off | <named policy>

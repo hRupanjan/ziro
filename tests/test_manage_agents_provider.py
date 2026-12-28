@@ -40,7 +40,7 @@ def test_changes_to_a_built_in_agent_take_effect_and_leave_the_package_alone() -
     assert (p.enabled, p.model) == (True, None)
 
     assert ma.cmd_remove(_args(agent_id="researcher")) == 0  # only the user's changes go
-    assert get_agent_profile("researcher").model == "google/gemini-2.5-flash"
+    assert get_agent_profile("researcher").model == "${EXECUTION_MODEL}"
     assert ma.cmd_remove(_args(agent_id="researcher")) == 1
 
 

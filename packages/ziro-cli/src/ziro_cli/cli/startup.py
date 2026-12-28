@@ -31,7 +31,7 @@ def ensure_gguf() -> None:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     print("[startup] Downloading Llama-Guard-3-1B GGUF...")
     subprocess.check_call([
-        "huggingface-cli", "download",
+        sys.executable, "-m", "huggingface_hub.cli.hf", "download",
         "QuantFactory/Llama-Guard-3-1B-GGUF",
         "--include", "Llama-Guard-3-1B.Q4_K_M.gguf",
         "--local-dir", str(MODELS_DIR),

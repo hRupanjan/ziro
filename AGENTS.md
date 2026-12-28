@@ -108,6 +108,9 @@ packages/ziro-cli/src/ziro_cli/      # the CLI front-end (main.py, tui/, command
 pyproject.toml                 # virtual workspace root: publishes nothing; dev groups + tool config
 ```
 
+- **The settings skill ships with Ziro**: `ziro/skills/configuring-ziro-agents/` is the only copy;
+  `.claude/skills/configuring-ziro-agents/` just points to it. A new or changed setting, default or hook event
+  goes in its `sections-*.md` (and an example if people will ask for it); `tests/test_settings_skill.py` fails otherwise.
 - **Two dists, both `packages/*` members: `ziro` (`packages/ziro-cli`) and `ziro-core`.** The root is a
   virtual workspace. `packages/ziro-cli/README.md` is a copy of the repo README (hatchling can't read
   outside the member); `tests/test_cli_readme_sync.py` enforces it. `ziro-core` never imports
