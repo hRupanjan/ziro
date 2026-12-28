@@ -329,3 +329,18 @@ def test_installers_default_to_pypi() -> None:
     # the only place either names TestPyPI is behind its flag
     assert [line.strip()[:11] for line in sh.splitlines() if "test.pypi.org" in line] == ["--testpypi)"]
     assert [line[:14] for line in ps1.splitlines() if "test.pypi.org" in line] == ["if ($TestPyPI)"]
+
+
+def test_a_plain_upgrade_never_goes_back(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_version("0.4.10")
+    make_version("0.4.9")
+    layout.set_current("0.4.10")
+    monkeypatch.setattr(upgrade, "fetch_latest_version", lambda _host: "0.4.9")
+    assert upgrade._install(None) == 0
+    assert layout.current_version() == "0.4.10"
+    assert "newer than the latest release" in capsys.readouterr().out
+    # asking for that version by name still works
+    assert upgrade._install("0.4.9") == 0
+    assert layout.current_version() == "0.4.9"

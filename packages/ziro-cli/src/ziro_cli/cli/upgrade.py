@@ -29,6 +29,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from packaging.version import InvalidVersion, Version
+
 from ziro.core import install_layout as layout
 from ziro.core.safepath import which_on_path
 from ziro.core.update_check import DIST, PYPI_HOST, fetch_latest_version
@@ -323,6 +325,13 @@ def _rollback() -> int:
     return 0
 
 
+def _is_older(version: str, than: str) -> bool:
+    try:
+        return Version(version) < Version(than)
+    except InvalidVersion:
+        return False
+
+
 def _install(version: str | None) -> int:
     target = version or fetch_latest_version(PYPI_HOST)
     if not target:
@@ -335,6 +344,10 @@ def _install(version: str | None) -> int:
     live = layout.current_version()
     if target == live and layout.is_usable(target):
         print(f"Already on ziro {target}.")
+        return 0
+    if version is None and live and _is_older(target, live):
+        print(f"Already on ziro {live}, which is newer than the latest release ({target}).")
+        print(f"To go back to it: ziro upgrade --version {target}")
         return 0
 
     if layout.is_usable(target):

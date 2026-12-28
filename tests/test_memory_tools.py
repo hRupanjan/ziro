@@ -346,3 +346,35 @@ async def test_forget_resolves_inherited_dir_off_the_loop(tmp_path, monkeypatch)
     out = await tools["forget_memory"].ainvoke({"id": "project:only-parent"}, _cfg(workspace=str(ws)))
     assert out.startswith("rejected: inherited, forget in ")
     assert threading.get_ident() not in threads
+
+
+async def test_first_call_waits_for_the_model_download(monkeypatch):
+    """A new install downloads the embedding model inside the first memory call."""
+    import time
+
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.core import embeddings
+    from ziro.memory import tools as memory_tools
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+    model = embeddings.EmbeddingsProvider()
+    monkeypatch.setattr(embeddings, "_PROVIDER", model)
+    monkeypatch.setattr(memory_tools, "PROVIDER_TIMEOUT_S", 0.05)
+    provider = ZiroMemoryProvider(InMemoryStore(), MemoryConfig())
+
+    def slow_search(scopes, query, k):
+        time.sleep(0.3)
+        return []
+
+    monkeypatch.setattr(provider, "search_sync", slow_search)
+    search = _tools(provider)["search_memory"]
+    await search.ainvoke({"query": "uv"}, _cfg())  # longer than the usual limit, but the model is cold
+
+    monkeypatch.setattr(memory_tools, "MODEL_LOAD_TIMEOUT_S", 0.05)
+    with pytest.raises(RuntimeError, match="still downloading"):
+        await search.ainvoke({"query": "uv"}, _cfg())
+
+    model._state = embeddings.EmbState.READY  # loaded: back to the short limit
+    with pytest.raises(RuntimeError, match="memory provider failed"):
+        await search.ainvoke({"query": "uv"}, _cfg())

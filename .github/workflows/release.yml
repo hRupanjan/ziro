@@ -52,6 +52,18 @@ jobs:
         run: uv build --all-packages   # -> dist/: ziro + ziro-core, sdist + wheel each
       - name: Show version
         run: ls -l dist/
+      # Users get the newest libraries our limits allow, not uv.lock. Load the
+      # embeddings from such an install: memory and document search need them.
+      - name: Try a fresh install without the lock file
+        run: |
+          uv venv --python 3.13 /tmp/fresh
+          uv pip install --python /tmp/fresh/bin/python dist/*.whl
+          cd /tmp
+          ZIRO_HOME=/tmp/home fresh/bin/python -c "
+          from ziro.core.embeddings import get_provider
+          model = get_provider().get()
+          assert model and len(model.embed_query('hello')) == 384"
+
       - uses: actions/upload-artifact@v7
         with:
           name: dist

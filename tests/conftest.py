@@ -57,6 +57,12 @@ class _MemoryKeyring(KeyringBackend):
 _SESSION_HOME = tempfile.mkdtemp(prefix="ziro-session-home-")
 os.environ["ZIRO_HOME"] = _SESSION_HOME
 
+# Empty, not unset: a ``.env`` never overrides a variable that exists, so no test
+# (or its subprocesses) traces into the developer's real Langfuse project.
+if not os.environ.get("ZIRO_EVALS"):
+    for _var in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        os.environ[_var] = ""
+
 _CLAUDE_HOME_SEQ = itertools.count()
 
 
