@@ -48,8 +48,16 @@ jobs:
             echo "::error::Version '$version' is_prerelease=$version_is_pre but the GitHub Release 'pre-release' flag is $GH_PRERELEASE. Fix the tag version or the Release flag so they agree, then re-publish."
             exit 1
           fi
+      # Both packages are released together, but `pip install -U ziro` keeps an old
+      # ziro-core unless the wheel asks for the new one. The checkout stays unpinned:
+      # its version changes with every commit. The edit makes the tree dirty, so the
+      # version is passed instead of read from git.
       - name: Build
-        run: uv build --all-packages   # -> dist/: ziro + ziro-core, sdist + wheel each
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sed -i "s/^    \"ziro-core\",$/    \"ziro-core==$version\",/" packages/ziro-cli/pyproject.toml
+          SETUPTOOLS_SCM_PRETEND_VERSION="$version" uv build --all-packages   # -> dist/: ziro + ziro-core, sdist + wheel each
+          unzip -p "dist/ziro-$version-py3-none-any.whl" '*/METADATA' | grep -x "Requires-Dist: ziro-core==$version"
       - name: Show version
         run: ls -l dist/
       # Users get the newest libraries our limits allow, not uv.lock. Load the

@@ -78,8 +78,8 @@ git push origin v0.2.0
 from real PyPI. Take only our two project pages from TestPyPI (`--find-links`),
 never the whole index: TestPyPI uploads are unreviewed, and with it as an index
 anyone squatting a dependency name there wins the resolve. Pin `ziro-core` along
-with `ziro`: the `ziro` wheel requires it unversioned, so pinning `ziro` alone can
-pair it with a newer `ziro-core` from prod PyPI.
+with `ziro`: up to 0.4.2 the `ziro` wheel required it unversioned, so pinning `ziro`
+alone could pair it with another `ziro-core`. Later releases require the same version.
 
 ```bash
 # managed install (from the install script): builds beside the live version
