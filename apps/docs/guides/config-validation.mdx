@@ -1,57 +1,18 @@
 ---
 title: "Validating config"
-description: "Catch config mistakes in your editor and with ziro config doctor, and know what Ziro does with a value it cannot use."
-icon: "shield-check"
+description: "A typo in a settings file does not stop Ziro, so let one command or your editor find it."
+icon: "/icons/config-validation.svg"
 keywords: ["validation", "schema", "json schema", "yaml-language-server", "config doctor", "typo", "settings.yaml"]
 ---
 
-Ziro's config loaders are forgiving: a value they cannot use falls back to its
-default instead of stopping the agent. That keeps a session running, but it also
-means a typo like `enabeld: true` can be ignored without anything on screen. Two
-tools close that gap: JSON Schemas for your editor, and `ziro config doctor`.
-
-## In your editor
-
-Ziro publishes a JSON Schema for every config file at
-`https://ziro-agent.com/schemas/v1/`. Every config file Ziro writes (`ziro init`,
-`ziro agents`, `ziro migrate-config`, the capability manager) starts with a line
-that points at its schema:
-
-```yaml
-# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/agent-settings.schema.json
-meta:
-  name: Coder
-```
-
-With a YAML language server installed (in VS Code, the Red Hat **YAML**
-extension), that line gives you completion, hover text for every key, and a red
-underline on a misspelled key or a wrong type. Add the line yourself to a file you
-created by hand.
-
-| File | Schema |
-| --- | --- |
-| `agents/<id>/settings.yaml` | `agent-settings.schema.json` |
-| `<layer>/settings.yaml` | `layer-settings.schema.json` |
-| a legacy split file, e.g. `shell_policy.yaml` | `sections/shell.schema.json` (one per section) |
-| `agents/registry.yaml` | `registry.schema.json` |
-| `flavours/<name>/flavour.yaml` | `flavour.schema.json` |
-| `themes/<name>.yaml` | `theme.schema.json` |
-
-The schemas accept what Ziro accepts: `${VAR}` tokens, a single string where a
-list is expected, an MCP server without `transport` in a per-agent overlay, a
-guardrails backend that leaves `type` to a lower layer.
-
-## ziro config doctor
-
-`ziro config doctor` checks every config file Ziro reads, across the project, user
-and bundled layers, and prints each problem with its file, line, and what Ziro does
-about it. It never changes a file.
+## Check everything
 
 ```bash
-ziro config doctor                 # the project you are in (found from the current folder)
-ziro config doctor --project ../x  # another project
-ziro config doctor --json          # the same report as JSON, for scripts
+ziro config doctor
 ```
+
+It reads every config file, names each problem with its file and line, and says what Ziro does about
+it. It never changes a file.
 
 ```text
 .ziro/agents/coder/settings.yaml  (project)
@@ -61,80 +22,124 @@ ziro config doctor --json          # the same report as JSON, for scripts
 19 files checked: 2 errors, 0 warnings.
 ```
 
-It exits **0** when there are no errors (warnings alone are fine), **1** on any
-error, and **2** on a usage error, so it works as a CI step or a pre-commit hook.
+Run it after you edit a file, and when a setting seems to do nothing.
 
-It reports two kinds of issue.
+<Accordion title="Use it in CI, and other options">
+  ```bash
+  ziro config doctor                 # the project you are in
+  ziro config doctor --project ../x  # another project
+  ziro config doctor --json          # the same report for scripts
+  ```
 
-**Errors**: the file says one thing and Ziro does another.
+  | Exit code | Meaning |
+  | --- | --- |
+  | 0 | No errors. There may be warnings |
+  | 1 | At least one error |
+  | 2 | Wrong command line |
+</Accordion>
 
-- A YAML syntax error, or a file that is not a mapping.
-- An unknown key or section (a typo).
-- A wrong type or an invalid value.
-- A key written twice in the same mapping. YAML keeps the later one.
-- An MCP server Ziro will not use: invalid `auth`, an `args` that is neither a
-  list nor a string, or an unknown `transport`.
-- A theme with a missing colour slot, or a colour that cannot be rendered.
-- A flavour overlay for a policy file that does not exist.
+<Accordion title="What it reports as an error">
+  The file says one thing and Ziro does another:
 
-**Warnings**: legal, but probably not what you meant.
+  - A YAML mistake, or a file that is not a mapping
+  - An unknown key or section, a wrong type, or a value that is not allowed
+  - A key written twice. YAML keeps the later one
+  - An MCP server Ziro will not use: a wrong `auth`, an `args` that is neither a list nor text, or an
+    unknown `transport`
+  - A theme with a missing colour, or a colour that cannot be shown
+  - A flavour that sets a policy file that does not exist
+  - A wrong value in `models.yaml`
+  - A subagent with an unknown ability in `requires`, or a `response_format` Ziro cannot use
+  - A plugin's MCP server with a reserved name
+  - Sandbox settings that keep the shell from starting on this machine
+  - Stored API keys that cannot be read, or a secret source that does not load
+  - An unknown `data.location` or `ZIRO_DATA_LOCATION`. Chats are then saved in your home folder
+</Accordion>
 
-- `registry.yaml` names a default agent that does not exist.
-- A flavour lists an agent that does not exist.
-- An untrusted project has `permissions`, `mcp`, `hooks` or `plugins` config
-  (ignored until you trust it).
-- An untrusted project sets `subagents.routing` or `subagents.model_defaults`
-  (ignored), or a subagent or `resources` limit that can only tighten the lower layers.
-- An untrusted project's subagent file replaces a user or bundled subagent
-  (ignored) or sets `model`, `provider` or `reasoning_effort` (ignored).
-- A legacy split file is not read because the same folder's `settings.yaml`
-  already has that section.
+<Accordion title="What it reports as a warning">
+  Allowed, but probably not what you meant:
 
-<Tip>
-Run it after editing config by hand, and before reporting a bug: "this setting
-does nothing" is usually a typo the doctor names in one line.
-</Tip>
+  - `registry.yaml` names a default agent that does not exist, or a flavour lists one
+  - A project you do not trust sets something Ziro ignores or only lets it tighten. See the
+    [trust gate](/guides/configuration#trust-gate)
+  - A project's settings say where chats are saved. Only your own `~/.ziro/settings.yaml` can
+  - An API key is in plain text in a `.env` file
+  - An MCP server started as a command gets your whole environment (`inherit_env: true`), or names no
+    `secrets` and no `env`, so it gets no key at all
+  - Something the sandbox does not cover
+  - `models.yaml` has an unknown key, provider or tier, or a tier with a model that cannot use tools
+  - A subagent or `model_defaults` names a model id instead of a tier
+  - A split file is not read, because `settings.yaml` in the same folder has that section
+</Accordion>
 
-## What Ziro does with a value it cannot use
+## In your editor
 
-The effect depends on the section. The doctor prints the same text.
+With a YAML language server (in VS Code, the Red Hat **YAML** extension) this first line gives you
+completion, a short help for every key, and a red line under a typo:
 
-| Where | An invalid value |
-| --- | --- |
-| `meta`, `persona`, `tools`, `mcp`, `registry.yaml`, layer `security` and `skills`, flavour fields, theme name and label | Ignored; the default is used. A warning goes to the log (`tui.log` under the TUI). |
-| `meta.retry` | The agent's config fails to load. |
-| `plugins` | Plugins are disabled for this agent. A `settings.yaml` that cannot be read or parsed has the same effect. |
-| `modes` | Execution modes are disabled for this agent. |
-| every other agent section (`shell`, `permissions`, `guardrails`, `compaction`, `fs`, ...) | The agent's config fails to load. |
-| layer `resources` | Ziro fails when it reads that setting. |
-| a value inside a flavour overlay | Ignored; the agent's own value applies. |
-| a theme colour | The built-in Ziro colour is used for that slot. |
+```yaml
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/agent-settings.schema.json
+meta:
+  name: Coder
+```
 
-An unknown key is ignored everywhere except `plugins`, where any mistake disables
-plugins for the agent: a broken plugin gate must never open up.
+Files that Ziro writes have it already. Add it to a file you make by hand.
 
-## Values Ziro reads generously
+<Accordion title="The schema for each file">
+  They are at `https://ziro-agent.com/schemas/v1/`:
 
-These are not errors, and neither the schema nor the doctor flags them:
+  | File | Schema |
+  | --- | --- |
+  | `agents/<id>/settings.yaml` | `agent-settings.schema.json` |
+  | `<layer>/settings.yaml` | `layer-settings.schema.json` |
+  | An older split file, such as `shell_policy.yaml` | `sections/shell.schema.json`, one per section |
+  | `agents/registry.yaml` | `registry.schema.json` |
+  | `flavours/<name>/flavour.yaml` | `flavour.schema.json` |
+  | `themes/<name>.yaml` | `theme.schema.json` |
 
-- **One string for a list** of names: `denylist: web:web_fetch`,
-  `allowlist: search`, `deny: "github*"`, `ref_extensions: md` each mean a
-  one-item list. A number or mapping in such a list is read as text, so a mistake
-  there still denies or exposes nothing extra.
-- **Numbers in stdio MCP `args`** are passed as text: `args: [--port, 8080]`.
-- **An MCP `auth` block without `type`** is OAuth. `auth: null` is the same as no
-  `auth`.
-- **An empty list** (`allow:` with nothing after it) is an empty list.
-- **Text fields in `meta` and `persona`** accept numbers (`name: 2024`); a YAML
-  false (`intro: no`) is read as unset.
+  `models.yaml` and subagent files (`*.agent.md`) have no schema. The doctor checks both.
 
-## Next steps
+  <Visibility for="agents">
+    `ziro init`, `ziro agents`, `ziro migrate-config` and `/capability` write the schema line. The
+    schemas accept what Ziro accepts: `${VAR}` tokens, one string where a list is expected, an MCP
+    server without `transport` in a per-agent overlay, and a guardrails backend whose `type` comes
+    from a lower layer.
+  </Visibility>
+</Accordion>
 
-<Columns cols={2}>
-  <Card title="Configuration" icon="settings" href="/guides/configuration">
-    How layers resolve and merge.
-  </Card>
-  <Card title="Agent file reference" icon="folder" href="/reference/agent-files">
-    Every section of `settings.yaml`.
-  </Card>
-</Columns>
+<Accordion title="What Ziro does with a value it cannot use" id="what-ziro-does-with-a-value-it-cannot-use">
+  | Where | What happens |
+  | --- | --- |
+  | `meta`, `persona`, `tools`, `mcp`, `registry.yaml`, layer `security`, `skills` and `data`, flavour fields, theme name and label | Ignored. The default is used, and a warning goes to the log (`tui.log` in the terminal UI) |
+  | `meta.retry` | The agent's config fails to load |
+  | `plugins` | Plugins are off for this agent. A `settings.yaml` that cannot be read does the same |
+  | `modes` | Execution modes are off for this agent |
+  | Every other agent section, such as `shell`, `permissions`, `guardrails`, `fs` | The agent's config fails to load |
+  | Layer `resources` | Ziro fails when it reads that setting |
+  | A value in a flavour | Ignored. The agent's own value applies |
+  | A theme colour | Ziro's own colour is used |
+
+  An **unknown key** is ignored, with two exceptions, so that a typo never opens anything up:
+
+  - In `plugins`, it turns plugins off for the agent.
+  - In `permissions.commands`, the agent's config fails to load.
+</Accordion>
+
+<Accordion title="Values Ziro reads generously" id="values-ziro-reads-generously">
+  These are fine:
+
+  - **One string for a list:** `denylist: web:web_fetch` or `deny: "github*"` means a list with one
+    entry.
+  - **Numbers in MCP `args`:** `args: [--port, 8080]`.
+  - **An MCP `auth` without `type`** is OAuth. `auth: null` is the same as no `auth`.
+  - **An empty list:** `allow:` with nothing after it.
+  - **Numbers as text in `meta` and `persona`:** `name: 2024`.
+
+  <Visibility for="agents">
+    Other examples of one string for a list: `allowlist: search`, `ref_extensions: md`. A number or
+    mapping in such a list is read as text, so a mistake there still denies or exposes nothing
+    extra. A YAML false in `meta` or `persona` (`intro: no`) is read as unset.
+  </Visibility>
+</Accordion>
+
+Next: [Configuration](/guides/configuration) shows how the files come together.

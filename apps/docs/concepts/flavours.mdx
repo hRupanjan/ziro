@@ -1,221 +1,162 @@
 ---
 title: "Flavours"
-description: "A flavour is a top-level container chosen once at launch that scopes agents, threads, memory, and policy into one workspace."
-icon: "git-branch"
+description: "A flavour is a workspace you choose at launch: a few agents that share one memory and one set of chats."
+icon: "/icons/workspaces.svg"
 keywords: ["flavour", "workspace", "shared memory", "persona", "policy overlay", "engineering", "research"]
 ---
 
-A **flavour** is a top-level container selected once at launch, before user,
-agent, and thread. It scopes which agents are visible, which threads exist, and
-one shared long-term memory, and it overlays a common policy baseline onto its
-member agents.
+import { FlavourPicture } from "/snippets/pictures.jsx";
 
-Think of it as choosing which workspace you are in. An `engineering` flavour
-session sees engineering agents, engineering threads, and one engineering memory.
+<Visibility for="humans">
+  <FlavourPicture />
+</Visibility>
+
+<Visibility for="agents">
+  Picture: the `research` flavour is one room with three agents, `researcher`, `analyst` and
+  `writer`. All three are connected to one shared memory.
+</Visibility>
+
+```bash
+ziro                       # shows the list
+ziro --flavour research    # goes straight in
+```
 
 ## The bundled flavours
 
-| Flavour | Agents | Default agent | Character |
-|---|---|---|---|
-| `chat` | `default` | `default` | Everyday copilot. |
-| `development` | `coder`, `architect`, `product_manager` | `coder` | A coding agent first: opens on the coder (shell, file writes, git), with the architect and product manager a `/agent` switch away. Same web containment as `engineering`. |
-| `engineering` | `product_manager`, `architect`, `coder` | `product_manager` | A software team sharing one memory: web on for all, writes and shell only for the coder. |
-| `research` | `researcher`, `analyst`, `writer` | `researcher` | Lighter guardrails, web and shell on. |
-| `safe` | `default` | `default` | Guardrails forced on. |
+| Flavour | Good for | Agents (the first one opens) |
+| --- | --- | --- |
+| `chat` | Everyday questions | `default` |
+| `development` | Writing code | `coder`, `architect`, `product_manager` |
+| `engineering` | Planning first, then code | `product_manager`, `architect`, `coder` |
+| `research` | Finding and checking facts | `researcher`, `analyst`, `writer` |
+| `safe` | Checking messages for prompt injection | `default`, `researcher` |
 
-```bash
-ziro                                                  # flavour picker at launch
-python -m ziro_cli.main --user alice --flavour research
-python -m ziro_cli.cli.chat_once --user alice --flavour research --message "..."
-```
+Inside a flavour, `/agent` switches between its agents. What one agent
+[remembers](/concepts/memory), the others know too. A chat belongs to its flavour: you do not
+see a `research` chat while you are in `chat`.
 
-## The folder shape
+You choose a flavour at launch and not in a chat. To change it, start again with
+`--flavour <name>`, or run `ziro flavour` to pick from the list.
 
-A flavour is a folder, mirroring `packages/ziro-core/src/ziro/agents/<id>/`:
+<Accordion title="What each flavour switches on and off">
+  | Flavour | Settings |
+  | --- | --- |
+  | `chat` | None. The agent's own settings |
+  | `development`, `engineering` | Web tools on for `architect` and `product_manager`, off for `coder` |
+  | `research` | Guardrails off, web and shell on. No web tools for `analyst` |
+  | `safe` | Input and output guardrails on |
 
-```text
-packages/ziro-core/src/ziro/flavours/engineering/
-├── flavour.yaml
-└── persona.md      # optional
-```
+  `coder` and `analyst` have no web tools on purpose: text from the web should not reach a
+  shell that runs without asking. The other agents read the web and pass on what they found
+  through the shared memory.
 
-A subdirectory counts as a flavour when it contains `flavour.yaml`. The name
-falls back to the folder name.
+  `researcher` has both, web and shell. So [command rules](/guides/permissions#rules-for-shell-commands)
+  make it ask before a sensitive command. `writer` has no shell, because its own rules deny it.
+</Accordion>
+
+<Accordion title="What safe does not do">
+  `safe` adds guardrails, it does not take tools away: its `researcher` still has the web tools
+  and a shell that runs routine commands. The shipped output rules are off, so **replies are not
+  checked** until you enable one. See [Guardrails](/concepts/guardrails).
+</Accordion>
+
+## Write your own
+
+Put a `flavour.yaml` into `~/.ziro/flavours/my-team/`:
 
 ```yaml
-name: engineering
+name: my-team
 description: A software team sharing one memory
 agents: [product_manager, architect, coder]
 default_agent: product_manager
-
-shared_policies:
-  websearch_policy.yaml:
-    enabled: true
-
-policies:
-  coder/websearch_policy.yaml:
-    enabled: false
-  coder/webfetch_policy.yaml:
-    enabled: false
 ```
 
-## The policy overlay
+Add a `persona.md` next to it to give all its agents one voice.
 
-Selecting or switching a flavour is **scope-only**: it never writes a policy
-file. The overlay is merged in memory at config-load time.
+<Accordion title="Settings for all agents of a flavour, or for one" id="the-policy-overlay">
+  ```yaml
+  shared_policies:                  # every agent
+    webfetch_policy.yaml:
+      enabled: true
+    websearch_policy.yaml:
+      enabled: true
 
-`flavour_overrides(agent_id, filename)` merges the flavour's
-`shared_policies[filename]` with its per-agent `policies["<agent>/<file>"]`.
-Per-agent wins on a clash. The merged dict is applied onto the parsed YAML
-**before** the config object is built, by `load_shell_config`,
-`load_voice_config`, `load_webfetch_config`, `load_websearch_config`, and
-`load_policies` (guardrails).
+  policies:                         # one agent, wins over shared_policies
+    coder/webfetch_policy.yaml:
+      enabled: false
+    coder/websearch_policy.yaml:
+      enabled: false
+  ```
 
-With no active flavour, the overrides are an empty dict and behaviour is
-byte-identical to a Ziro with no flavours at all.
+  Five sections can be set here. The key is the older file name of the section:
 
-<Info>
-The overlay is how a flavour **narrows** a member. In `engineering`, the coder
-loses `web_search` and `web_fetch`; in `research`, the analyst does. That is
-deliberate: the shell-and-write agents do not hold the ingress tools, so
-untrusted web content cannot reach an autonomous shell. The read-only agents
-keep web and hand vetted material over through the shared memory.
-</Info>
+  | Key | Section |
+  | --- | --- |
+  | `shell_policy.yaml` | `shell` |
+  | `voice_policy.yaml` | `voice` |
+  | `webfetch_policy.yaml` | `webfetch` |
+  | `websearch_policy.yaml` | `websearch` |
+  | `guardrails_policy.yaml` | `guardrails` |
 
-## Shared memory
+  Other keys have no effect. Nothing is written to disk: without the flavour, each agent has
+  its own settings again.
 
-Every agent in a flavour shares one long-term memory store, keyed:
+  <Visibility for="agents">
+    The merge happens in memory, per section file, and a value the section's schema rejects is
+    dropped with a warning. `ziro init --flavour` writes only the per-agent `policies` of a
+    flavour into the new project, not its `shared_policies`. Launch with `--flavour` to get both.
+  </Visibility>
+</Accordion>
 
-```text
-("memory", user_id, flavour)
-```
+<Accordion title="A flavour for one project, and names that clash">
+  A project can carry flavours in `<project>/.ziro/flavours/<name>/`. A flavour with the name of
+  a shipped one replaces it. In a folder you have not [trusted](/guides/configuration#trust-gate)
+  it does not: the project's flavours come last and never replace yours or a shipped one.
 
-Both the memory loader and the `save_memory` tool key on
-`flavour or agent_id`. So a fact the `product_manager` saves is visible to the
-`architect` and the `coder`, and switching agents mid-thread never loses or
-cross-contaminates memory.
+  <Visibility for="agents">
+    `name` falls back to the folder name. In an untrusted project the overlay of a project
+    flavour also loses the sections and keys that the trust gate drops.
+  </Visibility>
+</Accordion>
 
-A config with no flavour (subagents, legacy callers) falls back to `agent_id`,
-unchanged from before flavours existed.
+<Accordion title="How persona.md mixes with an agent's own character" id="persona-composition">
+  The flavour's voice leads, the agent's own character follows:
 
-<Note>
-Flavour keying supersedes the earlier sticky-memory mechanism. The behaviour you
-see is the same: an in-place `/agent` switch keeps the same thread and history.
-Only the memory-key plumbing under it changed.
-</Note>
+  ```text
+  <flavour persona>
 
-## Thread scoping
+  Your role in this <flavour> workspace: <agent soul>
+  ```
 
-Entries in `<DATA_DIR>/threads.json` carry a `flavour` field, written on every
-turn (even when it is `None`). Every thread surface filters by the active
-flavour: the launch picker, the in-chat `/thread` and `/threads` pickers,
-`/thread delete`, the console prompt, and the thread-count gate in the launch
-flow.
+  Without a `persona.md` the agent speaks as itself. Subagents always keep their own character.
 
-A `research`-flavour thread is invisible while you are chatting in `chat`.
+  | Shipped persona | Voice |
+  | --- | --- |
+  | `chat` | Warm, short, everyday |
+  | `development` | A senior engineer next to you: read first, smallest change, prove it by running it |
+  | `engineering` | One voice for the whole software team |
+  | `research` | Strict, names sources, separates fact from conclusion |
+  | `safe` | Calm, private by default, says when it is unsure |
 
-<Warning>
-On first run against a pre-flavour `threads.json`, Ziro renames the old index to
-`threads.json.pre-flavour.bak` so the flavour-scoped index starts clean. It is an
-atomic rename, never a delete, and it is one-time and idempotent: once the
-`.bak` exists, later launches are a no-op.
-</Warning>
+  <Visibility for="agents">
+    The role line is left out when the agent has no soul prompt.
+  </Visibility>
+</Accordion>
 
-## Persona composition
+<Accordion title="Which flavour starts when you name none" id="resolution-order">
+  1. `--flavour`, if you give it
+  2. The flavour you used last, stored per user in `~/.ziro/users.json`
+  3. The list, when there are two or more flavours
 
-When a flavour's `persona.md` is non-empty, it becomes the **dominant voice** for
-every member agent. The flavour persona leads; the agent's own soul prompt is
-folded in as a subordinate note:
+  With `-p` nobody can choose from a list. Ziro takes your last flavour, or the only one there
+  is, and otherwise **no flavour**, so without the settings above. Name the flavour in scripts.
 
-```text
-<flavour persona>
+  <Visibility for="agents">
+    An `--agent` that is not in the active flavour is replaced by the flavour's `default_agent`.
+    The same holds for background jobs. `/flavour` in a chat only prints that a flavour is chosen
+    at launch. The launch picker, `/thread`, `/threads` and `/thread delete` all show only the
+    active flavour's threads.
+  </Visibility>
+</Accordion>
 
-Your role in this <flavour> workspace: <agent soul>
-```
-
-The role note is omitted when the agent has no soul of its own. Persona leads,
-agent soul narrows the role.
-
-This applies **only on top-level turns**. The agent node gates on the `flavour`
-key, which top-level runnable configs carry and subagent child configs never do,
-so `scout`, `reflector`, and the rest keep their own specialized souls
-unconditionally.
-
-With no active flavour, or a flavour with no `persona.md`, composition returns
-the agent's own soul unchanged.
-
-Four personas ship:
-
-| Flavour | Voice |
-|---|---|
-| `chat` | Warm, concise, everyday. |
-| `development` | A senior engineer pairing with you: read first, smallest change, prove it by running it. |
-| `engineering` | A shared software-team voice for PM, architect, and coder. |
-| `research` | Rigorous, cites sources, separates fact from inference. |
-| `safe` | Measured, privacy-first, flags uncertainty. |
-
-## There is no in-chat flavour switch
-
-A flavour is chosen **once at launch** (via the `--flavour` flag, the launch
-flow's flavour step, or the flavour picker) and it is **not switchable
-mid-chat**. There is deliberately no `/flavour` command.
-
-Typing `/flavour` prints a one-line redirect hint rather than rebuilding the
-session. To move to a different flavour, relaunch. Within the current flavour,
-use the in-chat `/agent`, `/thread`, and `/user` switches.
-
-This is why there is no `rebuild_for_flavour` on the session objects, and why
-`flavour` is absent from the commands that are safe to run mid-turn.
-
-## Resolution order
-
-The flavour resolves as:
-
-<Steps>
-  <Step title="The --flavour flag">
-    An explicit flag always wins.
-  </Step>
-  <Step title="The user's last flavour">
-    Remembered per user in `~/.ziro/users.json`.
-  </Step>
-  <Step title="The picker">
-    Shown only when unresolved **and** two or more flavours are configured:
-    skip-when-trivial, like every other launch step.
-  </Step>
-</Steps>
-
-Headless resolution mirrors the interactive one (flag, then last flavour, then
-unresolved) without ever prompting.
-
-### Defense in depth
-
-An explicit `--agent` (or a background job's `agent_id`) that names an agent
-outside the active flavour is **corrected to the flavour's `default_agent`**
-rather than run under its policy overlay. The same backstop applies to the
-interactive runner, the REPL session, and the background worker pool.
-
-## Known limitation
-
-<Warning>
-`ziro init --flavour` (the separate bake-into-a-project tool) only writes a
-flavour's per-agent `policies` into the scaffolded project. It does **not** apply
-`shared_policies`.
-
-The scope-only runtime overlay described above is the primary, fully-supported
-path for a flavour's shared policy baseline. Treat `ziro init --flavour` as a
-convenience seed, not a full bake.
-</Warning>
-
-## Next steps
-
-<Columns cols={3}>
-  <Card title="Agents" icon="boxes" href="/concepts/agents">
-    What each member agent is made of.
-  </Card>
-  <Card title="Memory" icon="brain" href="/concepts/memory">
-    How the shared store and project memory differ.
-  </Card>
-  <Card title="Configuration" icon="settings" href="/guides/configuration">
-    Writing your own flavour and policy layers.
-  </Card>
-</Columns>
+Next: [Memory](/concepts/memory) shows what the agents of a flavour share.

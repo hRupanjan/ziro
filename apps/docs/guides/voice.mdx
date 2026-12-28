@@ -1,37 +1,92 @@
 ---
 title: "Voice"
-description: "Push-to-talk speech input and spoken replies, using local models or a cloud API."
-icon: "mic"
+description: "Speak to your agent and hear the answer, with speech models that run on your machine."
+icon: "/icons/voice.svg"
 keywords: ["voice", "stt", "tts", "whisper", "piper", "push to talk"]
 ---
 
-This page will cover voice input and output. Voice brackets the turn rather than
-changing it: speech-to-text feeds the same message-building path as typed input,
-and text-to-speech reads back the reply after the output guard has run, so a
-guardrail refusal is spoken too rather than silently dropped. Push-to-talk is
-bound to `F11`, started with the `--voice` flag, or toggled with the `/voice`
-command.
+## Turn it on
 
-Backends are pluggable on both sides. Locally, `faster-whisper` handles STT and
-Piper handles TTS; install them with `uv sync --group voice-local`. Cloud
-backends cover OpenAI, Deepgram, and ElevenLabs, and the config names the
-**environment variable** holding an API key, never the key itself.
+1. In a chat, type `/capability add voice-local`. This installs the speech packages and downloads a voice.
+2. To hear answers, put the full path of that voice into the agent's settings:
 
-The page will cover the `voice` section of `settings.yaml` (was
-`voice_policy.yaml`) in full. It is off by default, and the presence of the
-section does not enable it, so you must set `enabled: true` and
-install your chosen backends. Settings include per-direction backend and model
-selection, capture settings with a hard cap on one utterance as a
-runaway-microphone guard, a cap on synthesized text length, and `fail_open`,
-which degrades to text with a notice rather than crashing when a backend fails.
-Voice is interactive only; the headless one-shot path stays text-only.
+   ```yaml
+   # ~/.ziro/agents/default/settings.yaml
+   voice:
+     enabled: true
+     tts_model: /home/you/.ziro/models/voices/en_US-amy-medium.onnx
+   ```
 
-<Note>
-  This page is in progress. The shipped `voice` section is fully commented and is
-  the best reference until it lands. Legacy split `voice_policy.yaml` files still
-  resolve.
-</Note>
+3. Type `/voice on`.
 
-See [Terminal UI](/interfaces/tui) for the push-to-talk binding,
-[Commands](/interfaces/commands) for `/voice`, and
-[Configuration](/guides/configuration) for how the `voice` section resolves.
+Without step 2 you can speak, but Ziro does not speak back.
+
+## Talk
+
+| Where | Start | Stop | Cancel |
+| --- | --- | --- | --- |
+| Terminal UI | <kbd>Ctrl</kbd>+<kbd>R</kbd> | <kbd>Ctrl</kbd>+<kbd>R</kbd> | <kbd>Esc</kbd> |
+| Plain chat (`ziro --voice`) | By itself, at each prompt | <kbd>Enter</kbd> | |
+
+Your words are sent like a typed message. Ziro never records before you turn voice on in a chat.
+`/voice off` ends it.
+
+<Accordion title="Good to know">
+  - A recording stops by itself after 60 seconds.
+  - The [output guardrail](/concepts/guardrails) checks the answer before it is spoken. A refusal is spoken
+    too.
+  - When approvals wait, <kbd>Ctrl</kbd>+<kbd>R</kbd> opens those first.
+  - In the plain chat you can type when nothing was understood. `--voice` always uses the plain chat.
+  - [Headless runs](/interfaces/headless) are text only.
+  - `default` and `researcher` allow voice as shipped. Other agents need `voice.enabled: true`.
+
+  <Visibility for="agents">
+    `/capability add voice-local` downloads the voice to `~/.ziro/models/voices/` and turns `voice` on for
+    the agent. In a source checkout, `uv sync --group voice-local` installs the packages. A project's
+    `voice` section is ignored until the project is trusted.
+  </Visibility>
+</Accordion>
+
+<Accordion title="Every voice setting" id="settings">
+  | Key | Default | Meaning |
+  | --- | --- | --- |
+  | `enabled` | `false` | Allow voice for this agent |
+  | `stt_backend` | `local` | Speech to text: `local` (faster-whisper) or a cloud backend |
+  | `stt_model` | `base` | Size of the Whisper model, or the id of the cloud model |
+  | `stt_language` | none | A code such as `en`, for the local backend. Not set: it finds out |
+  | `tts_backend` | `local` | Text to speech: `local` (Piper) or a cloud backend |
+  | `tts_model` | `en_US-amy-medium` | For `local`, the full path of an `.onnx` voice with its `.onnx.json` next to it. For a cloud backend, the model id |
+  | `tts_voice` | none | Name of the voice, for a cloud backend |
+  | `input_device`, `output_device` | none | Audio devices. Not set: the system's own |
+  | `max_record_seconds` | `60` | Longest recording |
+  | `max_tts_chars` | `4000` | Only this much of an answer is spoken |
+  | `speak_refusals` | `true` | Speak refusals of a guardrail |
+  | `fail_open` | `true` | If speech fails, go on in text with a notice |
+</Accordion>
+
+<Accordion title="Speech to text in the cloud" id="cloud-speech">
+  This sends your recordings to OpenAI:
+
+  ```yaml
+  voice:
+    enabled: true
+    stt_backend: cloud_openai
+    stt_model: whisper-1
+    stt_api_key_env: OPENAI_API_KEY
+  ```
+
+  The settings hold the **name** of the key, never the key. Store it with
+  `ziro secrets set OPENAI_API_KEY`.
+
+  For another service with the same format, set `stt_base_url` to the full address of its speech endpoint.
+
+  Keep `tts_backend: local` for spoken answers. The cloud voices can only play WAV, and OpenAI sends MP3.
+
+  <Visibility for="agents">
+    For spoken replies the keys are `tts_base_url` and `tts_api_key_env`. The values `cloud_deepgram` and
+    `cloud_elevenlabs` exist, but they send requests in OpenAI's format, so they do not work with those
+    services directly.
+  </Visibility>
+</Accordion>
+
+Next: [Terminal UI](/interfaces/tui) has the other keys.

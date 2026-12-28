@@ -1,38 +1,103 @@
 ---
 title: "ziro plugin"
-description: "Install, update, and manage plugins and marketplaces from the command line."
-icon: "puzzle"
+description: "ziro plugin installs plugins, updates them, and lets you trust them or turn them off."
+icon: "/icons/plugin-cli.svg"
 keywords: ["plugins", "marketplace", "install", "trust", "cli"]
 ---
 
-This page will document every `ziro plugin` subcommand: `list` for installed
-plugins; `install <git-url|path|market:plugin> [ref]` with `--scope user|project`,
-`--yes` to trust and install without prompting, and `--safe` to install with the
-dangerous parts inert; `update <id>` to re-fetch at the pinned ref; and
-`remove`, `enable`, `disable`, and `info` for a single plugin id. Consent is
-interactive on a TTY and fails closed otherwise, so a non-interactive `install`
-without `--yes` or `--safe` will not silently grant shell or subprocess rights.
+```bash
+ziro plugin install <source>
+ziro plugin list
+```
 
-`validate <path> [--strict] [--json]` checks a plugin or marketplace directory
-without running or fetching anything: errors and warnings use Claude Code's
-wording, `--strict` makes warnings fail, and the exit code is 0 or 1.
+`list` shows each plugin's `<id>`, which the other commands take. The [plugins guide](/guides/plugins) explains
+what a plugin can do and what trust means.
 
-It also covers the marketplace registry: `ziro plugin marketplace add <name>
-<source> [ref]`, `list`, `remove <name>`, and `search <query>`. A marketplace
-resolves `market:plugin` shorthand into a concrete source and ref, and
-`preapproved_marketplaces` in an agent's `plugins` section only auto-registers
-fetch origins. It never skips the consent manifest and never grants trust.
+## Install and update
+
+| Command | What it does |
+| --- | --- |
+| `install <source> [ref]` | Install from a git address, a folder, or a marketplace (`market:plugin` or `plugin@market`). `ref` is a branch or tag to stay on |
+| `update <id>` | Fetch the plugin again. If the version is the same, it says so and changes nothing |
+| `retrust <id>` | Agree again to an update that is waiting for you |
+| `remove <id>` | Delete the plugin with its data, options, stored secrets and trust |
+
+| Flag | For | What it does |
+| --- | --- | --- |
+| `--yes` | `install`, `update`, `retrust` | Trust the plugin without a question, dangerous parts included |
+| `--safe` | `install`, `update`, `retrust` | Keep the dangerous parts off. Wins over `--yes` |
+| `--scope user\|project` | `install` | Install for yourself (the default) or into the project |
+| `--keep-data` | `remove` | Keep the plugin's data |
+
+### The consent prompt
+
+If a plugin has dangerous parts, Ziro lists them and asks:
+
+```text
+Approve?  install / safe / cancel  [install]:
+```
+
+| Your answer | What happens |
+| --- | --- |
+| Enter, `install`, `trust`, `y`, `yes` | Installs **and trusts** it |
+| `safe` | Installs it with the dangerous parts off |
+| Anything else, `Ctrl+C`, `Ctrl+D` | Cancels |
+
+A plugin without dangerous parts asks `Install? [Y/n]`.
 
 <Note>
-This page is in progress. See the [plugins guide](/guides/plugins) for the trust
-model and thread-scoped activation.
+  In a script, where nobody can answer, `install` without a flag **still installs the plugin** and ends with
+  exit code 0. Its dangerous parts are off. Its skills, agents and remote MCP servers are active.
 </Note>
 
-<Columns cols={2}>
-  <Card title="Plugins" icon="puzzle" href="/guides/plugins">
-    Discovery, surfacing, trust, and the policy gate.
-  </Card>
-  <Card title="Slash commands" icon="terminal" href="/interfaces/commands">
-    The in-chat `/plugins` equivalent.
-  </Card>
-</Columns>
+A marketplace entry can name a command that fetches the plugin. Ziro runs it only if you answer `Run it? [y/N]`
+with yes. `--yes` does not count for that. In a script and with `ZIRO_STRICT_SECURITY` it is refused.
+
+## Trust and activation
+
+| Command | What it does |
+| --- | --- |
+| `list` | List every plugin Ziro found, whether it is on, and what is waiting for your consent |
+| `info <id>` | Show what is in it, what it may do, and whether you trust it |
+| `trust <id> [--yes]` | Show what it may do, then ask `Trust this plugin? [y/N]`. In a script it needs `--yes` |
+| `untrust <id>` | Take the trust back. The plugin stays installed |
+| `enable <id>`, `disable <id>` | Turn it on or off everywhere. In one chat, `/plugins` can differ |
+| `config <id>` | Ask for each option, then show them all |
+| `config <id> --set KEY=VALUE` | Set an option. Can be repeated. For a secret option it asks, so the value is not in your shell history |
+| `config <id> --unset KEY` | Clear an option. Can be repeated |
+
+## Check a plugin
+
+```bash
+ziro plugin validate <path> [--strict] [--json]
+```
+
+Checks the folder of a plugin or marketplace. It runs nothing and fetches nothing. With `--strict`, a warning
+counts as a failure. The exit code is 0 or 1.
+
+## Marketplaces
+
+All of these start with `ziro plugin marketplace`.
+
+| Command | What it does |
+| --- | --- |
+| `add <name> <source> [ref]` | Add a marketplace |
+| `list` | List your marketplaces |
+| `remove <name>` | Remove one |
+| `search <query>` | Search what they offer |
+| `auto-update <name> on\|off` | Turn updates in the background on or off. Only `claude-plugins-official` starts with it on |
+| `accept [--yes]` | Add the marketplaces your Claude Code settings list |
+| `decline` | Skip them |
+
+`preapproved_marketplaces` in an agent's `plugins` section only adds places to fetch from. It never agrees to a
+plugin and never trusts one.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done, or nothing to change |
+| 1 | Failed or refused |
+| 2 | You cancelled `install`, `update` or `retrust`, or wrong usage |
+
+Next: [Plugins](/guides/plugins). In a chat, [`/plugins`](/interfaces/commands) does the same.

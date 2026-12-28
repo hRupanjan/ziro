@@ -1,63 +1,325 @@
 /* Ziro brand theme.
-   Monotone charcoal + one neon lime. Mark = a geometric Z cradled in gyroscope
-   gimbal rings. Tokens mirror the source asset README; keep them in sync. */
+   Ink, bone and one lime, as on the home page (apps/web/app/globals.css). Lime is
+   never text on a light surface: there it is a tile, an underline or a marker. */
 
-:root {
-  --ziro-neon: #c4f03c; /* neon lime, on dark surfaces */
-  --ziro-neon-lt: #9fd11e; /* neon lime, on light surfaces */
-  --ziro-ink: #0e100f; /* charcoal: rings + text on light */
-  --ziro-bone: #e8eae3; /* bone: rings + text on dark */
-  --ziro-muted: #8a8f86; /* secondary text */
+@font-face {
+  font-family: "JetBrains Mono";
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwg.woff2") format("woff2");
 }
 
-/* Headings carry the wordmark's voice: Space Grotesk, tight tracking. */
-h1,
-h2,
-h3 {
+:root {
+  --ziro-neon: #c4f03c; /* lime, on dark surfaces and as a tile */
+  --ziro-neon-lt: #9fd11e; /* lime lines, on light surfaces */
+  --ziro-ink: #0e100f;
+  --ziro-ink-raised: #161917;
+  --ziro-bone: #e8eae3;
+  --ziro-paper: #f4f5f0; /* page background on light, docs.json background.color */
+  --ziro-muted: #8a8f86;
+
+  /* What the rules below use; .dark swaps them. */
+  --z-page: var(--ziro-paper);
+  --z-text: var(--ziro-ink);
+  --z-soft: #4b504a; /* secondary text, 7:1 */
+  --z-raised: #ebede6;
+  --z-line: #cfd2c9;
+  --z-mark: var(--ziro-neon-lt);
+
+  --mint-foreground: var(--ziro-ink);
+  --mint-background: transparent;
+  --mint-token-comment: #5f655d;
+  --mint-token-string: #456100;
+  --mint-token-string-expression: #456100;
+  --mint-token-constant: #456100;
+  --mint-token-keyword: var(--ziro-ink);
+  --mint-token-function: var(--ziro-ink);
+  --mint-token-parameter: var(--ziro-ink);
+  --mint-token-punctuation: #5f655d;
+  --mint-token-link: var(--ziro-ink);
+}
+
+.dark {
+  --z-page: var(--ziro-ink);
+  --z-text: var(--ziro-bone);
+  --z-soft: #a9aea4;
+  --z-raised: var(--ziro-ink-raised);
+  --z-line: #2c312e;
+  --z-mark: var(--ziro-neon);
+
+  --mint-foreground: var(--ziro-bone);
+  --mint-token-comment: #8f948b;
+  --mint-token-string: var(--ziro-neon);
+  --mint-token-string-expression: var(--ziro-neon);
+  --mint-token-constant: var(--ziro-neon);
+  --mint-token-keyword: var(--ziro-bone);
+  --mint-token-function: var(--ziro-bone);
+  --mint-token-parameter: var(--ziro-bone);
+  --mint-token-punctuation: #8f948b;
+  --mint-token-link: var(--ziro-bone);
+}
+
+/* Mintlify reads its corner sizes and its code font from these. Circles and pills
+   (--rounded-full) stay round. */
+html:root {
+  --rounded-md: 4px;
+  --rounded-lg: 6px;
+  --rounded-xl: 6px;
+  --rounded-2xl: 6px;
+  --rounded-3xl: 6px;
+  --font-paper-mono: "JetBrains Mono";
+}
+
+code,
+pre,
+kbd {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+
+html:root,
+html:root body {
+  background-color: var(--z-page);
+}
+
+#content-area :is(h1, h2, h3) {
+  color: var(--z-text);
   letter-spacing: -0.02em;
 }
 
-/* Inline code reads as a lime-tinted chip rather than a red alert. */
+/* Space Grotesk is wider than Inter and has a smaller x-height: more line, same size. */
+#content {
+  line-height: 1.7;
+}
+
+/* The mark and the word "ziro", at the size of the home page's. */
+.nav-logo {
+  height: 32px;
+}
+
+/* Inline code: a quiet chip in the text colour. It moves to the next line as one
+   piece, so "--flag" is not split, and wraps only when it is wider than the line. */
 :not(pre) > code {
-  color: var(--ziro-neon-lt);
-  background-color: rgb(159 209 30 / 0.1);
-  border: 1px solid rgb(159 209 30 / 0.22);
+  display: inline-block;
+  max-width: 100%;
+  color: var(--z-text);
+  background-color: var(--z-raised);
+  border: 1px solid var(--z-line);
   border-radius: 4px;
   padding: 0.1em 0.35em;
+  font-size: 0.86em;
   font-weight: 500;
 }
 
-.dark :not(pre) > code {
-  color: var(--ziro-neon);
-  background-color: rgb(196 240 60 / 0.12);
-  border-color: rgb(196 240 60 / 0.24);
+#content td {
+  vertical-align: top;
+}
+
+/* A name in a table wraps at spaces and hyphens, never inside a word. */
+td code {
+  word-break: normal !important;
+  overflow-wrap: normal !important;
+}
+
+/* Links in text keep the text colour on a lime underline. */
+#content .link {
+  border-bottom-color: var(--z-mark);
+}
+
+/* Where you are: a lime marker, and on light the words stay ink. */
+#sidebar li[data-active="true"] > a,
+.toc-item[data-depth="0"][data-active] > a,
+.toc-item[data-active]:not([data-depth="0"]) {
+  border-left-color: var(--z-mark);
+  box-shadow: inset 2px 0 0 var(--z-mark);
+}
+
+.nav-tabs-item[data-active="true"] > div {
+  height: 3px;
+  background-color: var(--z-mark);
+}
+
+[data-component-part="step-title"] {
+  font-weight: 600;
+}
+
+details {
+  background-color: transparent;
+}
+
+[data-component-part="accordion-description"] {
+  color: var(--z-soft);
+}
+
+.card,
+.code-block {
+  background-color: transparent;
+}
+
+.code-block {
+  background-color: var(--z-raised);
+  border-color: var(--z-line);
+}
+
+/* Callouts: one frame for all, with a marker, instead of a colour for each kind. */
+.callout {
+  background-color: transparent;
+  border: 1px solid var(--z-line);
+  border-left: 3px solid var(--z-text);
+}
+
+.callout,
+.callout * {
+  color: var(--z-text);
+}
+
+/* Mintlify's greys that fall under 4.5:1 on our surfaces. */
+#footer a,
+.code-group button:not([data-active]) > div,
+[data-component-part="field-info-pill"] span {
+  color: var(--z-soft);
 }
 
 /* The gimbal-ring motif: a lime rule under the page title. */
 #content-area h1:first-of-type {
   padding-bottom: 0.4rem;
-  border-bottom: 2px solid rgb(159 209 30 / 0.35);
+  border-bottom: 2px solid var(--z-mark);
 }
 
-.dark #content-area h1:first-of-type {
-  border-bottom-color: rgb(196 240 60 / 0.3);
+/* Page icons (icons/*.svg) are black files that Mintlify renders as <img>, so CSS
+   cannot set their colour. Black passes for ink on light; the filter turns it into
+   bone, #e8eae3, on dark. The path is matched anywhere because the live site serves
+   the files from a CDN. */
+.dark img[src*="/icons/"] {
+  filter: invert(0.96) sepia(0.01) saturate(8.55) hue-rotate(36deg) brightness(0.95);
 }
 
-/* Dark surfaces use the brand's ink, not a generic slate. */
-.dark body,
-.dark #navbar,
-.dark #sidebar {
-  background-color: var(--ziro-ink);
+/* Lime means "this one": the page you are on, or the link you point at. The drawing
+   stays ink and the tile behind it is lime, which reads on white and on charcoal. */
+a[aria-current="page"] img[src*="/icons/"],
+a:focus-visible img[src*="/icons/"] {
+  filter: none;
+  background-color: var(--ziro-neon);
+  box-shadow: 0 0 0 3px var(--ziro-neon);
+  border-radius: 1px;
+}
+
+@media (hover: hover) {
+  a:hover img[src*="/icons/"] {
+    filter: none;
+    background-color: var(--ziro-neon);
+    box-shadow: 0 0 0 3px var(--ziro-neon);
+    border-radius: 1px;
+  }
 }
 
 /* Secondary text token. Used by <span class="ziro-muted"> in MDX. */
 .ziro-muted {
-  color: var(--ziro-muted);
+  color: var(--z-soft);
 }
 
-/* Centered hero mark on the landing page. */
-.ziro-hero {
-  display: flex;
-  justify-content: center;
-  padding: 1.5rem 0 0.5rem;
+/* ---------- pictures (snippets/pictures.jsx) ---------- */
+
+.pic {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0.5rem 0 2rem;
+  fill: none;
+  stroke: var(--z-text);
+  stroke-width: 2.4;
+}
+
+.pic text {
+  font-size: 21px;
+  fill: var(--z-text);
+  stroke: none;
+}
+
+.pic .big {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-weight: 600;
+}
+
+.pic .mute {
+  fill: var(--z-soft);
+}
+
+.pic .hoop {
+  stroke-width: 3.4;
+}
+
+.pic .wall,
+.pic .wire,
+.pic .loop {
+  stroke-width: 1.8;
+}
+
+.pic .wall {
+  stroke-dasharray: 2 7;
+  stroke-linecap: round;
+}
+
+.pic .wall-line {
+  stroke-width: 6;
+}
+
+.pic .stop {
+  stroke-width: 14;
+}
+
+.pic .chip {
+  fill: var(--z-raised);
+}
+
+/* Ziro and what it may do. The ink outline keeps the shape visible on light. */
+.pic .lime {
+  fill: var(--ziro-neon);
+}
+
+.dark .pic .lime {
+  stroke: none;
+}
+
+.pic .go {
+  stroke: var(--z-mark);
+  stroke-width: 5;
+}
+
+.pic .off {
+  stroke-dasharray: 3 5;
+}
+
+/* The lines draw themselves once, in order. */
+@media (prefers-reduced-motion: no-preference) {
+  .pic .go,
+  .pic .loop {
+    stroke-dasharray: 1;
+    animation: pic-draw 0.7s ease-out 0.2s both;
+  }
+
+  .pic .loop {
+    animation-delay: 0.9s;
+  }
+
+  .pic .go-2,
+  .pic .loop-2 {
+    animation-delay: 1.4s;
+  }
+
+  .pic .go-3 {
+    animation-delay: 2s;
+  }
+
+  @keyframes pic-draw {
+    from {
+      stroke-dashoffset: 1;
+    }
+  }
+}
+
+/* A real screen of the terminal UI. */
+.shot {
+  width: 100%;
+  border: 1px solid var(--z-line);
+  border-radius: 6px;
 }

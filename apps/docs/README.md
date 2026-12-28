@@ -32,9 +32,24 @@ apps/docs/
 ├── interfaces/        # TUI, slash commands, headless
 ├── guides/            # task-oriented how-tos
 ├── reference/         # CLI, config files, environment, SDK
+├── icons/             # one icon per page, drawn for Ziro
 ├── logo/              # navbar logos (light/dark)
-└── images/            # svg/, png/, animated/ brand assets
+├── snippets/          # the pictures, as components
+└── images/            # svg/, png/, animated/ brand assets, tui/ screens
 ```
+
+## Icons
+
+Every page has its own icon in `icons/`, and a card shows the icon of the page it
+links to. They speak the language of the home page: a dot is the agent, a ring is a
+boundary, a line is something moving. Icons shared with "Also on board" are the
+same drawings as in `apps/web/app/page.tsx`, so change both together. Draw new ones
+on a 24 by 24 grid with 1.9 wide strokes, in plain black: the site colours them.
+
+Mintlify shows them as images, which CSS cannot recolour, so `style.css` leaves them
+black on light, turns them bone with a filter on dark, and puts a lime tile behind
+the page you are on or the link you point at. Keep the files plain black, or the
+filter gives the wrong colour, and check a new one at 16 px, its size in the sidebar.
 
 ## Analytics
 
@@ -72,9 +87,27 @@ source asset README.
 | Token     | Hex       | Use                        |
 | --------- | --------- | -------------------------- |
 | Neon lime | `#C4F03C` | accents on dark surfaces   |
-| Neon (lt) | `#9FD11E` | accents on light surfaces  |
+| Neon (lt) | `#9FD11E` | lines on light surfaces    |
 | Ink       | `#0E100F` | rings and text on light    |
 | Bone      | `#E8EAE3` | rings and text on dark     |
 | Muted     | `#8A8F86` | secondary text             |
+| Paper     | `#F4F5F0` | page background on light   |
 
-Headings use Space Grotesk 600, matching the wordmark.
+Text and headings use Space Grotesk, code uses JetBrains Mono. Corners are 6 px.
+Lime is never text on a light surface: it is an underline, a marker or a tile there,
+and the words stay ink. New rules in `style.css` should use the `--z-*` tokens, which
+swap with the theme.
+
+The wordmark in `logo/` is drawn as outlines, because a page cannot lend its fonts to
+an image.
+
+## Pages and pictures
+
+A page opens with one sentence, one picture and the shortest thing to do. Details stay
+on the page in closed accordions, and what only helps an LLM goes in
+`<Visibility for="agents">`, with a text version of each picture. When you turn a
+heading into an accordion, give it the old anchor as `id`, so links keep working.
+
+The pictures are components in `snippets/pictures.jsx`, coloured by the `.pic` rules in
+`style.css`. The screens in `images/tui/` are Textual's own SVG export of the real
+terminal UI with a fake runner, saved as WebP.

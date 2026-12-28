@@ -4,9 +4,15 @@
   "name": "Ziro",
   "description": "Ziro is an open-source AI agent for your terminal. It runs on your machine, works with any model, and follows permissions and settings you can read and change.",
   "colors": {
-    "primary": "#9FD11E",
+    "primary": "#0E100F",
     "light": "#C4F03C",
-    "dark": "#7FAE12"
+    "dark": "#0E100F"
+  },
+  "background": {
+    "color": {
+      "light": "#F4F5F0",
+      "dark": "#0E100F"
+    }
   },
   "logo": {
     "light": "/logo/ziro-logo-full-light.svg",
@@ -23,7 +29,7 @@
       "weight": 600
     },
     "body": {
-      "family": "Inter",
+      "family": "Space Grotesk",
       "weight": 400
     }
   },
@@ -34,8 +40,8 @@
     "eyebrows": "breadcrumbs",
     "codeblocks": {
       "theme": {
-        "light": "github-light",
-        "dark": "github-dark"
+        "light": "css-variables",
+        "dark": "css-variables"
       }
     }
   },

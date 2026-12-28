@@ -1,275 +1,242 @@
 ---
 title: "Slash commands"
-description: "The complete slash-command surface, dispatched in the driver loop before any model call."
-icon: "terminal"
+description: "Type / in the chat to control Ziro itself: switch agents, change the model, go back to an older chat."
+icon: "/icons/modes.svg"
 keywords: ["commands", "slash", "tui", "repl", "keybindings"]
 ---
 
-Slash commands are typed into the chat input like any other message, but they never
-reach the model. The driver loop dispatches them **before** the LLM call, so a
-command costs no tokens, produces no tool calls, and leaves no trace in the
-transcript the model sees.
+Type `/` to see suggestions, or `/help` for the full list. Commands go to Ziro, not to the model,
+and are not part of the conversation. Commands of a plugin start with `#`.
 
-They are a different surface from skills and tools:
+The ones you will use most:
 
-| Surface | Who invokes it | Where it runs |
-| --- | --- | --- |
-| Slash commands | You | The driver loop, before the graph |
-| Tools | The model | Inside the graph, as a tool call |
-| Skills | The model | Retrieved as text, then acted on |
-
-Commands are registered in a single declarative table, so the REPL, the Textual
-TUI, and `chat_once` all recognize the same names and aliases.
+```text
+/agent      switch the agent
+/model      switch the model
+/thread     go back to an older chat
+/compact    shorten a long chat
+/stop       stop the running turn
+```
 
 ## Control
 
-| Command | Aliases | What it does |
-| --- | --- | --- |
-| `/help` | `/h` | List every registered command with its usage line. |
-| `/stop` | `/halt` | Abort the turn currently in flight. |
-| `/quit` | `/exit`, `/q` | Exit the session. |
-
-`/stop`, `/steer` and `/queue` are the commands that are meaningful *during* a
-turn. The REPL intercepts `/stop` in the input producer (the consumer only drains
-between turns). The TUI releases the input at once and cancels the turn's task
-on the graph loop; the turn end then waits a bounded time for that task to
-unwind, closes the turn's steer handle and settles the queue, so a steer the
-stopped step already delivered is not sent again. Both paths then reset the
-Langfuse handler, because a cancelled turn skips LangChain's error callbacks and
-would otherwise leave unended spans that corrupt every later turn's tracing.
-
-<Tip>
-Ctrl+S stops the running turn in the TUI without typing anything.
-</Tip>
+| Command | What it does |
+| --- | --- |
+| `/help` | List every command. Also `/h` |
+| `/stop` | Stop the running turn. Also `/halt` |
+| `/quit` | Leave. Also `/exit` or `/q` |
 
 ## Session
 
-| Command | Aliases | What it does |
-| --- | --- | --- |
-| `/user [id]` | None | List users, or switch to one. Switching starts a fresh thread with separate memories. |
-| `/agent [id]` | None | List the agents in the active flavour, or switch to one. Rebuilds the session in place, keeping the thread. |
-| `/thread [n\|id\|new\|delete <n\|id>]` | `/threads`, `/resume` | Browse this user's threads, resume by index or id, start a fresh one, or delete one. |
-| `/new` | None | Start a fresh thread on the same agent and model. |
-| `/steer <message>` | None | Correct the turn that is running, at its next safe point. With no turn running, the text is sent as a normal turn. |
-| `/queue [drop <id\|all> \| edit <id> <text> \| up <id>]` | None | List what waits for the next turn, or drop, edit, or reorder one item. |
+| Command | What it does |
+| --- | --- |
+| `/user [id]` | List users, or switch. Starts a fresh chat with separate memories |
+| `/agent [id]` | List the agents of the flavour, or switch. The chat stays |
+| `/thread [n\|id\|new\|delete <n\|id>]` | Browse, resume, start or delete chats. Also `/threads` or `/resume` |
+| `/new` | Start a fresh chat with the same agent and model |
+| `/clear` | The same. The old chat is kept |
+| `/fork [pick\|<n>] [name]` | Copy this chat and go on in the copy |
+| `/side [question]` | Ask something about this chat without adding it to the chat |
+| `/compact [instructions]` | Shorten the chat now, with advice on what to keep |
+| `/steer <message>` | Correct the running turn |
+| `/queue [drop <id\|all> \| edit <id> <text> \| up <id>]` | List what waits for the next turn, or change it |
 
-`/thread` with no argument opens a picker scoped to the active flavour, so a
-`research`-flavour thread is invisible while you are chatting in `chat`. The
-picker offers a **+ New thread** row; pressing Esc there cancels and keeps your
-current thread rather than starting one.
+<Accordion title="Browse and delete chats">
+  `/thread` shows the chats of the active flavour: a `research` chat is not listed in `chat`. The
+  list has a **+ New thread** row. <kbd>Esc</kbd> closes it and keeps the current chat.
 
-Deleting a thread removes its index entry and its checkpointed conversation
-permanently. It never touches long-term memory. Deleting the thread you are
-currently in starts a fresh one.
+  `/thread delete <n|id>`, or the <kbd>Delete</kbd> key in the list, deletes a chat **for good**.
+  Long-term memory stays. If you delete the chat you are in, a fresh one starts.
 
-<Note>
-`/new`, Ctrl+N, `/thread new`, and the picker's **+ New thread** row all funnel
-through the same code path and print the same confirmation line, so they are
-interchangeable.
-</Note>
+  After the first turn Ziro gives a chat a short name with a small model call in the background.
+  If that fails, or the turn was headless, the name is the start of your first message.
+
+  <Visibility for="agents">
+    `/new`, Ctrl+N, `/thread new` and the **+ New thread** row do the same. `/clear` differs only
+    for plugin hooks: they see the old session end, and the next one start, as a clear.
+  </Visibility>
+</Accordion>
+
+<Accordion title="Copy a chat, or ask on the side" id="forks-and-side-questions">
+  `/fork` copies up to the latest reply, `/fork 3` up to the third, and `/fork pick` shows a list.
+  The original stays as it was. You cannot fork while a turn runs.
+
+  `/side <question>` sends the chat and your question to the model once, without tools, and shows
+  the answer. Nothing is saved in the chat. In the terminal UI it works during a turn. `/side`
+  alone shows the last answer again.
+</Accordion>
 
 ### Steering a running turn
 
-`/steer <message>` hands the running turn a correction instead of waiting for the
-next one. The model reads it before its next model call, with a fixed note that
-tells it to take the correction into account and continue the current task rather
-than start over, so a long tool loop is redirected rather than repeated. The
-correction is persisted in the thread like any other user line (rendered as
-`steer: <text>`, with the note stripped), so later turns and a resumed thread see
-it. A steer typed while an approval prompt is open is delivered after the answer,
-because the top of the model node is the only place a turn takes steers.
+`/steer <message>` corrects the agent while it works. It reads your words before its next step
+and goes on, without starting over.
 
-`/queue` lists the session queue in the order it will run: `id`, kind, and the
-first 60 characters of the text. A steer goes first whatever its age, then a line
-you typed mid-turn, then a background subagent finishing, then a plugin monitor
-line; within a kind it is arrival order.
+Anything else you type during a turn waits and is sent when the turn ends.
 
-```text
-/queue                    # list what is waiting
-/queue drop 3             # drop item 3 (or: /queue drop all)
-/queue edit 3 <new text>  # replace its text
-/queue up 3               # move it to the front of its kind
-```
+<Accordion title="Change what waits: /queue">
+  ```text
+  /queue                    # list what is waiting
+  /queue drop 3             # drop item 3 (or: /queue drop all)
+  /queue edit 3 <new text>  # replace its text
+  /queue up 3               # move it to the front of its kind
+  ```
 
-A steer the running turn has already taken is in flight, so `drop`, `edit` and
-`up` refuse it: the turn may still commit it, and dropping it would lose your
-correction. Everything else in the listing is still waiting and can be changed.
+  The order is: a steer first, then your lines, then a finished background subagent, then a line
+  from a plugin monitor. Within a kind the oldest goes first, so your lines always arrive in the
+  order you typed them.
 
-A line typed during a turn is delivered at the next turn boundary. An agent that
-sets `deliver_when: all_idle` in its `queue` section (was `queue_policy.yaml`)
-holds it until that thread's background subagents finish; steers, re-invokes and
-monitor wakes still run. A line typed while no turn runs is sent at once, unless
-a held line is already waiting: then it queues behind that line, so your lines
-always reach the model in the order you typed them. The default, `turn_end`, is
-the behaviour above.
+  When the queue is full (16 lines by default), a new line is refused with a notice. In the
+  terminal UI your text stays in the input.
+</Accordion>
 
-### Thread titles
+<Accordion title="Details of /steer">
+  - It is saved in the chat as `steer: <text>`, so later turns see it.
+  - With no turn running, it is sent as a normal message.
+  - Typed while an approval is open, it arrives after your answer.
+  - Text that starts with `@` is refused.
 
-After a thread's first interactive turn, a background model call generates a
-short name for it. If that call fails or the turn was headless, the title falls
-back to a truncated first message. Titles are what the thread picker shows.
+  <Visibility for="agents">
+    Once the running turn has taken a steer, `drop`, `edit` and `up` no longer find it. An agent
+    with `deliver_when: all_idle` in its `queue` section holds your lines until the background
+    subagents of the thread are done. Steers still go through at once.
+  </Visibility>
+</Accordion>
 
 ## Config
 
-| Command | Aliases | What it does |
-| --- | --- | --- |
-| `/settings` | None | Edit the API key, model, Langfuse keys, database URL, theme, and the per-tier default models. |
-| `/model [id]` | None | List the active provider's model catalog, or switch the model (rebuilds the LLM). |
-| `/think <high\|medium\|low\|off>` | None | Set the reasoning effort and rebuild the graph at the new setting. |
-| `/theme [name]` | None | List the UI themes (built-in, bundled, project, home, and the plugin themes) or apply one. |
+| Command | What it does |
+| --- | --- |
+| `/settings` | Edit provider, API key, models, Langfuse keys, database URL and theme |
+| `/secrets [set NAME \| delete NAME]` | List secret names, or set or delete one. Values are never shown |
+| `/model [id\|info]` | Choose a model, switch by id, or show what the model can do |
+| `/think <high\|medium\|low\|off\|xhigh\|max>` | Set how much the model thinks |
+| `/mode [name]` | List the [execution modes](/guides/permissions#execution-modes), or switch |
+| `/output-style [name]` | List output styles, or use one in this folder. `default` clears it |
+| `/theme [name]` | List the themes, or apply one |
 
-`/settings` only rebinds the part of the session you actually changed. Opening
-the panel and closing it without edits triggers no rebuild.
+<Accordion title="Details: what is saved, and when a change counts">
+  - A model or provider you choose in a chat is saved with that chat. `/model` lists the models of
+    the **active** provider.
+  - `/mode` counts from the next tool call.
+  - `/think` has no effect on a model that cannot think. Not every model accepts every level.
+  - A new database URL counts from the next launch.
+  - Output styles come from [plugins](/guides/plugins). A plugin's theme is named
+    `<plugin>:<theme>`. A theme only sets colours: approval, consent and error screens stay
+    readable.
 
-A `/model` or `/settings` provider switch made inside a thread overrides the
-agent's pinned model, persists to the thread index, and is restored when you
-resume that thread later. `/model` always lists the **active** provider's
-catalog, not a global list.
-
-`/think` warns rather than blocks when the current model does not advertise
-reasoning support: the setting is applied and simply has no effect. The TUI
-header shows the current effort, and Ctrl+T cycles it.
+  <Visibility for="agents">
+    The `/settings` panel of the terminal UI has every item above, one model per tier, and a switch
+    that shows the thread id in the bottom line. The menu of the plain chat is shorter: API key,
+    default model, Langfuse, database URL and the thread id switch. `/theme <name>` is remembered
+    for the next session.
+  </Visibility>
+</Accordion>
 
 ## Tools
 
-| Command | Aliases | What it does |
-| --- | --- | --- |
-| `/voice [on\|off]` | None | Toggle push-to-talk voice I/O. Requires the `voice` section enabled. |
-| `@path` | None | Not a command: reference a file, folder, or image inline in your message. See [File references](/interfaces/file-references). |
-| `/mcp [server]` | None | Show MCP server status. In the TUI this opens the control panel. |
-| `/lsp [server]` | None | Show the language servers of trusted, active plugins (state, restarts, files). Reads the cached status only and starts nothing. |
-| `/capability [list\|add <id>\|remove <id>]` | `/cap` | List, add, or remove a capability. |
-| `/skills` | None | Show the skills the agent can reach, tagged by source. |
-| `/reload-skills` | None | Re-index skills across the project and global roots. |
-| `/memory [forget <name>\|path]` | None | List project-memory facts, forget one, or print the layer-0 directory. |
-| `/scratch [clear\|path]` | None | List the thread's `tmp://` scratch files, wipe them, or print the real directory. |
-| `/plugins [install\|enable\|disable\|…]` | `/plugin` | List plugins and manage them. In the TUI, no subcommand opens the plugin panel. |
-| `/reload-plugins` | None | Re-scan plugins from disk. |
-| `/sidebar` | None | Toggle the side pane (todos, active tools, active plugins). |
+| Command | What it does |
+| --- | --- |
+| `/mcp [server]` | Show the MCP servers. Opens a panel in the terminal UI |
+| `/lsp [server]` | Show the language servers of trusted, active plugins. Starts nothing |
+| `/tasks` | List background commands and subagents of this chat |
+| `/skills` | Show the skills the agent can use |
+| `/reload-skills` | Read the skills again |
+| `/memory [search <q>\|show <id>\|forget <id>\|path]` | List, search, read or delete memories |
+| `/scratch [clear\|path]` | List the `tmp://` files of this chat, wipe them, or print the folder |
+| `/capability [list\|add <id>\|remove <id>]` | List, add or remove a capability of this agent. Also `/cap` |
+| `/voice [on\|off]` | Turn [voice](/guides/voice) on or off |
+| `/plugins [install\|enable\|disable\|…]` | Manage plugins. Opens a panel in the terminal UI. Also `/plugin` |
+| `/reload-plugins` | Read the plugins from disk again |
+| `/sidebar` | Show or hide the side pane, terminal UI only |
 
-### Skill and memory listings
+To add a file to your message, type `@path`. See [File references](/interfaces/file-references).
 
-`/skills` tags each entry with where it came from: `bundled` (shipped),
-`workspace` (this project's `./skills/`), or `plugin` (surfaced by an installed
-plugin).
+<Accordion title="How skills and memories are listed" id="skill-and-memory-listings">
+  `/skills` shows where each one comes from: `bundled`, `workspace` (the project's
+  `.ziro/skills/` or your `~/.ziro/skills/`) or `plugin: <id>`.
 
-`/memory` lists each project-memory fact with its name, its description, and the
-layer it lives on. Only
-layer 0 is writable, so `forget` deletes from the current project or worktree and
-never from an inherited parent repo.
+  `/memory` has the groups `[agent]`, `[user]` and `[project]`. Each line shows the id that `show`
+  and `forget` take. A plain name in `forget` means a project memory. You can forget only those of
+  the current project or worktree, not one that comes from a parent repository.
+</Accordion>
 
-### Plugins
+<Accordion title="Install and manage plugins in a chat" id="plugins">
+  `/plugins install <src> [ref]` first shows what the plugin contains. Then you decide:
+  `/plugins confirm`, `/plugins confirm safe` (without the dangerous parts) or
+  `/plugins cancel`.
 
-`/plugins install <src> [ref]` uses a staged-then-confirm flow rather than a
-blocking prompt: the install is staged, a consent manifest is rendered, and you
-run `/plugins confirm` (or `/plugins confirm safe` to install with the dangerous
-parts inert) or `/plugins cancel`.
+  The others are `list`, `info`, `config`, `trust`, `untrust`, `update`, `retrust`, `remove`,
+  `reload`, `enable`, `disable` and `marketplace`. See [Plugins](/guides/plugins).
 
-<Warning>
-Enabling or disabling a plugin from inside a chat writes a **thread-scoped**
-override, not a global one. The global default changes only at install time or
-via `ziro plugin enable|disable` on the command line.
-</Warning>
+  Enabling or disabling in a chat counts for **this chat only**. For everywhere, use
+  `ziro plugin enable|disable` on the command line.
+</Accordion>
 
 ## Transcript
 
-| Command | Aliases | What it does |
-| --- | --- | --- |
-| `/save [path]` | None | Save the transcript to a file. |
+| Command | What it does |
+| --- | --- |
+| `/save [path]` | Save the chat as JSON. Without a path it goes to `transcripts` in Ziro's data folder |
 
 ## Keyboard equivalents in the TUI
 
-| Key | Action |
+| Key | What it does |
 | --- | --- |
-| Ctrl+N | New thread |
-| Ctrl+S | Stop the in-flight turn |
-| Ctrl+O | Open the MCP control panel |
-| Ctrl+T | Cycle reasoning effort (off → low → medium → high) |
-| Ctrl+G | Toggle the side pane |
-| Ctrl+R | Start a voice recording |
-| Ctrl+L | Clear the transcript view |
-| Ctrl+C | Quit |
-| Tab | Complete the command you are typing |
-| Up / Down | Move through the command suggestion list |
+| Enter | Send |
+| Shift+Enter, Ctrl+J | New line |
+| Ctrl+V, Alt+V | Paste. An image or file becomes an `@` reference |
+| Tab | Complete the command |
+| Up / Down | Move in the suggestions, otherwise scroll |
+| PageUp / PageDown | Scroll |
+| Ctrl+Home / Ctrl+End | Jump to the top or bottom |
+| Ctrl+S | Stop the running turn |
+| Ctrl+N | New chat |
+| Shift+Tab | Next execution mode |
+| Ctrl+T | Next thinking level (off, low, medium, high) |
+| Ctrl+O | MCP panel |
+| Ctrl+G | Side pane |
+| Ctrl+R | Open waiting approvals, otherwise start or stop a voice recording |
+| Esc | Cancel a voice recording |
+| Ctrl+L | Clear the view |
+| Ctrl+C twice | Quit. With text selected, Ctrl+C copies it |
 
-## Commands that work mid-turn
+<Accordion title="Commands that work while a turn runs" id="commands-that-work-mid-turn">
+  In the terminal UI:
 
-Most commands dispatch between turns. A small set is safe to open while a turn is
-still running, so a popup appears instantly over the chat instead of queueing
-behind the model:
+  ```text
+  /help  /settings  /user  /agent  /model  /mode  /thread  /new
+  /side  /steer  /queue  /stop  /quit  /tasks
+  /mcp  /lsp  /skills  /capability  /voice  /sidebar
+  ```
 
-```text
-/mcp  /skills  /help  /settings  /thread  /threads  /resume
-/user  /voice  /agent  /model  /capability  /new  /sidebar  /lsp
-/steer  /queue
-```
+  Panels open at once. What you choose in one, such as another model, counts when the turn ends.
+  `/mode`, `/steer`, `/stop` and `/queue` act at once. `/fork` is refused. Any other command waits.
 
-The **popup** opens immediately. Any **mutation** it commits (switching thread or
-user, rebinding a key or model, installing and enabling voice) is deferred and
-applied at the next turn boundary rather than racing the running turn.
+  In the plain chat only `/stop`, `/steer` and `/queue` work during a turn.
 
-Two exceptions are deliberate. `/steer <text>` lands in the turn that is already
-running, at its next safe point, so a correction reaches the model without
-waiting for the turn to end. `/queue drop`, `/queue edit` and `/queue up` change
-the waiting queue at once; a steer that is already in flight belongs to the
-running turn and is refused, so nothing the turn may still commit is lost.
+  <Visibility for="agents">
+    During a turn, choose from the picker instead of typing an id after the command.
+  </Visibility>
+</Accordion>
 
-<Info>
-This split is deliberate: reading state mid-turn is always safe, mutating the
-session under a live graph invocation is not.
-</Info>
+<Accordion title="Where commands work" id="where-commands-are-recognized">
+  | Where | Commands |
+  | --- | --- |
+  | Terminal UI | All. `/mcp`, `/skills`, `/plugins`, `/settings` and the lists open panels |
+  | Plain chat (`--no-tui`) | All except `/sidebar`, as printed lists and numbered questions |
+  | `chat_once` | `/agent <id>`, `/model <id>`, `/thread <id>` and `/think <level>` in front of a message, for that message only |
+  | `ziro -p` | None. Use the launch flags |
 
-## Retired commands
+  <Visibility for="agents">
+    In `chat_once`, a command that needs a session returns an error. Only `/side` and `/compact`
+    can call a model. Tools and skills are something else: the model uses them, not you.
+  </Visibility>
+</Accordion>
 
-Typing one of these prints a one-line redirect instead of doing anything:
+<Accordion title="Commands that are gone" id="retired-commands">
+  - `/flavour` only prints a hint. A flavour is chosen at launch, with `--flavour` or from the
+    list.
+  - `/img` is replaced by `@path` in your message.
+</Accordion>
 
-| Retired | Where it went |
-| --- | --- |
-| `/clear` | Merged into `/thread new` |
-| `/flavour` | Removed: a flavour is chosen once at launch |
-
-`/theme` is not retired: it is a command again. It lists every theme Ziro knows
-(the built-in ones, the bundled ones, the ones in your project or home
-directory, and the themes a plugin ships) and applies one live:
-
-```
-/theme            # list the themes
-/theme nord       # apply a theme and remember it for the next session
-```
-
-A plugin theme is listed as `<plugin>:<theme>` (for example `/theme
-acme:ocean`). A theme is only data: it cannot run, reach the model, or fetch
-anything, and the contrast guard keeps the approval, consent, and error screens
-readable whatever colours it asks for.
-
-`/flavour` is the notable one. A flavour scopes which agents are visible, which
-threads exist, and which shared memory is in play, and it is fixed for the life of
-the process. To move to a different flavour, relaunch with `--flavour` or use the
-launch-time picker. Within a flavour, use `/agent`, `/thread`, and `/user` to move
-around.
-
-## Where commands are recognized
-
-| Front end | Commands | Notes |
-| --- | --- | --- |
-| Textual TUI | All | Popups for `/mcp`, `/skills`, `/plugins`, `/settings`, and the pickers. |
-| Rich REPL | All except TUI-only popups | Interactive commands render as numbered prompts. |
-| `chat_once` | Recognition plus the `/agent`, `/model`, and `/thread` prefixes | Shares the same registry. |
-
-Commands marked interactive-only (`/new`, `/voice`, `/mcp`, `/lsp`, `/skills`,
-`/memory`, `/scratch`, `/sidebar`, `/steer`, `/queue`) are not available in a
-headless run, because there is no session to mutate.
-
-## Next steps
-
-<Columns cols={2}>
-  <Card title="Terminal UI" icon="terminal" href="/interfaces/tui">
-    The transcript, side pane, status footer, and modals these commands drive.
-  </Card>
-  <Card title="Headless runs" icon="cpu" href="/interfaces/headless">
-    What changes when there is no interactive session.
-  </Card>
-  <Card title="CLI reference" icon="book-open" href="/reference/cli">
-    Launch flags, entry points, and the dispatch rule.
-  </Card>
-</Columns>
+Next: [Headless runs](/interfaces/headless) use Ziro from a script.

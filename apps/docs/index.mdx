@@ -1,167 +1,148 @@
 ---
 title: "What is Ziro?"
 sidebarTitle: "Ziro"
-description: "Ziro is an open-source AI agent for coding and research in your terminal. It runs on your machine, works with any model, and supports MCP, memory and guardrails."
-icon: "rocket"
+description: "Ziro is an open-source AI agent for coding and research in your terminal. It runs on your machine, works with any model, and follows rules you can read and change."
+icon: "/icons/ziro.svg"
 keywords: ["ziro", "langgraph", "agent", "terminal", "local-first", "mcp"]
 ---
 
-<div className="ziro-hero">
-  <img src="/images/animated/ziro-spin-light.svg" alt="The Ziro mark: a geometric Z cradled in rotating gyroscope gimbal rings" width="120" className="block dark:hidden" />
-  <img src="/images/animated/ziro-spin.svg" alt="The Ziro mark: a geometric Z cradled in rotating gyroscope gimbal rings" width="120" className="hidden dark:block" />
-</div>
+import { MachinePicture } from "/snippets/pictures.jsx";
 
-Ziro is an open-source AI agent for your terminal, built on LangGraph, that you run on
-your own machine. It ships as a Python package with a Textual terminal UI, keeps long-term memory and
-conversation checkpoints on local disk by default, and talks to any model through
-OpenRouter, Anthropic, OpenAI, or a custom endpoint you define yourself. Everything
-that shapes behaviour (persona, tools, permissions, guardrails, compaction) is a
-per-agent YAML file you can read and edit.
+<Visibility for="humans">
+  <MachinePicture />
+</Visibility>
+
+<Visibility for="agents">
+  Picture: Ziro runs inside the user's machine, next to files, shell and memory. It
+  connects out to any model, to MCP servers and to the web.
+
+  Ziro is built on LangGraph and ships as a Python package with a Textual terminal UI. It
+  keeps long-term memory and conversation checkpoints on local disk by default. Models come
+  from OpenRouter, Anthropic, OpenAI, or a custom endpoint the user defines. Persona, tools,
+  permissions, guardrails and compaction are all set in one YAML file per agent.
+</Visibility>
+
+## Start here
+
+```bash
+curl -fsSL https://ziro-agent.com/install.sh | bash
+ziro
+```
+
+On Windows, see [Installation](/installation). The first run asks for a model key. Then you choose a user, a flavour, a thread and an
+agent, and you are in the chat.
 
 <Columns cols={2}>
-  <Card title="Quickstart" icon="rocket" href="/quickstart">
-    One install script to your first chat session in under five minutes.
+  <Card title="Quickstart" icon="/icons/quickstart.svg" href="/quickstart">
+    From nothing to your first answer in five minutes.
   </Card>
-  <Card title="Installation" icon="download" href="/installation">
-    Prerequisites, dependency groups, storage modes, and where state lives.
+  <Card title="Installation" icon="/icons/installation.svg" href="/installation">
+    Windows, extras, and where Ziro keeps its files.
   </Card>
-  <Card title="Architecture" icon="layers" href="/concepts/architecture">
-    The agent loop, the graph nodes, and how a turn actually runs.
+  <Card title="Architecture" icon="/icons/architecture.svg" href="/concepts/architecture">
+    What happens between your message and the reply.
   </Card>
-  <Card title="Configuration" icon="settings" href="/guides/configuration">
-    The per-agent policy files and how config layers resolve.
+  <Card title="Configuration" icon="/icons/configuration.svg" href="/guides/configuration">
+    The settings of an agent and how they combine.
   </Card>
 </Columns>
 
 ## What's in the box
 
-### Multi-agent flavours
+Open a line to read how it works.
 
-A **flavour** is a top-level container chosen once at launch. It scopes which
-agents you can see, which threads exist, and one shared long-term memory, and it
-overlays a common policy baseline onto its member agents. The bundled flavours are
-`chat`, `development`, `engineering`, `research`, and `safe`. Inside a flavour you switch agents
-freely without losing memory or your current thread.
+<AccordionGroup>
+  <Accordion title="Agents and flavours" description="Different agents for different work, in one place." icon="/icons/workspaces.svg" id="multi-agent-flavours">
+    Each agent has its own folder with its own persona, model, provider, tool policy, MCP
+    servers, guardrails and compaction policy, and an `enabled` flag.
 
-Each agent lives in its own folder with its own persona, model, provider, tool
-policy, MCP servers, guardrails, and compaction policy, plus an `enabled` flag so
-individual agents can be turned on or off.
+    A **flavour** is a group of agents that you choose once, at launch. It decides which
+    agents and threads you see and which agent memory they share, and it puts a common
+    policy under all its agents. The bundled flavours are `chat`, `development`,
+    `engineering`, `research` and `safe`. Inside a flavour you can switch agents and keep
+    your memory and your thread.
 
-<Columns cols={2}>
-  <Card title="Agents" icon="boxes" href="/concepts/agents">
-    Per-agent folders, `meta.yaml`, personas, and the config layer chain.
-  </Card>
-  <Card title="Flavours" icon="git-branch" href="/concepts/flavours">
-    Scoping agents, threads, and memory behind one launch-time choice.
-  </Card>
-</Columns>
+    Read more: [Agents](/concepts/agents), [Flavours](/concepts/flavours).
+  </Accordion>
 
-### Progressive tool loading
+  <Accordion title="Tools on demand" description="Many tools, a small prompt." icon="/icons/tools.svg" id="progressive-tool-loading">
+    **Core tools** go to the model on every turn. All other tools are **deferred**: the
+    model finds and loads them with a few **meta-tools** when it needs them.
 
-Tools sit in three tiers. **Core tools** bind to the model every turn.
-**Meta-tools** provide the discovery surface. **Deferred tools** are registered but
-not bound until the model asks for them:
+    ```text
+    search_tools("<keyword>") → pick names → load_tools([...]) → call the tool
+    ```
 
-```text
-search_tools("<keyword>") → pick names → load_tools([...]) → call the tool
-```
+    A loaded tool stays for the rest of the thread. Over a set maximum, the tool that was
+    loaded longest ago goes first. Read more: [Tools](/concepts/tools).
+  </Accordion>
 
-Activated tools persist for the rest of the thread up to a configured maximum, with
-LRU eviction after that. The result is a small prompt that still reaches a large
-tool surface. See [Tools](/concepts/tools).
+  <Accordion title="MCP servers" description="Connect tools that other people wrote." icon="/icons/mcp.svg" id="mcp-servers">
+    You define servers once, in the shared `mcp.servers` catalog, and each agent picks its
+    own in its `mcp` section. Servers connect at startup over `stdio`, `sse`,
+    `streamable_http` or `websocket`, with OAuth if they need it. Their tools are found on
+    demand like Ziro's own, under the server's name. One session per server stays open and
+    is reused, and a server that fails does not stop Ziro. Read more: [MCP](/guides/mcp).
+  </Accordion>
 
-### MCP servers
+  <Accordion title="Skills" description="Instructions the agent opens when a task needs them." icon="/icons/skills.svg" id="skills">
+    A skill is a `SKILL.md` file. The agent finds it by keyword with `search_skills` and
+    opens single reference or script files with `load_skill_ref`, so a large library costs
+    almost nothing until it is used. `/skills` lists them with their source: `bundled`,
+    `workspace` or `plugin`. Read more: [Skills](/guides/skills).
+  </Accordion>
 
-External MCP servers, defined once in the shared `mcp.servers` catalog and selected
-per agent by the `mcp` section, load at startup over `stdio`, `sse`,
-`streamable_http`, or `websocket`, with OAuth support. Their tools
-register under the server name as a namespace and enter the same deferred-discovery
-surface as local tools. A live manager holds a persistent session per server so tool
-calls reuse it, and server failures are non-fatal. See [MCP](/guides/mcp).
+  <Accordion title="Guardrails" description="Checks on what goes in and what comes out." icon="/icons/guardrails.svg" id="guardrails">
+    Input and output checks are switched on per agent in the `guardrails` section. You can
+    use fixed patterns against prompt injection, a HuggingFace classifier, Presidio for
+    personal data, Llama Guard for unsafe content, or any OpenAI-compatible endpoint as a
+    judge. Rules are YAML, so a new one needs no code. When an input check blocks, you get
+    a refusal and no model is called. Read more: [Guardrails](/concepts/guardrails).
+  </Accordion>
 
-### Skills
+  <Accordion title="Compaction" description="Long conversations keep fitting." icon="/icons/compaction.svg" id="automatic-compaction">
+    When a request gets larger than a set part of the model's input budget, Ziro folds the
+    older messages into a running summary, and removes them from the request and from the
+    saved thread. The newest messages always stay word for word, and a tool result is never
+    cut off from its call. The budget uses the real context length and output limit of your
+    model. Read more: [Compaction](/concepts/compaction).
+  </Accordion>
 
-`SKILL.md` files are indexed into a searchable collection. The agent finds relevant
-skills with `search_skills`, then pulls a specific reference or script file on demand
-with `load_skill_ref`, so a large skill library costs almost nothing in context
-until it is needed. Skills reach the agent from three sources, each tagged in the
-`/skills` list: `bundled`, `workspace`, and `plugin`. See [Skills](/guides/skills).
+  <Accordion title="Subagents" description="Hand a part of the job to a helper." icon="/icons/subagents.svg" id="subagents">
+    A helper gets its own thread and persona, an empty history and fewer tools, and it
+    returns one short result. It is one `*.agent.md` file: YAML frontmatter lists its tools
+    and skills, the Markdown body is its system prompt. It can use only what its own file
+    **and** its parent both allow. Read more: [Subagents](/concepts/subagents).
+  </Accordion>
 
-### Guardrails
+  <Accordion title="Plugins" description="Claude Code plugins work here." icon="/icons/plugins.svg" id="plugins">
+    Install from a git URL, a local path or a marketplace. The plugin's skills, agents,
+    commands, MCP servers and hooks join the running agent without a restart. Code that can
+    run on your machine, such as shell hooks and stdio MCP servers, does nothing until you
+    trust the plugin, and any change to its files takes that trust away.
+    Read more: [Plugins](/guides/plugins).
+  </Accordion>
 
-Input and output guards run as conditional graph nodes, toggled per agent by
-the `guardrails` section. Backends include deterministic regex prompt-injection
-patterns, a HuggingFace classifier, Presidio PII detection, Llama Guard content
-safety, and any OpenAI-compatible endpoint for LLM-based evaluation. Rules are YAML,
-so adding one needs no code. If a guard blocks, the graph routes straight to a
-refusal with no model call. See [Guardrails](/concepts/guardrails).
+  <Accordion title="Terminal UI" description="Type at once, watch it work, approve what matters." icon="/icons/tui.svg" id="textual-tui">
+    The screen appears at once. What you type while the engine still starts is queued and
+    runs in order. You see the reasoning, the tool calls and then the answer. There is a
+    side pane for todos and active tools, a context meter, an approval prompt, an MCP panel
+    and themes. Slash commands run before the model, so `/help` or `/agent` costs no
+    tokens. Read more: [The TUI](/interfaces/tui).
+  </Accordion>
 
-### Automatic compaction
+  <Accordion title="Local storage" description="Your chats and memories stay on your disk." icon="/icons/memory.svg" id="local-first-storage">
+    Without `DATABASE_URL`, everything is a local file. Set it, and the same code uses
+    PostgreSQL with pgvector.
 
-When a turn's request exceeds a configured fraction of the model's usable input
-budget, the compaction node picks a split that never orphans a tool message, folds
-the dropped span into a running summary carried in the system prompt, and removes
-those messages from both the live request and the persisted checkpoint. The most
-recent messages are always kept verbatim. Budget math reads the model's real context
-length and output limits, so triggers stay honest per model. See
-[Compaction](/concepts/compaction).
+    | Mode | When | Memory | Conversations | Vectors |
+    |---|---|---|---|---|
+    | Dev | no `DATABASE_URL` | SQLite (`~/.ziro/memories.db`) | SQLite (`checkpoints.db`) | FAISS |
+    | Prod | `DATABASE_URL` set | PostgreSQL | PostgreSQL | pgvector |
 
-### Subagents
-
-A parent agent delegates a self-contained subtask to a child running on a namespaced
-thread with its own persona, an empty message history, and a restricted toolset,
-then folds back one compact result. Subagents are single-file `*.agent.md`
-definitions: YAML frontmatter for the tool and skill allowlists, a Markdown body for
-the system prompt. A child's rights are the **intersection** of its own declaration
-and the parent's current rights, never wider. See [Subagents](/concepts/subagents).
-
-### Plugins
-
-Ziro reads the native Claude Code plugin layout, so existing plugins work without
-re-authoring. Install from a git URL, a local path, or a marketplace; an enabled
-plugin's skills, agents, prompt-macro commands, MCP servers, and hooks fold into the
-running agent with live hot-load and no restart. Third-party code that can execute
-(shell hooks and stdio MCP subprocesses) stays **inert until you explicitly trust
-the plugin**, and any file edit revokes that trust. See [Plugins](/guides/plugins).
-
-### Textual TUI
-
-The terminal UI paints in about 1.6 seconds and is usable while the engine finishes
-building on a background thread; anything you type early is queued and runs in order.
-It streams a turn live (reasoning, inline tool calls, then the answer) and carries
-a todo and active-tools side pane, a context-usage meter, an approval modal for
-human-in-the-loop gates, an MCP control panel, and live themes. Slash commands
-dispatch before the model, so `/help` or `/agent` costs no tokens. See
-[The TUI](/interfaces/tui).
-
-### Local-first storage
-
-With no `DATABASE_URL` set, Ziro runs entirely on local files: SQLite for long-term
-memory and conversation checkpoints, FAISS for vectors. Set `DATABASE_URL` and the
-same code switches to PostgreSQL with pgvector.
-
-| Mode | Trigger | Store | Checkpointer | Vectors |
-|---|---|---|---|---|
-| Dev | no `DATABASE_URL` | `SqliteStore` (`./data/memories.db`) | `AsyncSqliteSaver` (`./data/checkpoints.db`) | FAISS |
-| Prod | `DATABASE_URL` set | `PostgresStore` | `AsyncPostgresSaver` | pgvector |
-
-## Start here
-
-```bash
-curl -fsSL https://ziro-agent.com/install.sh | bash   # Windows: see Installation
-ziro
-```
-
-The bare `ziro` command walks a first-run setup wizard, then the user, flavour,
-thread, and agent pickers, and drops you into chat.
-
-## Next steps
-
-<Columns cols={2}>
-  <Card title="Agents" icon="boxes" href="/concepts/agents">
-    How an agent is defined, configured, and selected.
-  </Card>
-  <Card title="The TUI" icon="terminal" href="/interfaces/tui">
-    The terminal interface, panels, streaming, and keybindings.
-  </Card>
-</Columns>
+    `checkpoints.db` and the FAISS index of a project are in `~/.ziro/projects/<key>/data/`.
+    Outside a project they are in `~/.ziro/data/`. See
+    [Architecture](/concepts/architecture#storage-two-runtime-modes) for how to keep them in
+    the project instead.
+  </Accordion>
+</AccordionGroup>

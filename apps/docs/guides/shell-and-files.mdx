@@ -1,56 +1,236 @@
 ---
 title: "Shell and files"
-description: "Run shell commands on the host or in a Docker sandbox, and read, search, and write project files under path confinement."
-icon: "terminal"
-keywords: ["run_shell", "sandbox", "bash", "read_file", "write_file", "deny_paths"]
+description: "An agent can run commands and edit files, and a sandbox can put a wall around the commands."
+icon: "/icons/shell-and-files.svg"
+keywords: ["run_shell", "sandbox", "srt", "docker", "bash", "read_file", "write_file", "deny_paths", "command rules"]
 ---
 
-This page will cover the two local-execution surfaces. For `run_shell`: the
-`shell` section of `settings.yaml` (was `shell_policy.yaml`) master flag (off by
-default, so the tool is never registered until you opt in), host mode versus
-Docker sandbox mode and its launcher template, the cross-platform bash
-interpreter that tokenizes pipes and heredocs identically on Windows and POSIX,
-optional persistent per-thread bash sessions that keep `cd` and environment
-changes across calls, the non-removable denylist and optional `confine` cwd
-containment, the timeout with process-tree kill, environment scrubbing via
-`env_passthrough`, and the audit log written to `data/audit/shell-audit.jsonl`.
-For the filesystem tools: the read-only `fs` namespace (`read_file`, `grep`,
-`glob_files`) and the separately namespaced `fs_write` (`write_file`,
-`edit_file`), path confinement to the project root, the `tmp://` scratchpad,
-gitignore honouring, and the `fs` section's `deny_paths` list that hard-refuses
-secrets, policy files, and git internals for both reads and writes.
+import { SandboxPicture } from "/snippets/pictures.jsx";
 
-The shipped `fs` `deny_paths` are a **non-removable security floor**: an agent's
-own `deny_paths`, and the layer-root `security.fs_deny_paths` list, only ever
-**add** to the shipped secret denials, so a project can tighten what is refused
-but never open a hole in it.
+<Visibility for="humans">
+  <SandboxPicture />
+</Visibility>
 
-Two garbage-collection knobs that used to live on the agent are now host
-resources in a layer-root `settings.yaml`, because they bound the machine rather
-than a persona: scratchpad GC and quota (`resources.scratch`, with `ttl_days`,
-`clear_on_resume`, `max_scratch_bytes`) and durable background-shell GC
-(`resources.background_shells`, with `ttl_hours`, `persist_default`). Where a
-knob is unset there it falls back to the agent's `fs` / `shell` section.
+<Visibility for="agents">
+  Picture: a command inside the sandbox. It can read and write the project. The network and writes to
+  other folders are stopped at the sandbox wall. The sandbox is off unless the user sets it up.
+</Visibility>
+
+The two have different limits:
+
+- **File tools** stay inside the project and refuse secret files.
+- **A shell command** can do everything you can, unless it runs in a sandbox. As shipped, no agent
+  has the sandbox on.
+
+## Which agents have a shell
+
+| Agent | Before a command runs |
+| --- | --- |
+| `default` | Asks you |
+| `researcher` | Runs routine commands. Asks before sensitive ones, such as delete, install or network |
+| `coder`, `analyst` | Does not ask |
+| All others | No shell |
+
+[Permissions](/guides/permissions) shows how to change that. The rules `researcher` follows are
+[command rules](/guides/permissions#rules-for-shell-commands), and you can turn them on for any
+agent.
+
+<Accordion title="Take the shell away from an agent">
+  In `~/.ziro/agents/<id>/settings.yaml`:
+
+  ```yaml
+  permissions:
+    deny: ["shell:*"]
+  ```
+
+  This holds in every flavour. `shell: {enabled: false}` works too, but the `research` flavour turns
+  the shell on for its agents, and a flavour wins over the agent's own settings.
+
+  An agent you make has no shell until `shell.enabled` is `true` **and** an `allow` rule names the
+  tool.
+</Accordion>
+
+<Accordion title="What nothing stops without a sandbox" id="what-host-mode-does-not-protect">
+  - **The built-in list is a safety net.** Ziro always refuses commands such as `rm -r`, `sudo`,
+    `mkfs`, `dd` and `shutdown`. It reads the text of the command, so a script or another spelling
+    can get past it.
+  - **`confine` only limits where a command starts.** `coder` and `analyst` ship with it on. The
+    command can still read and write any path you can.
+  - **The file rules do not apply.** A command can read `.env` and keys that `read_file` refuses.
+  - **The network is open.**
+
+  Command rules catch more, because they look at what a command does. They are still a safety net.
+
+  <Visibility for="agents">
+    The built-in list also has `su`, `reboot`, `chmod 777`, a fork bomb and writes to `/dev/sd*`.
+    The user can add to it, never remove from it.
+  </Visibility>
+</Accordion>
+
+## Run commands in a sandbox
 
 ```yaml
-# <layer>/settings.yaml
-resources:
-  scratch:
-    ttl_days: 7
-    max_scratch_bytes: 268435456
-  background_shells:
-    ttl_hours: 24
-security:
-  fs_deny_paths: []   # ADDED to the shipped secret denials, never subtractable
+# ~/.ziro/agents/coder/settings.yaml
+shell:
+  mode: sandbox
+sandbox:
+  network: allowlist
+  allowed_domains: [pypi.org, files.pythonhosted.org]
 ```
 
-<Note>
-  This page is in progress. The shipped `shell` and `fs` sections are fully
-  commented and are the best reference until it lands. Legacy split
-  `shell_policy.yaml` and `fs_policy.yaml` files still resolve at each layer.
-</Note>
+On Linux and macOS this needs Node 22.12 or later and one package:
 
-See [Tool permissions](/guides/permissions) for the approval gate in front of
-`run_shell`, [Configuration](/guides/configuration) for a real `fs` section
-including `deny_paths`, and [Tools](/concepts/tools) for how deferred tools are
-discovered and activated.
+```bash
+npm install -g @anthropic-ai/sandbox-runtime@0.0.83
+```
+
+On Windows, run Ziro in WSL or use Docker, see below. If the sandbox cannot start, the command
+**does not run**. Ziro never falls back to your machine.
+
+<Accordion title="What a command can reach inside" id="the-os-sandbox-srt">
+  - **Write:** the project, the scratch folder of the chat, and `extra_write_roots`. Git hooks and
+    git config, `.github`, `.ziro`, `.claude` and secret files stay protected.
+  - **Not read:** `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.kube`, `~/.docker/config.json`,
+    `~/.config/gh`, most of the Ziro home, and `.env`, `.env.*`, `*.pem`, `*.key` and SSH keys in
+    the project.
+  - **Network:** off, unless you list domains.
+
+  Linux also needs `bubblewrap`, `socat` and `ripgrep`. The sandbox does not start when the Ziro home
+  is inside a folder the command may write, for example when you start Ziro in your home folder.
+</Accordion>
+
+<Accordion title="Every sandbox key">
+  | Key | Default | Meaning |
+  | --- | --- | --- |
+  | `backend` | `null` | `srt` or `template`. `null` takes `template` when `shell.sandbox_launcher` is set, else `srt` |
+  | `network` | `off` | `off`, `allowlist` (only `allowed_domains`) or `on`. `srt` refuses `on` |
+  | `allowed_domains` | `[]` | Hosts a command may reach with `network: allowlist` |
+  | `deny_read` | `[]` | Paths and patterns to hide, added to the built-in ones |
+  | `deny_write` | `[]` | Paths to protect, added to the built-in ones. Patterns work on macOS only |
+  | `extra_write_roots` | `[]` | Full paths outside the project that a command may write |
+
+  `sandbox` is its own section. A `sandbox` key inside `shell` is ignored. `ziro config doctor` says
+  which sandbox is used and what is missing.
+</Accordion>
+
+<Accordion title="Docker, also on Windows" id="a-launcher-template-such-as-docker">
+  ```yaml
+  shell:
+    mode: sandbox
+    sandbox_image: python:3.12-slim
+    sandbox_launcher: "docker run --rm --network none -v {workdir}:{workdir} -w {cwd} {image}"
+  ```
+
+  You can use `{workdir}`, `{cwd}`, `{image}` and `{scratch}`. **This command is the whole wall:** the
+  network, read and write keys of `sandbox` do nothing here.
+</Accordion>
+
+<Accordion title="What the sandbox does not cover" id="sandbox-limits">
+  Only `run_shell` runs in it. MCP servers, hooks and language servers run on your machine. With
+  `srt`:
+
+  - Files that are not on the list stay readable, also in your home folder.
+  - Traffic to an allowed domain is not looked at, so data can leave through it.
+  - A tool that ignores `HTTP_PROXY` and `HTTPS_PROXY` has no network. UDP has none either.
+  - Some things fail: another sandbox inside this one, commits in a git worktree, `git remote add`,
+    and on macOS the system `curl` and `gh`, which cannot check certificates.
+</Accordion>
+
+<Accordion title="A sandbox for single commands only">
+  With [command rules](/guides/permissions#rules-for-shell-commands), an agent can run on your machine
+  and send only unknown commands into the sandbox. Where no sandbox can start, `no_sandbox` says what
+  happens: by default Ziro asks once per chat, and refuses when nobody can answer.
+</Accordion>
+
+## File tools
+
+`read_file`, `grep` and `glob_files` read. `write_file` and `edit_file` write. All of them stay in the
+project.
+
+They refuse secrets, git internals and Ziro's own files. To protect more, for every agent:
+
+```yaml
+# ~/.ziro/settings.yaml
+security:
+  fs_deny_paths: ["*.tfstate", "customers.csv"]
+```
+
+<Accordion title="The full list, and files your .gitignore names">
+  Always refused, for reading and writing: `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa` and
+  `id_ed25519`, `.git`, `.github`, `.ziro`, `.ziro-*`, `*_policy.yaml`, `permissions.yaml`,
+  `hooks.yaml`, `secrets.enc`, `secrets.salt` and `ziro-home.json`.
+
+  Files your `.gitignore` names appear in lists but cannot be read. Set `fs.respect_gitignore: false`
+  to change that.
+
+  You can also add files for one agent, in `fs.deny_paths`. A project can add entries too. Nobody can
+  take a shipped entry, or one of yours in `fs_deny_paths`, away.
+
+  <Visibility for="agents">
+    `fs.confine: true` keeps the tools in the project root. `tmp://` paths go to the scratch folder of
+    the thread. Permission rules for `write_file` and `edit_file` use the namespace `fs_write`.
+    `fs.allow_write: false` removes both. Limits: `max_read_bytes` 256000, `max_read_lines` 2000,
+    `max_write_bytes` 512000, `max_grep_matches` 200, `max_glob_results` 200.
+  </Visibility>
+</Accordion>
+
+<Accordion title="Every shell setting" id="shell-settings">
+  ```yaml
+  shell:
+    enabled: true
+    mode: host             # host | sandbox
+    session: oneshot       # oneshot | persistent
+    timeout_s: 120
+    background: auto       # never: a command that takes too long is stopped
+    max_background: 4
+    confine: false         # true: a command must start inside the project
+    deny: ['\bgit\s+push\b']   # regular expressions, added to the built-in list
+    env_passthrough: [PATH, HOME, LANG]
+    secrets: []            # names of stored keys, given to every command
+  ```
+
+  - **Bash everywhere.** On Windows that means Git Bash or WSL. Without either, the tool returns an
+    error.
+  - **Same session.** With `session: persistent`, `cd` and exported variables stay for the next
+    command. Not in a sandbox.
+  - **Slow commands.** After `timeout_s` a command goes on in the background, and the agent can read
+    its output later. In a headless run it is stopped instead.
+  - **Your variables stay out.** A command sees only the names in `env_passthrough`, a few from Ziro,
+    and what your bash login profile exports. It does not see your provider keys.
+  - **Secrets.** The names in `secrets` go to **every** command. The approval prompt lists them.
+
+  <Visibility for="agents">
+    A slow command is also stopped with `background: never`, when `max_background` commands already
+    run, or in a persistent session. Shipped agents with a shell record their commands in
+    `audit/shell-audit.jsonl` in the data folder: `~/.ziro/projects/<key>/data/`, or `~/.ziro/data/`
+    without a project.
+  </Visibility>
+</Accordion>
+
+<Accordion title="In a project you do not trust">
+  Its `fs`, `sandbox` and `permissions` sections are ignored. Of its `shell` section only what makes
+  things stricter counts: `mode: sandbox`, `enabled: false` and `confine: true`. See the
+  [trust gate](/guides/configuration#trust-gate).
+</Accordion>
+
+<Accordion title="Limits for scratch files and background commands" id="scratch-and-background-limits">
+  They belong to the machine, so they are in `~/.ziro/settings.yaml`:
+
+  ```yaml
+  resources:
+    scratch:
+      ttl_days: 7
+      clear_on_resume: false
+      max_scratch_bytes: 268435456
+    background_shells:
+      ttl_hours: 24
+      persist_default: false
+  ```
+
+  <Visibility for="agents">
+    An unset key falls back to the agent's `fs` or `shell` section. An untrusted project can only
+    lower these limits, and its `ttl_days` and `clear_on_resume` are ignored.
+  </Visibility>
+</Accordion>
+
+Next: [Permissions](/guides/permissions) decide when a command may run at all.

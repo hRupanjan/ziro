@@ -1,33 +1,92 @@
 ---
 title: "Skills"
-description: "Author SKILL.md files, index them for semantic search, and load reference material on demand."
-icon: "book-open"
+description: "A skill is a short guide you write once, and the agent reads it when a task fits."
+icon: "/icons/skills.svg"
 keywords: ["skills", "SKILL.md", "search_skills", "load_skill_ref", "index"]
 ---
 
-This page will cover the skills library. A skill is a `SKILL.md` file describing
-a capability, optionally accompanied by reference documents and scripts in the
-same directory. Skills are indexed into a dedicated vector collection and reached
-by two core tools: `search_skills(query)` runs a semantic search and returns
-matching skills along with the reference files each one offers, and
-`load_skill_ref(skill_name, filename)` pulls a specific reference or script into
-context only when it is actually needed. That two-step design keeps a large
-library affordable: the index rides in the prompt, full bodies do not.
+Ziro ships with `brand-guidelines`, `configuring-ziro-agents`, `deep-research`, `doc-coauthoring`, `docx`,
+`pdf`, `pdf-report`, `pptx` and `xlsx`. In a chat, `/skills` shows what your agent can use.
 
-It will also cover indexing (`python -m ziro.skills.loader` walks the skill roots and
-rebuilds the collection), the three-root discovery chain, and the source labels
-Ziro attaches to every reachable skill: `bundled` for shipped skills, `workspace`
-for a project's own `./skills/` directory, and `plugin` for skills surfaced by an
-installed plugin. The `/skills` command shows the label next to each name.
-Subagents can be scoped to an explicit skill allowlist in their frontmatter, in
-which case searches over-fetch and keep only the declared skills.
+You do not start a skill. You ask for the task, and the agent looks for a skill that fits. It reads only
+the parts it needs, so many skills cost little.
 
-<Note>
-  This page is in progress. Until it lands, the `SKILL.md` files under the
-  repository's `packages/ziro-core/src/ziro/skills/` directory are the best
-  format reference.
-</Note>
+For example, `configuring-ziro-agents` knows Ziro's own settings. Ask "make the coder ask me before it runs
+shell commands", and the agent can change the setting for you.
 
-See [Tools](/concepts/tools) for how skills relate to the tool tiers,
-[Subagents](/concepts/subagents) for per-child skill scoping, and
-[Plugins](/guides/plugins) for skills that arrive from an installed plugin.
+## Write one
+
+A skill is a folder with a `SKILL.md`:
+
+```text
+~/.ziro/skills/release-notes/
+  SKILL.md
+  references/style.md
+  scripts/collect.py
+```
+
+```markdown
+---
+name: release-notes
+description: Write release notes from merged pull requests.
+when_to_use: The user asks for release notes or a changelog.
+---
+
+1. Collect the merged pull requests with `scripts/collect.py`.
+2. Group them as Added, Changed, and Fixed.
+3. Follow the tone in `references/style.md`.
+```
+
+Write `name` and `description` in the words people use when they ask, because the search looks there. Then
+ask: "write the release notes for this week".
+
+For one project only, put the folder into `<project>/.ziro/skills/`. `ziro init` creates it for you.
+
+<Accordion title="Two skills with the same name" id="where-skills-live">
+  The higher one in this table is used:
+
+  | Place | Shown in `/skills` as |
+  | --- | --- |
+  | `<project>/.ziro/skills/` | `workspace` |
+  | `~/.ziro/skills/` | `workspace` |
+  | Shipped with Ziro | `bundled` |
+  | An enabled [plugin](/guides/plugins) | `plugin: <id>` |
+
+  In a project you do not [trust](/guides/configuration#trust-gate), its skills come last and never replace
+  yours or a shipped one.
+</Accordion>
+
+<Accordion title="Hide a skill, or limit who sees it">
+  `disable-model-invocation: true` in `SKILL.md` hides a skill from the agent. A
+  [subagent](/concepts/subagents) can be limited to certain skills with `skills` in its file.
+</Accordion>
+
+<Accordion title="How the agent uses them" id="how-the-agent-uses-them">
+  - `search_skills(query)` searches the `SKILL.md` files by words. It returns the best parts and the names
+    of the files a skill offers. It needs no model and no download.
+  - `load_skill_ref(skill_name, filename)` reads one of those files.
+
+  Ziro sees a changed skill at the next search. `/reload-skills` reads them again at once.
+
+  <Visibility for="agents">
+    The folder name is the skill's id. `when_to_use` is optional.
+  </Visibility>
+</Accordion>
+
+<Accordion title="Which files a skill can offer" id="reference-files">
+  Files next to `SKILL.md`, in `references/` and `scripts/`, and deeper ones by their path. Ziro reads
+  `.md`, `.txt`, `.py`, `.sh`, `.ps1`, `.js`, `.mjs`, `.cjs`, `.ts`, `.html`, `.dot`, `.json`, `.yaml`,
+  `.yml` and files without an ending. A file over 256 KB is cut.
+
+  To change the list, for all skills:
+
+  ```yaml
+  # ~/.ziro/settings.yaml
+  skills:
+    ref_extensions: [".md", ".txt", ".py", ".sql", ""]
+  ```
+
+  Your list replaces the default one. A project's list counts only once you trust the project.
+</Accordion>
+
+Next: [Plugins](/guides/plugins) can bring skills too.

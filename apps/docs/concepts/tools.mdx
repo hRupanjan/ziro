@@ -1,205 +1,147 @@
 ---
 title: "Tools"
-description: "Progressive tool loading keeps the context small: core tools are always bound, everything else is discovered and activated on demand."
-icon: "wrench"
+description: "An agent always has a few core tools at hand and finds the others by search, when it needs them."
+icon: "/icons/tools.svg"
 keywords: ["tools", "progressive loading", "search_tools", "load_tools", "namespace", "deferred tools", "tool registry"]
 ---
 
-Binding every tool to every LLM call wastes context and degrades tool selection.
-Ziro instead splits tools into three tiers and lets the model discover and
-activate what it needs, when it needs it.
+import { ToolsPicture } from "/snippets/pictures.jsx";
 
-## The three tiers
+<Visibility for="humans">
+  <ToolsPicture />
+</Visibility>
 
-| Tier | Bound to the LLM | Where it is defined |
-|---|---|---|
-| **Core** | Every turn, always | The `tools` section → `core_tools` |
-| **Meta** | Every turn, always | Built in: the discovery surface |
-| **Deferred** | Only after `load_tools([...])` | Registered in the `ToolRegistry` |
+<Visibility for="agents">
+  Picture: a few core tools, here `read_file`, `grep` and `save_memory`, are always connected to
+  the agent. All other tools wait on a shelf. The agent searches the shelf and connects one, here
+  `web_fetch`, when it needs it.
+</Visibility>
 
-Deferred tools are registered in the registry but **not bound** until the model
-activates them. They are searchable the whole time; they just do not occupy a
-slot in the tool schema block sent with each request.
+Every tool description costs space in every request, and too many make a model choose badly.
+So only the core tools are sent each time. For the rest, the agent does this on its own:
 
-## The discovery loop
+1. **Search:** `search_tools("fetch a url")`
+2. **Load:** `load_tools(["webfetch:web_fetch"])`
+3. **Call:** the tool now works like any other
 
-<Steps>
-  <Step title="Search">
-    The model calls `search_tools("fetch a url")`. This is a semantic search over
-    indexed tool descriptions, with a keyword fallback.
-  </Step>
-  <Step title="Load">
-    It picks names from the results and calls
-    `load_tools(["webfetch:web_fetch"])`.
-  </Step>
-  <Step title="Call">
-    The tool is now bound and can be called normally.
-  </Step>
-</Steps>
+A loaded tool stays for the rest of the chat. The side pane of the terminal UI shows which ones
+are loaded.
 
-Activated tools persist for the rest of the thread, up to `max_active`. Past
-that, the least-recently-used activated tool is evicted. The active set is
-tracked in `AgentState.active_tools` and rendered in the TUI side pane.
+## Tool names
 
-```bash
-python -m ziro.tools.indexer      # re-index tool descriptions
-```
+A full name is `namespace:tool`, for example `fs:read_file` or `shell:run_shell`. You use it in
+`settings.yaml`, in permission rules and in subagent files. `fs:*` means the whole namespace.
 
-<Note>
-`unload_tools([...])` deactivates tools explicitly, to free context before the
-LRU would.
-</Note>
+Tools of an [MCP server](/guides/mcp) use the server's name as their namespace.
 
-## Namespaces and qualified names
-
-Every tool is registered under a namespace, and its **qualified name** is
-`<namespace>:<tool>`:
-
-```text
-fs:read_file
-fs_write:write_file
-shell:run_shell
-webfetch:web_fetch
-websearch:web_search
-subagent:spawn_subagent
-tasks:write_todos
-```
-
-Qualified names are what you write in the `settings.yaml` sections that talk
-about tools:
-
-- the `tools` section → `core_tools`
-- the `permissions` section → `allow` / `ask` / `deny` / `dangerous_default_deny` globs
-- a subagent's `*.agent.md` → `tools:` and `namespaces:`
-- the `hooks` section → the `matcher` glob for `pre_tool` and `post_tool`
-
-Namespace tokens expand to concrete tools. `rag`, `rag:*`, and the bare namespace
-name all resolve to every tool registered in that namespace, preserving order and
-de-duplicating. That is how a subagent can declare its rights as whole namespaces
-rather than listing individual tools.
-
-<Info>
-The model usually calls a tool by its unqualified name (`run_shell`), which is
-why hook matchers for it are written `*run_shell`.
-</Info>
-
-Tools from external MCP servers are registered under the **server name** as the
-namespace, and enter the same deferred-discovery surface. See
-[MCP](/guides/mcp).
-
-A trusted plugin's language server adds the deferred `lsp:*` tools (definition,
-references, hover, symbols, call hierarchy) while the agent can read files itself.
-See [Plugins](/guides/plugins).
-
-## A disabled tool is not registered at all
-
-This is the important consequence of the design. When a feature's section says
-`enabled: false`, the tool is **never registered** in the registry. It is
-therefore:
-
-- invisible to `search_tools` and `list_tools`
-- impossible to activate with `load_tools`
-- absent from the permission view a subagent inherits
-
-There is no separate runtime gate: the absence *is* the disable switch.
-
-| Section | Controls |
-|---|---|
-| `shell` | `run_shell` (default **off**) |
-| `webfetch` | `web_fetch` |
-| `websearch` | `web_search` |
-| `fs` | `enabled` for reads; `allow_write` for the `fs_write` namespace |
-| `handoff` | `request_handoff` |
-| `clarify` | `ask_user_question` (default on) |
-| `subagents` | the `subagent` namespace |
-
-<Warning>
-Registration is a *visibility* control, not a permission boundary. A registered
-tool still passes through the F06 permission gate on every call, which can
-`allow`, `ask` (raising a human-in-the-loop interrupt), or `deny`. See
-[Permissions](/guides/permissions).
-</Warning>
-
-## The full tool surface
-
-| Tool | Tier | Purpose |
-|---|---|---|
-| `search_rag(query)` | Core | Semantic search over indexed documents (the "docs" collection). |
-| `search_skills(query)` | Core | Semantic search over `SKILL.md` files; returns available references. |
-| `load_skill_ref(skill_name, filename)` | Core | Load a specific reference or script file from a skill directory on demand. |
-| `save_memory(content, scope?, name?, description?)` | Core | Persist a fact. `scope="user"` (default) hits the personal store; `scope="project"` writes a file to this project's memory dir. |
-| `load_project_memory(name)` | Core | Load the full body of a project-memory fact by name. |
-| `write_todos(todos)` | Core (`tasks`) | Rewrite the turn's todo list; renders in the TUI side pane. |
-| `update_todo(id, …)` | Core (`tasks`) | Update one todo's `status`, `content`, or `result`. |
-| `request_handoff(reason)` | Core (`handoff`) | Pause the turn for a human operator and inject their reply as the next message. |
-| `ask_user_question(questions)` | Core (`clarify`) | Ask 1–4 structured clarifying questions (2–4 options each, optional multi-select) mid-turn. |
-| `search_tools(query)` | Meta | Find available deferred tools by keyword. |
-| `load_tools(names)` | Meta | Activate deferred tools for this thread. |
-| `list_tools(namespace)` | Meta | Browse all tools by namespace. |
-| `unload_tools(names)` | Meta | Deactivate tools to free context. |
-| `spawn_subagent(agent_id, task)` | Deferred (`subagent`) | Delegate a self-contained subtask to a child agent in isolated context; returns one concise result. |
-| `dispatch_subagents(tasks)` | Deferred (`subagent`) | Parallel fan-out; one result block per child. |
-| `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript on demand (capped). |
-| `web_fetch(url)` | Deferred (`webfetch`) | Fetch an http/https page and return cleaned text. SSRF-guarded. |
-| `web_search(query, max_results?)` | Deferred (`websearch`) | Search the web; returns ranked title/url/snippet results. |
-| `run_shell(command, cwd?)` | Deferred (`shell`) | Run a shell command on the host or in a sandbox container. |
-| `read_file(path, offset?, limit?)` | Core (`fs`) | Read a project text file as numbered lines. Byte- and line-capped, binary-safe, path-confined. |
-| `grep(pattern, path, glob?, output_mode?, case_insensitive?)` | Core (`fs`) | Regex search over file contents. Skips ignored dirs and binaries. |
-| `glob_files(pattern, path?)` | Core (`fs`) | Find files by glob, mtime-sorted, repo-relative, path-confined. |
-| `write_file(path, content)` / `edit_file(path, …)` | Deferred (`fs_write`) | Mutating writes, byte-capped and path-confined. |
-
-### Why `fs` and `fs_write` are separate namespaces
-
-Reads and writes are split so a permission policy can `allow` `fs:*` while
-setting `ask` on `fs_write:*`. The read-only trio stays frictionless; every
-mutation goes through the gate. `fs_write` also refuses the control plane by
-default: secrets (`.env`, `*.key`, `*.pem`, ssh keys), `settings.yaml`, the
-legacy `*_policy.yaml` files, `.git`, `.github`, and `.ziro`.
-
-## Configuring the tiers
+## Choose the core tools
 
 ```yaml
-# packages/ziro-core/src/ziro/agents/<id>/settings.yaml (the tools section)
+# ~/.ziro/agents/<id>/settings.yaml
 tools:
   core_tools:
-    - search_rag
-    - search_skills
-    - save_memory
+    - rag:search_rag
+    - rag:search_skills
+    - memory:save_memory
     - fs:read_file
     - fs:grep
     - fs:glob_files
     - tasks:write_todos
     - tasks:update_todo
-  max_active: 12
+  max_active: 20
 ```
 
-Namespace tokens work here too: `fs` or `fs:*` pulls in the whole namespace.
+Your list **replaces** the shipped one, so name every tool you want at hand. Keep it short.
 
-<Tip>
-Keep `core_tools` small. Every core tool's schema is sent on every request and
-counts against the compaction budget. The whole point of the deferred tier is
-that a tool costs nothing until it is needed.
-</Tip>
+## The full tool surface
 
-## Subagents inherit, never widen
+"All" means core for every shipped agent. Where a tool is not core for an agent, the agent can
+load it, unless the feature is off or denied for it.
 
-A spawned subagent's tool rights are the **intersection** of the child's own tool
-policy and the parent's current rights: core tools, active tools, and permission
-grants. This is enforced by a filtered facade over the shared registry plus a
-predicate threaded into the meta-tools, so even progressive discovery cannot
-surface or activate an out-of-rights tool for a child. See
-[Subagents](/concepts/subagents).
+| Tool | Core for | Purpose |
+| --- | --- | --- |
+| `search_rag(query)` | All | Search your indexed documents by meaning |
+| `search_skills(query)` | All | Search the installed [skills](/guides/skills) |
+| `load_skill_ref(skill_name, filename)` | All | Open one file of a skill |
+| `save_memory(content, scope?, ...)` | All | Save a fact as `agent` (default), `user` or `project` |
+| `search_memory(query, scope?)`, `read_memory(id)`, `forget_memory(id)` | All but `researcher`, `writer` | Find, open and delete notes |
+| `load_project_memory(name)` | All but `default`, `researcher` | Open one project note by name |
+| `write_todos(todos)`, `update_todo(id, ...)` | All | Keep the todo list in the side pane |
+| `request_handoff(reason)` | All | Pause and wait for a person's reply |
+| `ask_user_question(questions)` | All | Ask you 1 to 4 questions, with 2 to 4 options each |
+| `system_info(sections?)` | All | Read facts about the machine and the session |
+| `read_file(path, offset?, limit?)` | All | Read a text file, or attach an image, audio, video or PDF |
+| `grep(pattern, path?, glob?, ...)` | All | Search inside files with a regular expression |
+| `glob_files(pattern, path?)` | All | Find files by name, newest first |
+| `git_diff(path?)` | `default`, `architect`, `coder` | Show uncommitted changes, read-only |
+| `write_file(path, content)`, `edit_file(path, old, new)` | `default`, `coder`, `analyst`, `writer` | Create, replace or edit a file |
+| `run_shell(command, background?, cwd?)` | `coder`, `analyst` | Run a command, on your machine unless you [set up a sandbox](/guides/shell-and-files) |
+| `read_shell(handle)`, `kill_shell(handle)` | None | Read or stop a background command |
+| `web_fetch(url)` | `default`, `architect`, `product_manager`, `researcher`, `writer` | Read a web page as clean text. Private addresses are refused |
+| `web_search(query, max_results?)` | `default`, `researcher`, `writer` | Search the web |
+| `spawn_subagent(agent_id, task, background?, ...)` | `default`, `coder` | Hand a task to a [subagent](/concepts/subagents) |
+| `dispatch_subagents(tasks)` | `default`, `coder` | Start several subagents at once |
+| `read_subagent(handle)`, `kill_subagent(handle)` | None | Read or stop a background subagent |
+| `get_subagent_transcript(run_id)` | None | Read what a past subagent did |
+| `exit_plan_mode(plan)` | In plan mode | Show you the plan for approval |
 
-## Next steps
+These four are always there: `search_tools(query)`, `load_tools(names)`,
+`list_tools(namespace?)` and `unload_tools(names)`.
 
-<Columns cols={3}>
-  <Card title="Permissions" icon="shield" href="/guides/permissions">
-    The gate every tool call passes through.
-  </Card>
-  <Card title="Shell and files" icon="terminal" href="/guides/shell-and-files">
-    Running commands and editing files safely.
-  </Card>
-  <Card title="MCP" icon="plug" href="/guides/mcp">
-    Bringing external tool servers into the same surface.
-  </Card>
-</Columns>
+<Accordion title="Turn a tool off" id="a-disabled-tool-is-not-registered-at-all">
+  Set `enabled: false` in its section. The tool then does not exist for the agent: it cannot be
+  searched, loaded, or passed on to a subagent.
+
+  | Section | Controls |
+  | --- | --- |
+  | `shell` | `run_shell`, `read_shell`, `kill_shell`. Off by default, on for `default`, `researcher`, `coder` and `analyst` |
+  | `webfetch` | `web_fetch` |
+  | `websearch` | `web_search` |
+  | `fs` | `enabled` for reading, `allow_write` for writing |
+  | `memory` | The `memory` tools |
+  | `modes` | `exit_plan_mode`, when the agent has a plan mode |
+  | `handoff` | `request_handoff` |
+  | `clarify` | `ask_user_question`, on by default |
+  | `system_info` | `system_info`, on by default |
+  | `subagents` | The `subagent` tools |
+
+  `search_rag` needs [indexed documents](/installation#index-your-own-content). A tool that is on
+  still passes the [permission gate](/guides/permissions) at every call.
+</Accordion>
+
+<Accordion title="Why reading and writing files are separate" id="why-fs-and-fs_write-are-separate-namespaces">
+  So you can allow `fs:*` and be asked for `fs_write:*`. Both refuse secrets and Ziro's own
+  control files: `.env` files, `*.key`, `*.pem`, ssh keys, `*_policy.yaml`, `permissions.yaml`,
+  `hooks.yaml`, `.git`, `.github` and everything in `.ziro`. You can add to that list, but not
+  take away from it.
+</Accordion>
+
+<Accordion title="Limits, groups and language servers">
+  Up to `max_active` tools stay loaded, 20 by default. After that the tool that was loaded first
+  is dropped. `unload_tools` frees space earlier.
+
+  Some tools come together: `run_shell` brings `read_shell` and `kill_shell`, and a spawn tool
+  brings `read_subagent` and `kill_subagent`.
+
+  The language server of a trusted [plugin](/guides/plugins) adds `lsp:*` tools for definitions,
+  references, hover, symbols and call hierarchy, as long as the agent may read files itself.
+
+  A [subagent](/concepts/subagents) can only find and load tools that its own file names **and**
+  its parent may use.
+
+  <Visibility for="agents">
+    `max_active` is 25 for `researcher` and `writer`. `search_tools` and `search_skills` are
+    keyword search (BM25) over names and descriptions, so they need no model and no index. Only
+    `search_rag` and semantic memory use the embedding model. Every core tool's schema counts
+    against the compaction budget.
+
+    Full names are used in `tools.core_tools`, in the `allow`, `ask`, `deny` and
+    `dangerous_default_deny` patterns of `permissions`, in `tools:` and `namespaces:` of an
+    `*.agent.md`, and in the `matcher` of `pre_tool` and `post_tool` hooks. `rag`, `rag:*` and
+    the bare namespace name all mean every tool of that namespace, in order and without
+    doubles. The model usually calls a tool by its short name (`run_shell`), so a hook matcher
+    is written `*run_shell`.
+  </Visibility>
+</Accordion>
+
+Next: [Permissions](/guides/permissions) decide what a tool may do.

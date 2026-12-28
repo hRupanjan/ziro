@@ -1,47 +1,134 @@
 ---
 title: "Memory"
-description: "Three memory surfaces: long-term facts in the store, file-based project memory, and a per-thread scratchpad."
-icon: "brain"
-keywords: ["memory", "project memory", "scratchpad", "save_memory", "long-term memory", "tmp://"]
+description: "Ziro remembers facts about you, about your project and about its own work, and you can read and delete all of it."
+icon: "/icons/memory.svg"
+keywords: ["memory", "project memory", "scratchpad", "save_memory", "long-term memory", "tmp://", "chat history"]
 ---
 
-Ziro keeps three distinct kinds of state for you. **Long-term user memory** lives
-in the store (SQLite in dev, PostgreSQL in prod), keyed
-`("memory", user_id, agent_id)`, or `("memory", user_id, flavour)` when a
-flavour is active, so every agent in a flavour shares one set of facts. The agent
-writes to it with `save_memory(...)` and the relevant facts are injected into the
-system prompt on each turn. **Project memory** is file-based instead: one durable
-fact per Markdown file under `~/.ziro/projects/<workspace-key>/memory/`, with
-YAML frontmatter naming and describing it. Only a derived index rides in the
-prompt, one line per fact giving its name and description; full bodies load on demand via
-`load_project_memory(name)`. Write to it with `save_memory(..., scope="project")`.
-The **scratchpad** is throwaway per-thread working space: the agent writes
-`tmp://draft.tex` and the `tmp://` prefix resolves to a temp directory scoped to
-that thread, confined against path escapes, size-capped, and garbage-collected on
-a TTL. On Linux and macOS that directory lives in `<temp>/ziro-<uid>`, readable only by
-you; if someone else created that folder first (or it is a link, or other users can
-open it), Ziro leaves it alone and uses a fresh private folder for that run. On Windows
-it is `%TEMP%\ziro`, which is already per-user. On Linux and macOS, scratch left in the old shared
-`<temp>/ziro` folder is not moved or cleaned by Ziro: a thread resumed after the
-upgrade starts with an empty scratchpad, and your OS temp cleaner removes the old files.
+import { MemoryPicture } from "/snippets/pictures.jsx";
 
-<Note>
-This page is in progress. It will cover the `memory` section of `settings.yaml`
-(was `memory_policy.yaml`) in full, the worktree layer chain that lets a linked
-git worktree inherit its main repo's project memory, and the `/memory` and
-`/scratch` commands. Scratchpad GC and quota (`ttl_days`, `clear_on_resume`,
-`max_scratch_bytes`) are now a host resource in `resources.scratch` of a
-layer-root `settings.yaml`; see [Configuration](/guides/configuration).
-</Note>
+<Visibility for="humans">
+  <MemoryPicture />
+</Visibility>
 
-<Columns cols={3}>
-  <Card title="Flavours" icon="git-branch" href="/concepts/flavours">
-    Why a flavour shares one memory store.
-  </Card>
-  <Card title="Architecture" icon="layers" href="/concepts/architecture">
-    The store and checkpointer in the two runtime modes.
-  </Card>
-  <Card title="Commands" icon="terminal" href="/interfaces/commands">
-    `/memory` and `/scratch`.
-  </Card>
-</Columns>
+<Visibility for="agents">
+  Picture: four memories, one inside the other. `user` holds facts about the user and is seen in
+  every project. `project` holds facts about the code. `agent` holds what the agent learned in
+  this project. The scratchpad belongs to one thread.
+</Visibility>
+
+Tell it in your own words:
+
+```text
+Remember that I prefer pytest.
+Forget the note about the staging server.
+```
+
+| Memory | What it holds | Who sees it |
+| --- | --- | --- |
+| `user` | Facts and preferences about you | Every agent, in every project |
+| `project` | Lasting facts about a codebase, one Markdown file each | Every agent in this project |
+| `agent` | What the agent learned while working | The agents of this [flavour](/concepts/flavours), in this project |
+| Scratchpad (`tmp://`) | Drafts and temporary files | This chat only |
+
+A save that looks like it contains a password or key is refused.
+
+## See and edit
+
+```text
+/memory                   list what is stored
+/memory search <text>
+/memory show <id>
+/memory forget <id>
+/memory path              where the project files are
+/scratch                  this chat's scratchpad
+/scratch clear
+```
+
+## Facts Ziro saves on its own
+
+Every few turns Ziro reads the recent chat in the background and keeps what looks lasting, in
+`agent` memory only. This costs an extra model call. To turn it off:
+
+```yaml
+# ~/.ziro/agents/default/settings.yaml
+memory:
+  extract: false
+```
+
+<Accordion title="When facts are saved, and with which model" id="facts-saved-for-you">
+  It happens every `extract_every_k` turns, and when [compaction](/concepts/compaction) drops
+  older messages. It uses the agent's own model. Set `extract_model` to a `provider` and `model`
+  pair to use a cheaper one. It never writes to `user` or `project` memory.
+</Accordion>
+
+<Accordion title="Every setting you are likely to change" id="settings">
+  ```yaml
+  memory:
+    enabled: true
+    extract: true             # save facts in the background
+    extract_every_k: 5        # every 5 turns
+    project_memory_enabled: true
+    top_n: 12                 # notes per memory in the index
+    max_index_tokens: 2000    # size limit of the whole index
+  ```
+
+  `scopes` and `write_scopes` limit what an agent may read and save, for example
+  `write_scopes: [agent]`. [Agent files](/reference/agent-files) has the rest.
+</Accordion>
+
+<Accordion title="How the agent finds a note" id="how-the-agent-uses-it">
+  The model does not get every note in full. It gets an **index**, one line per note, and opens
+  a note when it needs it:
+
+  - `read_memory(id)` opens one note, for example `project:release-steps`
+  - `search_memory(query)` searches all memories
+  - `save_memory(content, scope)` writes to `agent`, unless it names `user` or `project`
+  - `forget_memory(id)` deletes a note
+
+  A [subagent](/concepts/subagents) has its own `agent` memory and by default writes only there.
+</Accordion>
+
+<Accordion title="Where memories and chats are on your disk">
+  | What | Where |
+  | --- | --- |
+  | `agent` and `user` memory | `~/.ziro/memories.db`, or PostgreSQL when `DATABASE_URL` is set |
+  | `project` memory | `~/.ziro/projects/<key>/memory/`, plain files you can edit |
+  | Chats of a project | `~/.ziro/projects/<key>/data/` |
+  | Scratchpad | A folder for this chat in your system's temp folder |
+
+  Chats stay in your home folder, so they do not end up in a project's git history. If you want
+  them inside the project, set this in `~/.ziro/settings.yaml`:
+
+  ```yaml
+  data:
+    location: project    # home is the default
+  ```
+
+  Older versions kept chats in the project. `ziro config copy-chats` copies them over. See
+  [Installation](/installation#where-state-lives).
+
+  <Visibility for="agents">
+    `data.location: project` counts only in a trusted folder, and the key is ignored in a
+    project's own settings. The environment variable `ZIRO_DATA_LOCATION` (`home` or `project`)
+    wins over the setting and works in any folder. A linked git worktree also reads the agent and
+    project memories of its main repository. Without a flavour, `agent` memory is seen only by
+    that one agent.
+  </Visibility>
+</Accordion>
+
+<Accordion title="The scratchpad: limits and privacy" id="scratchpad">
+  When the agent writes `tmp://draft.tex`, the file goes to a temp folder for this chat. A path
+  cannot leave it, its size is limited, and old files are deleted after a week.
+
+  On Linux and macOS the folder is `<temp>/ziro-<uid>` and only you can read it. On Windows it
+  is `%TEMP%\ziro`, which already belongs to your user. Size and age are set in
+  `resources.scratch`, see [Agent files](/reference/agent-files).
+
+  <Visibility for="agents">
+    On Linux and macOS, if someone else made that folder first, or it is a link, or other users
+    can open it, Ziro leaves it alone and uses a fresh private folder for that run.
+  </Visibility>
+</Accordion>
+
+Next: [Compaction](/concepts/compaction) keeps a long chat inside the model's limits.

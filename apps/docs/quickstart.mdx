@@ -1,201 +1,205 @@
 ---
 title: "Quickstart"
-description: "Install dependencies, run the first-run wizard, and hold your first conversation with a Ziro agent."
-icon: "rocket"
+description: "Install Ziro, give it one model key, and ask it something."
+icon: "/icons/quickstart.svg"
 keywords: ["quickstart", "getting started", "setup wizard", "first run", "chat"]
 ---
 
-This page takes you from nothing to a working chat session. You need Python 3.12+
-and an API key from a model provider. [openrouter.ai/keys](https://openrouter.ai/keys)
-is the default and gives you access to most models with one key.
+import { StepsPicture } from "/snippets/pictures.jsx";
+
+You need Python 3.11.9 to 3.14
+and a key from OpenRouter, Anthropic, OpenAI or your own endpoint. An
+[OpenRouter key](https://openrouter.ai/keys) opens most models with one key.
+
+<Visibility for="humans">
+  <StepsPicture />
+</Visibility>
+
+<Visibility for="agents">
+  Picture: three steps in a row. Install, add a key, ask.
+</Visibility>
 
 <Steps>
   <Step title="Install Ziro">
     <Tabs>
-      <Tab title="Install script">
+      <Tab title="Linux and macOS">
         ```bash
         curl -fsSL https://ziro-agent.com/install.sh | bash
         ```
-
-        On Windows:
-
+      </Tab>
+      <Tab title="Windows">
         ```powershell
         iwr -useb https://ziro-agent.com/install.ps1 | iex
         ```
-
-        The script needs only Python 3.11.9 or newer. It creates an isolated
-        environment and puts `ziro` on your PATH. See
-        [Installation](/installation) for what it does and how to configure it.
       </Tab>
       <Tab title="Source checkout">
         Needs [uv](https://docs.astral.sh/uv/). From the repository root:
 
         ```bash
         uv sync
+        uv run ziro
         ```
       </Tab>
     </Tabs>
 
-    Either path installs the runtime and the local guardrail backends (Presidio PII
-    detection and Llama Guard content safety). Neither downloads the models those
-    backends use. That is the optional step below.
+    <Accordion title="What the script does and what it leaves out">
+      The script needs only Python. It makes an isolated environment and puts `ziro` on your
+      PATH. See [Installation](/installation) for its options.
 
-    <Tip>
-    Optional but recommended before your first launch: pre-cache the local models so
-    the first run does not stall on downloads.
-
-    ```bash
-    python -m ziro_cli.cli.startup
-    ```
-
-    See [Installation](/installation) for exactly what this fetches.
-    </Tip>
+      A checkout also has the local guardrail backends (Presidio for personal data, Llama
+      Guard for unsafe content) and local voice. The script leaves them out, and you can
+      [add them later](/installation#optional-dependency-groups).
+    </Accordion>
   </Step>
 
-  <Step title="Run ziro">
+  <Step title="Add your key">
     ```bash
     ziro
     ```
 
-    With no arguments, `ziro` paints the terminal UI immediately and walks you
-    through first-run setup before starting the engine.
+    The first run opens a short setup. Only the key is required, and Ziro checks it before
+    it saves it. After that, <kbd>Ctrl</kbd>+<kbd>A</kbd> skips the rest.
+
+    <Accordion title="Every setup question, and where the answers go">
+      | Section | What it asks for | Required |
+      |---|---|---|
+      | Provider | OpenRouter, Anthropic, OpenAI, or a custom endpoint you add here | No |
+      | API key | Your key for that provider | Yes |
+      | Model | The default model, from the provider's live list | No |
+      | Theme | `ziro` (the default), `carbon`, `nord` or `gruvbox` | No |
+      | Advanced | Langfuse keys and `DATABASE_URL` | No |
+
+      <kbd>Esc</kbd> skips an optional section, <kbd>Ctrl</kbd>+<kbd>B</kbd> goes back.
+
+      Your key goes to an encrypted store, the other settings to `~/.ziro/.env`. See
+      [API keys](/guides/configuration#api-keys). `ziro setup` opens the same screen again
+      with your answers filled in.
+    </Accordion>
+
+    <Accordion title="When setup does not open, and which provider is used">
+      Setup opens only when Ziro finds no key. If `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`
+      or `OPENAI_API_KEY` is already in your environment, the first run goes straight on.
+
+      One key is enough for every built-in agent. `ZIRO_LLM_PROVIDER` chooses the provider.
+      Without it, Ziro uses the first of OpenRouter, Anthropic and OpenAI that has a key.
+    </Accordion>
   </Step>
 
-  <Step title="Complete the setup wizard">
-    The wizard runs as a full-screen page in the TUI. It asks for the following, in
-    order:
+  <Step title="Choose where to work">
+    Ziro asks only what it cannot know: who you are, which **flavour** (a group of agents),
+    which **thread** (a conversation, or **+ New thread**) and which **agent**.
 
-    | Section | What it wants | Required |
-    |---|---|---|
-    | API key | Your provider key, validated before it is saved | Yes |
-    | Model | The model id to use by default, picked from the provider's live catalog | No |
-    | Theme | `ziro` (the default), `carbon`, `nord`, or `gruvbox` | No |
-    | Advanced | Langfuse observability keys and `DATABASE_URL` | No |
+    If the folder has its own Ziro settings, you are asked whether you trust it. Say no if
+    you do not know where the files came from.
 
-    Press <kbd>Esc</kbd> to skip an optional section. Once the key is saved you can
-    press <kbd>Ctrl</kbd>+<kbd>A</kbd> to skip everything remaining and go straight
-    to chat.
+    <Accordion title="When each question appears">
+      | Question | Appears when |
+      |---|---|
+      | Trust this directory? | The folder has a `.ziro` folder, a `.env` or Claude Code settings, and you have not trusted it yet |
+      | User | There is no `--user` flag and no remembered last user |
+      | Flavour | It is not decided yet and two or more are configured |
+      | Thread | This user has threads in this flavour |
+      | Agent | The thread is new and the flavour has two or more enabled agents |
 
-    The wizard writes to `~/.ziro/.env`. Re-open it at any time with `ziro setup`,
-    the fields come back prefilled.
+      A **user** has their own memories and threads. A **flavour** decides which agents and
+      threads you see and which agent memory they share. The bundled ones are `chat`,
+      `development`, `engineering`, `research` and `safe`. An **agent** is the persona and
+      the tool policy that runs the turn.
 
-    <Note>
-    You only see the wizard when no API key is configured. On later launches Ziro
-    goes straight to the pickers.
-    </Note>
+      Until you trust a folder, its settings can only make yours stricter, its own agents and
+      skills never replace yours, and its plugins stay off. See the [trust gate](/guides/configuration#trust-gate).
+    </Accordion>
   </Step>
 
-  <Step title="Work through the pickers">
-    After the wizard, Ziro asks only for what it cannot resolve on its own. Each step
-    is skipped when the answer is obvious:
+  <Step title="Ask something">
+    Type and press <kbd>Enter</kbd>. You see the tools it uses, then the answer.
 
-    | Picker | Shown when |
-    |---|---|
-    | User | No `--user` flag and no remembered last user |
-    | Flavour | Unresolved and two or more flavours are configured |
-    | Thread | This user has existing threads in the active flavour |
-    | Agent | You are starting a new thread and the flavour has two or more enabled agents |
+    <img className="shot" src="/images/tui/chat.webp" alt="The Ziro terminal after one turn. The coder agent searched the code, read src/cart.py and explained the bug in two lines." />
 
-    A **user** keeps its own memories and threads. A **flavour** scopes which agents
-    and threads you see and which memory store they share. The bundled set is `chat`, `development`, `engineering`,
-    `research`, or `safe`. A **thread** is one conversation, resumable later. An
-    **agent** is the persona and tool policy that runs the turn.
+    <Accordion title="What you see while it works">
+      The reasoning comes first and folds into one line when it is done. Then the tool calls,
+      then the answer, shown as Markdown.
 
-    The thread picker always offers a **+ New thread** row. Pick it, or pick an
-    existing thread to resume where you left off.
-  </Step>
+      You can type before the engine is ready. Your messages wait and run in order. The
+      footer shows `starting`, then `warming model` with a count of connected MCP servers,
+      and clears when all is ready.
+    </Accordion>
 
-  <Step title="Send your first message">
-    Type into the input box and press <kbd>Enter</kbd>. The turn streams live:
-    reasoning first (collapsing to a one-line summary when it finishes), then any tool
-    calls inline, then the answer rendered as Markdown.
-
-    You can type before the engine has finished building. Anything you submit early is
-    queued and runs in order once the runtime is ready. The footer shows
-    `starting…`, then `warming model`, then `connecting MCP`, then clears.
-
-    Try asking the agent to remember something about you, then start a new thread and
-    ask about it, because long-term memory persists per user and flavour, independent of the
-    thread.
-  </Step>
-
-  <Step title="Try a few slash commands">
-    Slash commands are dispatched in the driver loop **before** the model runs. They
-    cost no tokens and never touch the transcript.
-
-    | Command | What it does |
-    |---|---|
-    | `/help` | List every command grouped by category |
-    | `/agent` | List agents in the active flavour, or switch to one |
-    | `/model` | List the active provider's catalog, or switch model |
-    | `/new` | Start a fresh thread (<kbd>Ctrl</kbd>+<kbd>N</kbd> in the TUI) |
-
-    A few more worth knowing early: `/thread` lists and resumes conversations,
-    `/settings` re-opens the settings screen, `/skills` shows what the agent can reach,
-    `/stop` aborts the turn in flight, and `/quit` exits.
-
-    The full list is on [Slash commands](/interfaces/commands).
+    <Accordion title="Try the memory">
+      Ask the agent to remember something about you, start a new thread, and ask for it. Memory
+      does not depend on the thread, and what Ziro knows about you is shared by all agents and
+      projects. See [Memory](/concepts/memory).
+    </Accordion>
   </Step>
 </Steps>
 
+## Four commands to know
+
+| Command | What it does |
+|---|---|
+| `/help` | Lists every command by category |
+| `/agent` | Changes the agent, inside the flavour |
+| `/model` | Changes the model |
+| `/new` | Starts a new thread (<kbd>Ctrl</kbd>+<kbd>N</kbd>) |
+
+They run before the model sees anything, so they cost no tokens.
+
+<Accordion title="More commands">
+  `/thread` lists and resumes conversations, `/settings` opens the settings, `/skills` shows
+  what the agent can use, `/stop` ends the running turn and `/quit` leaves. All of them are on
+  [Slash commands](/interfaces/commands).
+</Accordion>
+
 ## Try it headless
 
-The same runtime answers a single prompt and exits, which suits scripts, cron jobs,
-and driving Ziro from another program. Headless runs never open the wizard or the
-pickers; they resolve `--user` (or the last remembered user) and fail fast with a
-clear message if nothing is configured.
+One question, one answer, no screen. Good for scripts, cron jobs and other programs:
 
 ```bash
-python -m ziro_cli.main --user alice -p "Summarize what you remember about me"
+ziro --user alice -p "Summarize what you remember about me"
 ```
 
-That prints the reply text and nothing else. Add `--json` for a machine-readable
-line instead:
+Nobody is there to approve anything, so a tool call that would ask you is **refused**. Set
+the [permissions](/guides/permissions) before you rely on it.
 
-```bash
-python -m ziro_cli.main --user alice -p "Summarize what you remember about me" --json
-```
+<Accordion title="JSON output, ziro-once, and running a chosen agent">
+  `-p` prints the reply and nothing else. Add `--json` for one machine-readable line:
 
-`chat_once` is the dedicated single-shot entry point with the same JSON contract:
+  ```bash
+  ziro --user alice -p "Summarize what you remember about me" --json
+  ```
 
-```bash
-python -m ziro_cli.cli.chat_once --user alice --message "Hello"
-```
+  `ziro-once` is a separate command for single runs. It always prints that JSON line:
 
-Pin a specific agent for the run:
+  ```bash
+  ziro-once --user alice --message "Hello"
+  ziro-once --user alice --flavour research --agent researcher --message "Hello"
+  ```
 
-```bash
-python -m ziro_cli.cli.chat_once --user alice --agent researcher --message "Hello"
-```
+  These runs never open the setup or ask who you are. They use `--user` or the last user, and
+  stop with a clear message if nothing is configured.
+</Accordion>
 
-<Warning>
-Headless runs are fail-closed on human-in-the-loop gates. A tool call that would
-raise an approval prompt is auto-denied instead of hanging, so a scripted run never
-blocks waiting for a human. Plan permissions accordingly. See
-[Permissions](/guides/permissions).
-</Warning>
+<Accordion title="Useful launch flags" id="useful-launch-flags">
+  ```bash
+  ziro --user alice --flavour research    # one flavour
+  ziro --user alice --flavour development --agent architect  # start with one agent
+  ziro --user alice --thread <THREAD_ID>  # resume a conversation
+  ziro --user alice --no-tui              # plain line-by-line chat
+  ```
 
-## Useful launch flags
-
-```bash
-python -m ziro_cli.main --user alice --agent researcher    # start with a specific agent
-python -m ziro_cli.main --user alice --flavour research    # scope to a flavour
-python -m ziro_cli.main --user alice --thread <THREAD_ID>  # resume a conversation
-python -m ziro_cli.main --user alice --no-tui              # plain rich REPL instead of the TUI
-```
-
-The full flag surface is on the [CLI reference](/reference/cli).
+  All flags are on the [CLI reference](/reference/cli).
+</Accordion>
 
 ## Next steps
 
-<Columns cols={2}>
-  <Card title="Installation" icon="download" href="/installation">
-    Dependency groups, storage modes, and where Ziro keeps its state.
+<Columns cols={3}>
+  <Card title="Permissions" icon="/icons/permissions.svg" href="/guides/permissions">
+    Decide what runs without asking.
   </Card>
-  <Card title="Architecture" icon="layers" href="/concepts/architecture">
-    What actually happens between your message and the reply.
+  <Card title="Architecture" icon="/icons/architecture.svg" href="/concepts/architecture">
+    What one turn does.
   </Card>
-  <Card title="Configuration" icon="settings" href="/guides/configuration">
-    The per-agent `settings.yaml` sections and how to change behaviour.
+  <Card title="Configuration" icon="/icons/configuration.svg" href="/guides/configuration">
+    Change how an agent behaves.
   </Card>
 </Columns>
