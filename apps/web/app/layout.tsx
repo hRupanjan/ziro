@@ -76,7 +76,7 @@ const JSON_LD = JSON.stringify({
       image: `${SITE}/og.png`,
       applicationCategory: "DeveloperApplication",
       operatingSystem: "macOS, Linux, Windows",
-      softwareRequirements: "Python 3.11.9 or newer",
+      softwareRequirements: "Python 3.11.9 to 3.14",
       downloadUrl: "https://pypi.org/project/ziro/",
       softwareHelp: "https://docs.ziro-agent.com",
       license: `${REPO}/blob/master/LICENSE`,

@@ -22,7 +22,7 @@ pgvector when `DATABASE_URL` is set.
 
 ## Install
 
-The install script needs only Python 3.11.9+ and creates an isolated
+The install script needs only Python 3.11.9 to 3.14 and creates an isolated
 environment. No pipx, no uv, no admin rights.
 
 ```bash
