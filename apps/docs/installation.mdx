@@ -32,8 +32,7 @@ provider. Python 3.15 does not work yet, because some libraries Ziro needs do no
   </Tab>
   <Tab title="pipx">
     ```bash
-    pipx install --pip-args="--find-links https://test.pypi.org/simple/ziro/ \
-      --find-links https://test.pypi.org/simple/ziro-core/" ziro
+    pipx install ziro
     ```
 
     For an [optional extra](#optional-dependency-groups), end the command with
@@ -61,6 +60,7 @@ ziro
   | macOS and Linux | Windows, run as a file | What it does |
   | --- | --- | --- |
   | `--version <v>` | `-Version <v>` | Installs this version, not the latest |
+  | `--testpypi` | `-TestPyPI` | Installs a test build from TestPyPI, before its release |
   | `--uninstall` | `-Uninstall` | Removes the program and its commands. Your settings and chats stay |
   | | `-NoModifyPath` | Does not change your PATH |
   | `--help` | | Shows the options |
@@ -90,7 +90,7 @@ ziro
   4. It puts three commands on your PATH: `ziro`, `ziro-once` and `manage-agents`. They are in
      `~/.local/bin`, or in `%LOCALAPPDATA%\Programs\ziro\bin` on Windows.
 
-  Ziro itself comes from TestPyPI, and everything it needs comes from PyPI.
+  Ziro and everything it needs come from PyPI.
 
   <Visibility for="agents">
     `ZIRO_PYTHON` forces an interpreter. The environment is a plain `venv`, built in a staging
@@ -101,9 +101,10 @@ ziro
     prints the line to add if the folder is not on the PATH. Running the script again installs the
     newest release beside the old one and switches to it.
 
-    With pipx, only the project pages of `ziro` and `ziro-core` are taken from TestPyPI. With all
-    of TestPyPI as an index, anyone could upload a package with the name of a dependency and
-    replace the real one. `ziro upgrade` uses the same setup.
+    TestPyPI is used only when asked for: `--testpypi` for the scripts and `ziro upgrade`,
+    `-TestPyPI` or `ZIRO_TESTPYPI=1` on Windows. Even then only `ziro` and `ziro-core` come from
+    it. With all of TestPyPI as an index, anyone could upload a package with the name of a
+    dependency and replace the real one.
   </Visibility>
 </Accordion>
 
@@ -207,6 +208,7 @@ ziro upgrade                  # the latest version
 ziro upgrade --version 0.4.0  # a certain one
 ziro upgrade --list           # what is installed
 ziro upgrade --rollback       # back to the previous version
+ziro upgrade --testpypi       # a test build, before its release
 ```
 
 The new version is built beside the old one and used only after it was checked. A failed upgrade
@@ -216,13 +218,13 @@ leaves the version you have as it was.
   - Ziro keeps the new version and the one before it, so going back needs no download.
   - Your optional extras are not carried over. [Add them again](#optional-dependency-groups).
   - With pipx, `uv tool` or a source checkout, `ziro upgrade` runs a plain pip upgrade in place, and
-    the three options do not work.
+    `--version`, `--list` and `--rollback` do not work.
 
   <Visibility for="agents">
     Upgrades use uv, and download it into `~/.ziro/tools` when it is missing. uv links files from
     its cache, so a second version costs only the packages that changed. Without uv, Ziro uses pip,
     which copies every file and is much slower. `ZIRO_PYPI_HOST` sets the index host; the default is
-    `test.pypi.org`.
+    `pypi.org`.
   </Visibility>
 </Accordion>
 

@@ -23,6 +23,9 @@
 .PARAMETER Version
   Install a specific version instead of the latest.
 
+.PARAMETER TestPyPI
+  Try a test build from TestPyPI, before its release.
+
 .PARAMETER Uninstall
   Remove the install and its shims. Settings and data are kept.
 
@@ -31,11 +34,11 @@
 
 .NOTES
   When piped to Invoke-Expression there is no way to pass parameters, so every
-  option also reads an environment variable: ZIRO_VERSION, ZIRO_UNINSTALL,
+  option also reads an environment variable: ZIRO_VERSION, ZIRO_TESTPYPI, ZIRO_UNINSTALL,
   ZIRO_NO_MODIFY_PATH, ZIRO_HOME, ZIRO_BIN_DIR, ZIRO_INDEX_URL,
   ZIRO_EXTRA_INDEX, ZIRO_PYTHON.
 
-  ZIRO_INDEX_URL (default https://test.pypi.org/simple/) serves only ziro and
+  ZIRO_INDEX_URL (default https://pypi.org/simple/) serves only ziro and
   ziro-core: its /ziro/ and /ziro-core/ pages are passed as --find-links.
   ZIRO_EXTRA_INDEX (default https://pypi.org/simple/) is the sole index, so
   every dependency comes from it. A private mirror must be set as both.
@@ -43,6 +46,7 @@
 
 param(
     [string] $Version,
+    [switch] $TestPyPI,
     [switch] $Uninstall,
     [switch] $NoModifyPath
 )
@@ -51,12 +55,14 @@ $ErrorActionPreference = 'Stop'
 
 # Parameters win; environment variables are the fallback for the piped case.
 if (-not $Version)      { $Version = $env:ZIRO_VERSION }
+if (-not $TestPyPI)     { $TestPyPI = [bool]$env:ZIRO_TESTPYPI }
 if (-not $Uninstall)    { $Uninstall = [bool]$env:ZIRO_UNINSTALL }
 if (-not $NoModifyPath) { $NoModifyPath = [bool]$env:ZIRO_NO_MODIFY_PATH }
 
 $ZiroHome   = if ($env:ZIRO_HOME)        { $env:ZIRO_HOME }        else { Join-Path $env:USERPROFILE '.ziro' }
 $BinDir     = if ($env:ZIRO_BIN_DIR)     { $env:ZIRO_BIN_DIR }     else { Join-Path $env:LOCALAPPDATA 'Programs\ziro\bin' }
-$IndexUrl   = if ($env:ZIRO_INDEX_URL)   { $env:ZIRO_INDEX_URL }   else { 'https://test.pypi.org/simple/' }
+$IndexUrl   = if ($env:ZIRO_INDEX_URL)   { $env:ZIRO_INDEX_URL }   else { 'https://pypi.org/simple/' }
+if ($TestPyPI) { $IndexUrl = 'https://test.pypi.org/simple/' }
 $ExtraIndex = if ($env:ZIRO_EXTRA_INDEX) { $env:ZIRO_EXTRA_INDEX } else { 'https://pypi.org/simple/' }
 
 $VersionsDir = Join-Path $ZiroHome 'versions'
@@ -216,9 +222,8 @@ $spec = if ($Version) { @("ziro==$Version", "ziro-core==$Version") } else { @('z
 & $StagingPy -m pip install --upgrade --quiet --disable-pip-version-check pip
 if ($LASTEXITCODE -ne 0) { Write-Warn "could not upgrade pip in the environment; continuing" }
 
-# TestPyPI does not mirror third-party dependencies, so prod PyPI is the only
-# index and TestPyPI contributes just our two project pages. Adding it as a full
-# index would let anyone who squats a dependency name there (TestPyPI uploads
+# ZIRO_INDEX_URL contributes just our two project pages, never a full index: with
+# -TestPyPI that would let anyone who squats a dependency name there (TestPyPI uploads
 # are unreviewed) win the resolve with a higher version. This matches what
 # `ziro upgrade` does (ziro_cli/cli/upgrade.py).
 $own = $IndexUrl.TrimEnd('/')

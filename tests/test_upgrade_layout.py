@@ -304,3 +304,28 @@ def test_installers_and_packages_agree_on_python_versions() -> None:
     ps1 = (public / "install.ps1").read_text(encoding="utf-8")
     assert "(3, 11, 9) <= sys.version_info < (3, 15)" in sh
     assert "(3,11,9) <= sys.version_info < (3,15)" in ps1
+
+
+@pytest.mark.parametrize(("argv", "host"), [([], "pypi.org"), (["--testpypi"], "test.pypi.org")])
+def test_testpypi_is_used_only_when_asked(
+    home: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], host: str
+) -> None:
+    monkeypatch.setattr(upgrade, "PYPI_HOST", upgrade.PYPI_HOST)  # restored after the test
+    monkeypatch.setattr(upgrade, "_is_managed", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr(upgrade, "fetch_latest_version", lambda h: asked.append(h))
+    with pytest.raises(SystemExit):
+        upgrade.main(argv)
+    assert asked == [host]
+    assert any("test.pypi.org" in a for a in upgrade._index_args()) == bool(argv)
+
+
+def test_installers_default_to_pypi() -> None:
+    public = Path(__file__).resolve().parents[1] / "apps" / "web" / "public"
+    sh = (public / "install.sh").read_text(encoding="utf-8")
+    ps1 = (public / "install.ps1").read_text(encoding="utf-8")
+    assert "${ZIRO_INDEX_URL:-https://pypi.org/simple/}" in sh
+    assert "else { 'https://pypi.org/simple/' }" in ps1
+    # the only place either names TestPyPI is behind its flag
+    assert [line.strip()[:11] for line in sh.splitlines() if "test.pypi.org" in line] == ["--testpypi)"]
+    assert [line[:14] for line in ps1.splitlines() if "test.pypi.org" in line] == ["if ($TestPyPI)"]

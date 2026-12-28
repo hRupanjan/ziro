@@ -85,6 +85,9 @@ def test_upgrade_argv_targets_shared_index(monkeypatch):
     argv = upgrade.upgrade_argv()
     assert argv[:5] == [__import__("sys").executable, "-m", "pip", "install", "--upgrade"]
     assert argv[-1] == "ziro"
+    # Plain PyPI unless asked: a test build must never reach a normal upgrade.
+    assert uc.PYPI_HOST == "pypi.org"
+    assert not any("test.pypi.org" in a for a in argv)
     # test.pypi host → prod PyPI is the ONLY index; TestPyPI may serve just our
     # own project pages, so a squatted dependency there can never be resolved.
     monkeypatch.setattr(upgrade, "PYPI_HOST", "test.pypi.org")

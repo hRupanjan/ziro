@@ -22,18 +22,18 @@
 #   ZIRO_HOME         install root            (default ~/.ziro)
 #   ZIRO_BIN_DIR      where the shim goes     (default ~/.local/bin)
 #   ZIRO_VERSION      pin a version           (default: latest)
-#   ZIRO_INDEX_URL    serves ziro + ziro-core (default https://test.pypi.org/simple/)
+#   ZIRO_INDEX_URL    serves ziro + ziro-core (default https://pypi.org/simple/)
 #   ZIRO_EXTRA_INDEX  serves every dependency (default https://pypi.org/simple/)
 #                     A private mirror must be set as both.
 #   ZIRO_PYTHON       force a specific python interpreter
 #
-# Flags: --uninstall, --version <v>, --help
+# Flags: --uninstall, --version <v>, --testpypi, --help
 
 set -euo pipefail
 
 ZIRO_HOME="${ZIRO_HOME:-$HOME/.ziro}"
 ZIRO_BIN_DIR="${ZIRO_BIN_DIR:-$HOME/.local/bin}"
-ZIRO_INDEX_URL="${ZIRO_INDEX_URL:-https://test.pypi.org/simple/}"
+ZIRO_INDEX_URL="${ZIRO_INDEX_URL:-https://pypi.org/simple/}"
 ZIRO_EXTRA_INDEX="${ZIRO_EXTRA_INDEX:-https://pypi.org/simple/}"
 ZIRO_VERSION="${ZIRO_VERSION:-}"
 
@@ -68,6 +68,7 @@ Ziro installer
 
   install.sh                 install or upgrade ziro
   install.sh --version 0.2.5 install a specific version
+  install.sh --testpypi      try a test build from TestPyPI, before its release
   install.sh --uninstall     remove the install and its shims
   install.sh --help          this message
 
@@ -180,6 +181,7 @@ main() {
     case "$1" in
       --uninstall) uninstall; exit 0 ;;
       --version)   ZIRO_VERSION="${2:-}"; [ -n "$ZIRO_VERSION" ] || die "--version needs a value"; shift 2 ;;
+      --testpypi)  ZIRO_INDEX_URL="https://test.pypi.org/simple/"; shift ;;
       --help|-h)   usage; exit 0 ;;
       *)           die "unknown option: $1  (try --help)" ;;
     esac
@@ -221,9 +223,8 @@ main() {
   "$spy" -m pip install --upgrade --quiet --disable-pip-version-check pip \
     || warn "could not upgrade pip in the environment; continuing"
 
-  # TestPyPI does not mirror third-party dependencies, so prod PyPI is the only
-  # index and TestPyPI contributes just our two project pages. Adding it as a
-  # full index would let anyone who squats a dependency name there (TestPyPI
+  # ZIRO_INDEX_URL contributes just our two project pages, never a full index:
+  # with --testpypi that would let anyone who squats a dependency name there (TestPyPI
   # uploads are unreviewed) win the resolve with a higher version. This matches
   # what `ziro upgrade` does (ziro_cli/cli/upgrade.py).
   local own="${ZIRO_INDEX_URL%/}"

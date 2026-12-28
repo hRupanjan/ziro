@@ -37,6 +37,7 @@ USAGE = """\
 Usage: ziro upgrade [options]
 
   --version <v>   install a specific version instead of the latest
+  --testpypi      take ziro from TestPyPI, to try a build before its release
   --rollback      go back to the previously installed version
   --list          show the installed versions and which one is live
   --help          this message
@@ -53,7 +54,7 @@ def _index_args() -> list[str]:
     """Extra pip/uv arguments for the release index the update check watches."""
     if PYPI_HOST == "pypi.org":
         return []
-    # A non-prod host (TestPyPI by default) does not mirror third-party deps,
+    # A non-prod host (--testpypi) does not mirror third-party deps,
     # so prod PyPI stays the only index and the release host contributes just
     # our own project pages. Adding it as a full index instead would let anyone
     # who squats a dependency name there (TestPyPI uploads are unreviewed) win
@@ -323,7 +324,7 @@ def _rollback() -> int:
 
 
 def _install(version: str | None) -> int:
-    target = version or fetch_latest_version()
+    target = version or fetch_latest_version(PYPI_HOST)
     if not target:
         print(f"Could not reach {PYPI_HOST} to find the latest version.", file=sys.stderr)
         return 1
@@ -367,6 +368,7 @@ def _install(version: str | None) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
+    global PYPI_HOST
     args = list(sys.argv[1:] if argv is None else argv)
     version: str | None = None
     action = "install"
@@ -377,6 +379,8 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(0)
         elif arg == "--rollback":
             action = "rollback"
+        elif arg == "--testpypi":
+            PYPI_HOST = "test.pypi.org"
         elif arg == "--list":
             action = "list"
         elif arg == "--version":

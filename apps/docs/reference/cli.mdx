@@ -32,7 +32,7 @@ ziro -p "summarize today's notes"   # answer and exit
 | `ziro config copy-chats` | Copy this project's chats from the other place, the project folder or your home, to the one in use. Option: `--yes`. See [Where state lives](/installation#where-state-lives) |
 | `ziro migrate-config` | Put an agent's older split files into one `settings.yaml`. Options: `--path <dir>`, `--dry-run`, `--delete`. See [Configuration](/guides/configuration#migrating-split-files) |
 | `ziro schema` | Write the JSON schemas of the settings files. Needs one option: `--out <dir>`, or `--write` or `--check` in a source checkout |
-| `ziro upgrade` | Install the newest version. Options: `--version <v>`, `--list`, `--rollback`. They need an install made by the [install script](/installation#upgrade) |
+| `ziro upgrade` | Install the newest version. Options: `--version <v>`, `--testpypi`, `--list`, `--rollback`. All but `--testpypi` need an install made by the [install script](/installation#upgrade) |
 
 `ziro setup` and `ziro flavour` also take the flags below, for example `ziro setup --theme nord`.
 
