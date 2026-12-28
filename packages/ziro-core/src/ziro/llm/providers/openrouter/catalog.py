@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -155,6 +156,11 @@ def _read_disk_catalog() -> dict[str, ModelSpec] | None:
         return None
     if (time.time() - mtime) > _CATALOG_TTL_S:
         return None  # stale → refetch
+    return _load_disk_catalog()
+
+
+def _load_disk_catalog() -> dict[str, ModelSpec] | None:
+    """The disk-cached catalog whatever its age, or None when there is none to read."""
     try:
         raw = json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
         return {mid: _spec_from_dict(d) for mid, d in raw.items()}
@@ -173,16 +179,28 @@ def _write_disk_catalog(catalog: dict[str, ModelSpec]) -> None:
         logger.debug("model catalog cache write failed: {}", exc)
 
 
+def _refresh_catalog() -> None:
+    global _CATALOG
+    fresh = _fetch_catalog()
+    if fresh:  # only persist a non-empty fetch (don't cache an outage)
+        _CATALOG = fresh
+        _write_disk_catalog(fresh)
+
+
 def _catalog() -> dict[str, ModelSpec]:
     global _CATALOG
     if _CATALOG is None:
         disk = _read_disk_catalog()
         if disk is not None:
             _CATALOG = disk
+        elif stale := _load_disk_catalog():
+            # A build or a model switch waits for this lookup, so yesterday's list answers now and today's
+            # replaces it when it arrives. Offline, the old list stays: better than knowing no model at all.
+            _CATALOG = stale
+            threading.Thread(target=_refresh_catalog, daemon=True, name="ziro-model-catalog").start()
         else:
-            _CATALOG = _fetch_catalog()
-            if _CATALOG:  # only persist a non-empty fetch (don't cache an outage)
-                _write_disk_catalog(_CATALOG)
+            _CATALOG = {}
+            _refresh_catalog()
     return _CATALOG
 
 
