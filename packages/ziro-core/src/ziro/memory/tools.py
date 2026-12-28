@@ -44,6 +44,9 @@ if TYPE_CHECKING:
     from ziro.sources import ProfileLike
 
 PROVIDER_TIMEOUT_S: float = 5.0
+# ziro's own provider loads the embedding model on first use, and a new install
+# downloads it then (about 90 MB).
+MODEL_LOAD_TIMEOUT_S: float = 120.0
 
 
 class _DefaultProfile:
@@ -66,12 +69,25 @@ def find_scope(qid: str, scopes: list[Scope]) -> Scope | None:
     return next((scope for scope in scopes if scope.kind == kind), None)
 
 
+def _model_pending(fn: Callable[..., object]) -> bool:
+    """True when ``fn`` is ziro's own provider and its embedding model is not loaded yet."""
+    from ziro.core.embeddings import EmbState, get_provider
+
+    method = fn.func if isinstance(fn, partial) else fn
+    return isinstance(getattr(method, "__self__", None), ZiroMemoryProvider) and get_provider().state in (
+        EmbState.COLD, EmbState.WARMING)
+
+
 async def _invoke(fn: Callable[..., object], *args: object) -> object:
     """One provider call under the tool timeout (sync providers run off-loop)."""
+    timeout = MODEL_LOAD_TIMEOUT_S if _model_pending(fn) else PROVIDER_TIMEOUT_S
     try:
-        return await asyncio.wait_for(call(fn, *args), PROVIDER_TIMEOUT_S)
+        return await asyncio.wait_for(call(fn, *args), timeout)
     except Exception as exc:  # noqa: BLE001 - any provider failure is a tool error
-        logger.warning("memory provider call failed: {}", exc)
+        logger.warning("memory provider call failed: {!r}", exc)
+        if isinstance(exc, TimeoutError) and _model_pending(fn):
+            raise RuntimeError("memory is still downloading its search model (about 90 MB, once); "
+                               "try again in a few minutes") from exc
         raise RuntimeError("memory provider failed") from exc
 
 
