@@ -17,7 +17,6 @@ dev = [
     "pytest-xdist>=3.8,<4",
 ]
 evals = [
-    "chromadb>=1.5.9",
     "deepeval>=4.0",
     "typesafe-sdk>=0.7,<0.8",
 ]
