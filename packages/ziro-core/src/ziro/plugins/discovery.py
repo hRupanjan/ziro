@@ -1349,7 +1349,8 @@ def enabled_plugin_hook_specs(*, headless: bool = False) -> list[HookSpec]:
         base = _plugin_dir(p)
         if base is None:
             continue
-        if not trust.plugin_dangerous_allowed(p.id, base, headless=headless, entry=p.trust_entry):
+        # ``cc.plugin_may_run`` checks the trust again, in full, before each hook runs
+        if not trust.plugin_dangerous_allowed(p.id, base, headless=headless, entry=p.trust_entry, rechecked_at_run=True):
             continue  # untrusted third-party code → inert
         for i, comp in enumerate(c for c in p.components if c.kind == "hook"):
             payload = comp.payload

@@ -133,7 +133,7 @@ def test_the_walk_never_lists_node_modules_and_an_unreadable_dir_in_it_is_harmle
     (d / "node_modules" / "pkg" / "index.js").write_text("x", encoding="utf-8")
     deep.chmod(0)
     try:
-        listed = [r.as_posix() for _f, r in trust._iter_plugin_entries(d.resolve(), prune=True)]
+        listed = [r for _e, r, _linked in trust._iter_plugin_entries(d.resolve(), prune=True)]
         assert "node_modules" in listed and not any(p.startswith("node_modules/") for p in listed)
         assert trust._unreadable_dirs(d.resolve()) == []
         consent_ledger("local/p", d)           # a staged install holds Ziro's own node_modules
@@ -149,6 +149,7 @@ def test_the_pruned_walk_keeps_the_order_and_the_hash(plugin_env):
         (d / f).parent.mkdir(parents=True, exist_ok=True)
         (d / f).write_text("1", encoding="utf-8")
     base = d.resolve()
-    assert [(f, r) for f, r in trust._iter_plugin_entries(base)] == [(f, f.relative_to(base)) for f in sorted(base.rglob("*"))]
-    pruned = [r.as_posix() for _f, r in trust._iter_plugin_entries(base, prune=True)]
+    assert [(e.path, r) for e, r, _linked in trust._iter_plugin_entries(base)] == [
+        (str(f), f.relative_to(base).as_posix()) for f in sorted(base.rglob("*"))]
+    pruned = [r for _e, r, _linked in trust._iter_plugin_entries(base, prune=True)]
     assert ".mcpb-cache/downloads/d.zip" in pruned and ".mcpb-cache/ex/e" not in pruned and ".git/HEAD" not in pruned

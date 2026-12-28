@@ -798,6 +798,7 @@ def _project_only(profile: AgentProfile) -> bool:
     return bool(dirs) and all(_is_within(d, untrusted) for d in dirs)
 
 
+@one_trust_pass()
 def all_agent_profiles() -> list[AgentProfile]:
     """Every agent across all config layers (project → user → bundled), regardless
     of its enabled flag. A higher layer's ``<id>`` shadows a lower one; a project
@@ -821,6 +822,7 @@ def all_agent_profiles() -> list[AgentProfile]:
     return [_build_layered_profile(aid) for aid in ordered_ids]
 
 
+@one_trust_pass()
 def list_agent_profiles(
     include_disabled: bool = False, flavour: str | None = None
 ) -> list[AgentProfile]:
@@ -839,6 +841,7 @@ def list_agent_profiles(
     return profiles
 
 
+@one_trust_pass()
 def get_agent_profile(agent_id: str | None) -> AgentProfile:
     """Resolve a profile by **id or meta.yaml name**, ignoring the enabled flag.
 

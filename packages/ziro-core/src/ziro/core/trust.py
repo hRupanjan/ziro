@@ -394,16 +394,7 @@ def _resolve(path: Path) -> Path | None:
         return None
 
 
-def _inside(base: Path, path: Path) -> bool:
-    """True when ``path`` really lives inside ``base``.
-
-    A plugin tree may hold a symlink that points outside it. The hash covers
-    plugin content only, so such a file is skipped instead of being read."""
-    resolved = _resolve(path)
-    return resolved is not None and resolved.is_relative_to(base)
-
-
-def _hash_excluded(rel: Path) -> bool:
+def _hash_excluded(rel: str) -> bool:
     """True when the current algorithm skips this file.
 
     The excluded directory names are skipped at the ROOT of the plugin tree
@@ -411,31 +402,26 @@ def _hash_excluded(rel: Path) -> bool:
     content. A nested ``.git``, ``.mcpb-cache`` or ``node_modules`` is plugin
     content too: a plugin's ``bin/`` can reach into it, and the consent has to
     cover every executable the PATH can offer (D53)."""
-    if not rel.parts:
-        return False
-    if rel.parts[: len(HASH_INCLUDED_PATHS)] == HASH_INCLUDED_PATHS:
-        return False
-    return rel.parts[0] in HASH_EXCLUDED_DIRS
+    parts = tuple(rel.split("/"))
+    return parts[0] in HASH_EXCLUDED_DIRS and parts[: len(HASH_INCLUDED_PATHS)] != HASH_INCLUDED_PATHS
 
 
-def _algo2_excluded(rel: Path) -> bool:
+def _algo2_excluded(rel: str) -> bool:
     """True when ALGORITHM 2 skipped this file: the excluded names were skipped
     at ANY depth back then.
 
     The gap between the two rules is what makes an algorithm 2 record stale: a
     file under a nested excluded directory was never covered by that consent,
     so the current algorithm hashes it and the old hash does not match."""
-    if not rel.parts:
-        return False
-    if rel.parts[: len(HASH_INCLUDED_PATHS)] == HASH_INCLUDED_PATHS:
-        return False
-    return any(part in HASH_EXCLUDED_DIRS for part in rel.parts)
+    parts = tuple(rel.split("/"))
+    return not HASH_EXCLUDED_DIRS.isdisjoint(parts) and parts[: len(HASH_INCLUDED_PATHS)] != HASH_INCLUDED_PATHS
 
 
-def _read_bytes(path: Path) -> bytes | None:
+def _read_bytes(path: str) -> bytes | None:
     """The file's bytes, or None when it cannot be read (unreadable, symlink loop)."""
     try:
-        return path.read_bytes()
+        with open(path, "rb") as f:
+            return f.read()
     except (OSError, ValueError, RuntimeError):
         return None
 
@@ -472,20 +458,21 @@ def _update_hash(h: _Hasher, rel: str, data: bytes | None, *, tag: bytes = b"F")
         h.update(b"D" + len(data).to_bytes(8, "big") + data)
 
 
-def _pruned_children(rel: Path, entries: list[os.DirEntry[str]]) -> list[os.DirEntry[str]]:
+def _pruned_children(rel: str, entries: list[os.DirEntry[str]]) -> list[os.DirEntry[str]]:
     """The children the current algorithm hashes: under an excluded directory at the ROOT of the tree
     nothing is entered (a 20k-file ``node_modules`` costs seconds to list), but the bundle cache's
     download folder."""
-    if not rel.parts:
-        return entries
-    if len(rel.parts) == 1 and rel.parts[0] in HASH_EXCLUDED_DIRS:
-        return [e for e in entries if rel.parts[0] == HASH_INCLUDED_PATHS[0] and e.name == HASH_INCLUDED_PATHS[1]]
+    if rel in HASH_EXCLUDED_DIRS:
+        return [e for e in entries if rel == HASH_INCLUDED_PATHS[0] and e.name == HASH_INCLUDED_PATHS[1]]
     return entries
 
 
-def _iter_plugin_entries(base: Path, *, prune: bool = False) -> Iterator[tuple[Path, Path]]:
-    """Every entry under ``base`` with its path relative to ``base``, in path order (a directory's
-    content follows the directory, the order ``sorted(base.rglob("*"))`` gave).
+def _iter_plugin_entries(base: Path, *, prune: bool = False) -> Iterator[tuple[os.DirEntry[str], str, bool]]:
+    """Every entry under ``base`` with its posix path relative to ``base``, in path order (a directory's
+    content follows the directory, the order ``sorted(base.rglob("*"))`` gave), and whether a link leads to it.
+
+    Below a resolved ``base`` only a link (a symlink, or a Windows junction, which IS descended into before
+    Python 3.12) can lead out of the tree, so an entry without one never needs its path resolved.
 
     Symlinked directories are not descended into (the walk the previous
     algorithm made). ``prune`` leaves the excluded root directories unlisted
@@ -493,36 +480,30 @@ def _iter_plugin_entries(base: Path, *, prune: bool = False) -> Iterator[tuple[P
     if not base.is_dir():
         return
 
-    def children(directory: Path) -> Iterator[os.DirEntry[str]]:
+    def children(directory: str, rel: str) -> Iterator[os.DirEntry[str]]:
         try:
             with os.scandir(directory) as it:
                 entries = sorted(it, key=lambda e: e.name.lower() if os.name == "nt" else e.name)
         except OSError:  # a directory the walk cannot enter (see _unreadable_dirs)
             return iter(())
-        return iter(_pruned_children(directory.relative_to(base), entries) if prune else entries)
+        return iter(_pruned_children(rel, entries) if prune else entries)
 
-    stack = [children(base)]
+    stack = [(children(str(base), ""), "", False)]
     while stack:
-        entry = next(stack[-1], None)
+        siblings, parent, under_link = stack[-1]
+        entry = next(siblings, None)
         if entry is None:
             stack.pop()
             continue
-        path = Path(entry.path)
-        yield path, path.relative_to(base)
+        rel = f"{parent}/{entry.name}" if parent else entry.name
+        linked = under_link or is_link(entry)
+        yield entry, rel, linked
         try:
             descend = entry.is_dir(follow_symlinks=False)
         except OSError:
             descend = False
         if descend:
-            stack.append(children(path))
-
-
-def _relative_posix(path: Path, base: Path) -> str:
-    """The path relative to ``base`` (the absolute one when it is outside)."""
-    try:
-        return path.relative_to(base).as_posix()
-    except ValueError:  # pragma: no cover - the walk never leaves base
-        return path.as_posix()
+            stack.append((children(entry.path, rel), rel, linked))
 
 
 def _unreadable_dirs(base: Path) -> list[str]:
@@ -536,21 +517,22 @@ def _unreadable_dirs(base: Path) -> list[str]:
     found: list[str] = []
     if not base.is_dir():
         return found
-    stack: list[Path] = [base]
+    stack = [(str(base), "")]
     while stack:
-        current = stack.pop()
+        current, parent = stack.pop()
         try:
             with os.scandir(current) as it:
-                entries = sorted(it, key=lambda entry: entry.name)
+                entries = list(it)
         except OSError:
-            found.append(_relative_posix(current, base))
+            found.append(parent or ".")
             continue
-        for entry in _pruned_children(current.relative_to(base), entries):
+        for entry in _pruned_children(parent, entries):
+            rel = f"{parent}/{entry.name}" if parent else entry.name
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    stack.append(Path(entry.path))
+                    stack.append((entry.path, rel))
             except OSError:
-                found.append(_relative_posix(Path(entry.path), base))
+                found.append(rel)
     return sorted(found)
 
 
@@ -591,35 +573,35 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool, framed: bool = True) -> 
     out_of_tree = False
     algo2_gap = False
     fold = _update_hash if framed else _update_hash_unframed
-    for f, rel in _iter_plugin_entries(base, prune=not read_all):
-        if f.is_symlink():
-            resolved = _resolve(f)
-            if resolved is not None and not resolved.is_relative_to(base):
+    for entry, rel, linked in _iter_plugin_entries(base, prune=not read_all):
+        outside = False
+        if linked:
+            resolved = _resolve(Path(entry.path))
+            outside = resolved is None or not resolved.is_relative_to(base)
+            if resolved is not None and outside and entry.is_symlink():
                 out_of_tree = True
                 if framed:
                     # The target lives outside the tree, so its bytes cannot be hashed. The link text is:
                     # a tree that holds such a link never matches a record of a tree that did not.
                     try:
-                        target: bytes | None = os.readlink(f).encode("utf-8", "surrogateescape")
+                        target: bytes | None = os.readlink(entry.path).encode("utf-8", "surrogateescape")
                     except OSError:
                         target = None
-                    _update_hash(current, rel.as_posix(), target, tag=b"O")
-        if not f.is_file():
+                    _update_hash(current, rel, target, tag=b"O")
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:  # a symlink loop, or a target that cannot be reached
             continue
-        outside = not _inside(base, f)
         excluded = _hash_excluded(rel)
         if not excluded and _algo2_excluded(rel):
             algo2_gap = True
+        data = _read_bytes(entry.path) if read_all or not (outside or excluded) else None
         if read_all:
-            data = _read_bytes(f)
-            _update_hash_unframed(legacy, rel.as_posix(), data)
-        elif outside or excluded:
-            data = None
-        else:
-            data = _read_bytes(f)
+            _update_hash_unframed(legacy, rel, data)
         if excluded or outside:
             continue
-        fold(current, rel.as_posix(), data)
+        fold(current, rel, data)
     for hidden in _unreadable_dirs(base):
         if framed:
             _update_hash(current, hidden, None, tag=b"X")
@@ -711,16 +693,16 @@ def tree_signature_state(plugin_dir: Path) -> TreeSignature:
     cache (see the note above). Never raises."""
     base = Path(plugin_dir).resolve()
     h = hashlib.sha256()
-    stack: list[Path] = [base]
+    stack: list[tuple[Path, str]] = [(base, "")]
     count = 0
     reliable = True
     while stack:
-        current = stack.pop()
+        current, parent = stack.pop()
         try:
             with os.scandir(current) as it:
                 entries = sorted(it, key=lambda entry: entry.name)
         except OSError:
-            h.update(f"!unreadable:{_relative_posix(current, base)}\0".encode("utf-8"))
+            h.update(f"!unreadable:{parent}\0".encode("utf-8"))
             continue
         # The directory itself: its mtime moves when an entry is added, removed
         # or renamed (the cheap detector of a change in the tree's shape).
@@ -730,7 +712,7 @@ def tree_signature_state(plugin_dir: Path) -> TreeSignature:
             dst = None
         if dst is not None:
             h.update(b"dir\0")
-            h.update(_relative_posix(current, base).encode("utf-8"))
+            h.update(parent.encode("utf-8"))
             h.update(b"\0")
             h.update(str(dst.st_mtime_ns).encode())
             h.update(b"\0")
@@ -752,18 +734,19 @@ def tree_signature_state(plugin_dir: Path) -> TreeSignature:
                     if entry.name == HASH_INCLUDED_PATHS[0]:
                         downloads = Path(entry.path) / HASH_INCLUDED_PATHS[1]
                         if downloads.is_dir() and not downloads.is_symlink() and not Path(entry.path).is_symlink():
-                            stack.append(downloads)
+                            stack.append((downloads, "/".join(HASH_INCLUDED_PATHS)))
                     continue
                 kept.append(entry)
             entries = kept
         for entry in entries:
             path = Path(entry.path)
+            rel = f"{parent}/{entry.name}" if parent else entry.name
             try:
                 st = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
             count += 1
-            h.update(_relative_posix(path, base).encode("utf-8"))
+            h.update(rel.encode("utf-8"))
             h.update(b"\0")
             h.update(str(st.st_mtime_ns).encode())
             h.update(b"\0")
@@ -814,7 +797,7 @@ def tree_signature_state(plugin_dir: Path) -> TreeSignature:
             if is_dir:
                 # a symlinked directory is not descended into (the hash walk does
                 # not descend into one either)
-                stack.append(path)
+                stack.append((path, rel))
     # The file count: a file that is added and removed between two walks
     # leaves the tree with the same paths, so the count is part of the shape.
     h.update(f"count:{count}\0".encode("utf-8"))
@@ -974,7 +957,8 @@ def unhashed_root_content(plugin_id: str, plugin_dir: Path) -> list[str]:
     return sorted(found)
 
 
-def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None) -> bool:
+def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None, *,
+                      rechecked_at_run: bool = False) -> bool:
     """True only if ``plugin_id`` was explicitly trusted **and** its trust hash
     still matches what was trusted (any edit since → untrusted until re-consented).
 
@@ -989,13 +973,18 @@ def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, obje
 
     The verdict is CACHED (see the note above): the tree is hashed again only
     when it changed, so a hot path (the output style on every model call, the
-    ``bin/`` set on every shell call) never re-hashes an unchanged tree."""
+    ``bin/`` set on every shell call) never re-hashes an unchanged tree.
+
+    ``rechecked_at_run`` is for a caller that only LISTS code: it promises that this check runs again,
+    without the flag, right before anything of the plugin runs. Such a caller may reuse a "trusted"
+    verdict on a platform whose signature is only a hint (Windows), where every other check hashes
+    the whole tree each time."""
     rec = _load().get("plugins", {}).get(plugin_id)
     if not isinstance(rec, dict) or unhashed_root_content(plugin_id, plugin_dir):
         return False
     signature = tree_signature_state(Path(plugin_dir))
     key = _verdict_key(plugin_id, plugin_dir, entry, rec, persona=False, signature=signature)
-    cached = _cached_verdict(key, reliable=signature.reliable)
+    cached = _cached_verdict(key, reliable=signature.reliable or rechecked_at_run)
     if cached is not None:
         return cached
     if _is_legacy_record(rec):
@@ -1240,7 +1229,7 @@ def revoke_plugin_persona_consent(plugin_id: str) -> None:
 
 def plugin_dangerous_allowed(
     plugin_id: str, plugin_dir: Path, *, headless: bool = False,
-    entry: Mapping[str, object] | None = None,
+    entry: Mapping[str, object] | None = None, rechecked_at_run: bool = False,
 ) -> bool:
     """Whether a plugin's DANGEROUS components (shell_exec / process_spawn /
     permission_widen grants) may activate. Requires an unbroken trust record, and
@@ -1253,4 +1242,4 @@ def plugin_dangerous_allowed(
     helper serves every caller."""
     if headless or _strict_security():
         return False
-    return is_plugin_trusted(plugin_id, plugin_dir, entry)
+    return is_plugin_trusted(plugin_id, plugin_dir, entry, rechecked_at_run=rechecked_at_run)
