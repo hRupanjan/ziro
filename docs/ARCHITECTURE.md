@@ -100,7 +100,7 @@ flowchart TB
     model -- "answer" --> guard["Output guard"]
     guard --> show["Reply shown, thread indexed and titled"]
     show --> ready
-    guard -. "background" .-> learn["Memories extracted to the store"]
+    guard -. "background" .-> learn["Memories extracted and tidied up<br/>(nobody waits for these model calls)"]
 
     turn -. "every graph step is saved" .-> cp[("Checkpointer<br/>one history per thread_id")]
     load -. "reads" .-> cp
@@ -308,7 +308,7 @@ project memory are off by default.
 flowchart LR
     m["/model, /think,<br/>provider"] --> light["_rebuild_graph()<br/>new model client + graph"]
     t["/thread, resume"] -- "only if the model differs" --> light
-    a["/agent"] --> full["_rebuild()<br/>new tools, plugins and MCP<br/>connections, then the graph"]
+    a["/agent"] --> full["_rebuild()<br/>new tools and plugins, McpManager.rebind()<br/>(shared servers stay connected), then the graph"]
     full --> wire
     light --> wire["_wire_graph()<br/>hooks, subagents, build_graph()"]
     wire --> pass
@@ -326,6 +326,11 @@ settings read asks whether the project folder is trusted, and an answer means
 reading the whole project `.ziro`, so one rebuild proves it once. The home
 folder is never a trusted project: its `.ziro` is the user root, which holds
 the installed versions of ziro.
+
+Plugins have their own trust check, which hashes the plugin folder. Building the
+hook list may reuse the last answer while the folder's names, sizes and dates
+are the same; right before a hook runs the check is made again, and on Windows
+(where dates can be forged) that one always reads the whole folder.
 
 ## 4. Plugins (`ziro/plugins/`)
 

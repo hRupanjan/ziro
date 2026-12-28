@@ -165,3 +165,34 @@ def test_an_agent_file_is_parsed_once_and_never_shared(monkeypatch):
     assert safe_yaml.safe_load(text)["a"] == [1, 2]
     assert safe_yaml._parsed.cache_info().misses == 1
     assert safe_yaml.safe_load(text + "b: 1\n")["b"] == 1
+
+
+# --- plugin hooks ----------------------------------------------------------------------------------
+
+
+def test_only_plugins_with_hooks_are_checked_when_hooks_are_listed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from ziro.plugins import discovery
+
+    def plugin(name: str, *kinds: str):
+        return SimpleNamespace(id=f"m/{name}", trust_entry=None,
+                               components=[SimpleNamespace(kind=k, payload={}) for k in kinds])
+
+    asked: list[str] = []
+    monkeypatch.setattr(discovery, "_surface_plugins", lambda: [plugin("a", "skill"), plugin("b", "skill", "hook")])
+    monkeypatch.setattr(discovery, "_plugin_dir", lambda _p: tmp_path)
+    monkeypatch.setattr(trust, "plugin_dangerous_allowed", lambda id_, *_a, **_k: asked.append(id_) or False)
+    assert discovery.enabled_plugin_hook_specs() == []
+    assert asked == ["m/b"]
+
+
+def test_a_choice_for_this_folder_still_wins(tmp_path):
+    from types import SimpleNamespace
+
+    from ziro.plugins import discovery
+
+    p = SimpleNamespace(id="m/a", source=SimpleNamespace(locator=str(tmp_path)))
+    assert discovery._recorded_choice(p, {}, {}) is None
+    assert discovery._recorded_choice(p, {"m/a": True}, {}) is True
+    assert discovery._recorded_choice(p, {"m/a": True, f"m/a#{tmp_path.resolve()}": False}, {}) is False

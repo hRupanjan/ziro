@@ -21,6 +21,7 @@ import re
 import threading
 import time
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -153,7 +154,8 @@ def _recorded_choice(p: Plugin, state: Mapping[str, bool], cc: Mapping[str, bool
     an "off" does."""
     from ziro.plugins.cc_settings import cc_key
 
-    if (here := state.get(_folder_key(p))) is not None:
+    # Every hook run asks this for every plugin, and resolving 30 folders each time shows: look for a key first.
+    if any(key.startswith(p.id) for key in state) and (here := state.get(_folder_key(p))) is not None:
         return here
     by_id = state.get(p.id, cc.get(cc_key(p.id)))
     return None if by_id and _is_untrusted(p) else by_id
@@ -1344,13 +1346,20 @@ def enabled_plugin_hook_specs(*, headless: bool = False) -> list[HookSpec]:
     required regardless of activation."""
     from ziro.core import trust
 
-    out: list[HookSpec] = []
-    for p in _surface_plugins():
-        base = _plugin_dir(p)
-        if base is None:
-            continue
+    def allowed(found: tuple[Plugin, Path]) -> bool:
+        p, base = found
         # ``cc.plugin_may_run`` checks the trust again, in full, before each hook runs
-        if not trust.plugin_dangerous_allowed(p.id, base, headless=headless, entry=p.trust_entry, rechecked_at_run=True):
+        return trust.plugin_dangerous_allowed(p.id, base, headless=headless, entry=p.trust_entry, rechecked_at_run=True)
+
+    out: list[HookSpec] = []
+    located = [(p, base) for p in _surface_plugins()
+               if any(c.kind == "hook" for c in p.components) and (base := _plugin_dir(p)) is not None]
+    # The first check of a process reads every file of every plugin. Opening a file is slow where a virus
+    # scanner looks at it, and hashing and reading both release the GIL.
+    with ThreadPoolExecutor(4, thread_name_prefix="ziro-trust") as pool:
+        verdicts = list(pool.map(allowed, located))
+    for (p, base), trusted in zip(located, verdicts):
+        if not trusted:
             continue  # untrusted third-party code → inert
         for i, comp in enumerate(c for c in p.components if c.kind == "hook"):
             payload = comp.payload

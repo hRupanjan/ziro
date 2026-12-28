@@ -357,6 +357,11 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   project every `is_trusted` hashes the whole `.ziro`, and every settings section read asks for it (a model switch asked
   85 times), so a SYNC function that reads many sections is decorated with `trust.one_trust_pass()` (graph build,
   registry build, plugin discovery). Never keep a verdict across passes: an edited config must revoke trust.
+  A PLUGIN verdict is cached by tree signature, but on Windows a "trusted" one is never served from the cache, so every
+  `plugin_dangerous_allowed` there reads the whole plugin (cc.plugin_may_run does it per hook run, on purpose). To see
+  that cost on Linux, patch `trust._change_stamp_ns` to return `None`. Only the hook LISTING passes `rechecked_at_run`.
+- **`/agent` keeps MCP servers** whose config and environment are unchanged (`McpManager.rebind`); do not go back to
+  `aclose()` plus a new manager, the next turn waits for every server to come back.
 - **Background**: poll (`spawn_subagent(background=True)`→handle, `read_subagent`/`kill_subagent`) plus
   push (`on_subagent_done` sink → `TurnRunner._emit_subagent_done` → TUI `SubagentDone` notice;
   `auto_reinvoke` on ⇒ event-driven turn fires unprompted). Headless→blocking (see Background execution).
@@ -457,7 +462,7 @@ pinned, so a long single turn compacts its own earlier rounds). If the whole req
 orphan-safe split, folds the dropped span into a **running summary** (rides in the system prompt via
 `AgentState.running_summary`, survives trim + `--thread` resume), emits `RemoveMessage`. `keep_recent_min`
 always kept verbatim. Budget math is model-aware via the OpenRouter catalog
-(`ziro/llm/providers/openrouter/catalog.py`, disk-cached `data/model_catalog.json` TTL 24h; miss →
+(`ziro/llm/providers/openrouter/catalog.py`, disk-cached `data/model_catalog.json` TTL 24h, a stale copy answers while it refreshes; miss →
 `default_context_window`). Strategies: `hybrid` (summarize) / `trim` (drop). Tool-output cap
 (`max_tool_message_tokens`/`_pct`, `_cap_tool_text`) applies even with compaction off. Design:
 `docs/chat-compression.md`.
@@ -776,7 +781,8 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   is unknown). `--attach <path>` may point outside the project (media only). `/img` is removed.
   `attachment_policy.yaml`. Docs: `apps/docs/interfaces/file-references.mdx`.
 - **Self-improving memory (F03)** `memory_policy.yaml` governs fact extraction/reflection into the store;
-  `ziro/memory/{store,node,reflection}.py`.
+  `ziro/memory/{store,node,reflection}.py`. Both are model calls, so an interactive turn never awaits them
+  (`schedule_extraction`); an unattended run awaits the reflection.
 - **AGENTS.md ingestion (F31)** `ziro/agents_md.py` walks `fallback: ["AGENTS.md", "CLAUDE.md"]` and takes
   the **first file that exists** (it does not follow pointers), size-caps, injects as a system-prompt block,
   top-level turns only. `agents_md_policy.yaml`. That ordering is why THIS file holds the map and
