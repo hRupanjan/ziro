@@ -366,7 +366,7 @@ trace-level TaskCompletion / StepEfficiency / Correctness) and `test_ziro_chat.p
 ### Setup (once)
 
 ```bash
-uv sync --group evals          # deepeval + chromadb are NOT in the default groups
+uv sync --group evals          # deepeval is NOT in the default groups
 ```
 
 Build the docs RAG index the agent-under-test reads, or it flails (an empty

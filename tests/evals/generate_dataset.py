@@ -1,7 +1,10 @@
 """Regenerate tests/evals/.dataset.json — single-turn goldens synthesized from
 the repo docs with deepeval's Synthesizer.
 
-    uv run python tests/evals/generate_dataset.py
+    uv run --group evals --with chromadb python tests/evals/generate_dataset.py
+
+chromadb is added on demand: only this script needs it, and it has open
+advisories with no fixed release (they concern its server, not used here).
 
 Generation + critique run on the OpenRouter judge (judge.py); context
 construction uses ziro's own local MiniLM embeddings because OpenRouter
