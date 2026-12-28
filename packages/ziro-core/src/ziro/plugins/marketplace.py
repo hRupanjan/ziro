@@ -50,6 +50,7 @@ import re
 import threading
 import warnings
 from collections.abc import Callable, Iterator, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -423,15 +424,19 @@ def _check_reserved(name: str, source: str) -> None:
 
 # --- the Claude Code marketplace policy (D58) --------------------------------
 
-def _project_trusted(project: Path) -> bool:
-    """Whether the workspace is trusted (an unreadable trust store means no)."""
-    from ziro.core import trust
+# The policy of the running pass: None outside one, [] until its first read.
+_PASS_POLICY: ContextVar["list[CCSettings] | None"] = ContextVar("ziro_marketplace_pass_policy", default=None)
 
+
+@contextlib.contextmanager
+def one_policy_read() -> Iterator[None]:
+    """Every policy check inside the block shares one read: a read hashes the project's whole
+    ``.ziro``. Nothing outlives the block, so an edited config still revokes trust at the next pass."""
+    token = _PASS_POLICY.set([])
     try:
-        return trust.is_trusted(project)
-    except Exception:  # noqa: BLE001 - an unreadable trust store means untrusted
-        logger.debug("the workspace trust check failed")
-        return False
+        yield
+    finally:
+        _PASS_POLICY.reset(token)
 
 
 def _market_policy() -> "CCSettings":
@@ -440,17 +445,18 @@ def _market_policy() -> "CCSettings":
     The user file always counts. The project (and local) file counts only when
     the workspace is TRUSTED: a cloned repo must not be able to lock the user
     out of every marketplace (its own allowlist or a catch-all blocklist) nor to
-    widen the policy, so an untrusted workspace contributes neither list.
+    widen the policy, so an untrusted workspace contributes neither list
+    (``load_cc_settings`` checks the trust).
     """
     from ziro.plugins import cc_settings
 
-    project = cc_settings.default_project_dir()
-    settings = cc_settings.load_cc_settings(project)
-    if project is None or _project_trusted(project):
-        return settings
-    user = cc_settings.load_cc_settings(None)
-    return replace(settings, strict_known_marketplaces=user.strict_known_marketplaces,
-                   blocked_marketplaces=user.blocked_marketplaces)
+    shared = _PASS_POLICY.get()
+    if shared:
+        return shared[0]
+    policy = cc_settings.load_cc_settings(cc_settings.default_project_dir())
+    if shared is not None:
+        shared.append(policy)
+    return policy
 
 
 def marketplace_source_spec(name: str) -> dict[str, object]:

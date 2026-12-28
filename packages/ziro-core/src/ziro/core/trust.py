@@ -202,12 +202,22 @@ def _key(project_dir: Path) -> str:
     return str(Path(project_dir).resolve())
 
 
+def is_user_root(project_dir: Path) -> bool:
+    """True when the folder's ``.ziro`` is the user root (the home folder, or the parent of a ``ZIRO_HOME``
+    named ``.ziro``): it holds ziro's own state and installed versions, not project config."""
+    config = _resolve(Path(project_dir) / CONFIG_DIRNAME)
+    return config is not None and config == _resolve(resolve_user_root())
+
+
 def config_hash(project_dir: Path) -> str:
     """Stable hash of the project's ``.ziro`` config files (sorted, content-based).
 
     Used to detect that a trusted directory's config changed since it was
     trusted, so the driver can re-confirm. Directory contents only — data/ and
-    dot-files are skipped."""
+    dot-files are skipped. ``""`` for the user root, which is never read as
+    project config; :func:`is_recorded_current` accepts no record for it."""
+    if is_user_root(project_dir):
+        return ""
     ziro = Path(project_dir).resolve() / CONFIG_DIRNAME
     h = hashlib.sha256()
     if ziro.is_dir():
@@ -246,9 +256,10 @@ def is_trusted(project_dir: Path | None) -> bool:
 
 def is_recorded_current(project_dir: Path) -> bool:
     """True when the user's recorded decision covers the config as it is now. Unlike
-    :func:`is_trusted` no override counts, so it can guard a new record."""
+    :func:`is_trusted` no override counts, so it can guard a new record. Never true for
+    the user root: ``trusted.json`` is part of it, so writing a record changed the hash it named."""
     entry = _load()["trusted"].get(_key(project_dir))
-    return isinstance(entry, dict) and entry.get("hash") == config_hash(project_dir)
+    return isinstance(entry, dict) and not is_user_root(project_dir) and entry.get("hash") == config_hash(project_dir)
 
 
 def is_recorded(project_dir: Path | None) -> bool:

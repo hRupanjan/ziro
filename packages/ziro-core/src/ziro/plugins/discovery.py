@@ -602,7 +602,10 @@ def discover_plugins(
                 read_state=injected_state is None)
 
     plugins = list(seen.values())
-    _apply_marketplace_policy(plugins, Path(claude_code_dir))
+    from ziro.plugins import marketplace
+
+    with marketplace.one_policy_read():
+        _apply_marketplace_policy(plugins, Path(claude_code_dir))
     cc = _cc_enabled()
     for p in plugins:
         choice = _recorded_choice(p, enabled_state, cc)

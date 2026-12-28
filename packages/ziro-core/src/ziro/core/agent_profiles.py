@@ -61,12 +61,10 @@ from ziro.core.paths import (
     AGENTS_DIR,
     BUNDLED_FLAVOURS_DIR,
     BUNDLED_SKILLS_DIR,
-    CONFIG_DIRNAME,
     PACKAGE_ROOT,
     find_project_root,
     project_config_dir,
     resolve_config_layers,
-    resolve_user_root,
 )
 from ziro.core.agent_models import PersonaConfig, RegistrySpec, ToolPolicy, parse_meta
 from ziro.core.safe_yaml import safe_load
@@ -138,7 +136,7 @@ def _untrusted_project_ziro() -> Path | None:
 
     if trust.is_trusted(proj_root):
         return None
-    if (proj_root / CONFIG_DIRNAME).resolve() == resolve_user_root().resolve():
+    if trust.is_user_root(proj_root):
         return None  # ZIRO_WORKSPACE names the home folder: that .ziro is the user's own
     return project_config_dir()
 
