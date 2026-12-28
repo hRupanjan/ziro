@@ -83,7 +83,7 @@ pair it with a newer `ziro-core` from prod PyPI.
 
 ```bash
 # managed install (from the install script): builds beside the live version
-ziro upgrade --version 0.2.0
+ziro upgrade --testpypi --version 0.2.0
 ziro upgrade --rollback            # back to the previous version
 
 # or side by side with a stable install, as `ziro-beta`

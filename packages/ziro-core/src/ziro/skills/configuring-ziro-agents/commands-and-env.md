@@ -24,7 +24,7 @@
 | `ziro flavour` | Pick a flavour, then start |
 | `ziro migrate-config [--dry-run]` | Fold old split files into `settings.yaml`. Keeps copies ending in `.migrated` |
 | `ziro schema` | Write or check the JSON Schemas (for work on Ziro itself) |
-| `ziro upgrade [--version V] [--list] [--rollback]` | Newest, another or the last version |
+| `ziro upgrade [--version V] [--testpypi] [--list] [--rollback]` | Newest, another or the last version |
 
 `--home NAME` or `--home PATH` before any of these uses another home folder. The `ziro agents` commands write to
 the user layer. If a project sets the same value, they say so and exit with 1.

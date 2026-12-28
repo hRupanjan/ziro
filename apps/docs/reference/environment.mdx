@@ -131,7 +131,7 @@ only where you control every file.
 | Variable | What it does |
 | --- | --- |
 | `ZIRO_NO_UPDATE_CHECK` | `1` stops the check for a newer Ziro |
-| `ZIRO_PYPI_HOST` | The package index `ziro upgrade` uses. Default `test.pypi.org` |
+| `ZIRO_PYPI_HOST` | The package index `ziro upgrade` uses. Default `pypi.org` |
 
 ## Installer
 
@@ -144,6 +144,7 @@ The [install scripts](/installation) read these when they run:
 | `ZIRO_BIN_DIR` | Where the `ziro` command goes |
 | `ZIRO_PYTHON` | Use this Python |
 | `ZIRO_INDEX_URL` | The index that has `ziro` and `ziro-core` |
+| `ZIRO_TESTPYPI` | Windows: `1` installs a test build from TestPyPI |
 | `ZIRO_EXTRA_INDEX` | The index that has everything else. For a private mirror, set both |
 | `ZIRO_NO_MODIFY_PATH` | Windows: do not change your PATH |
 | `ZIRO_UNINSTALL` | Windows: uninstall |

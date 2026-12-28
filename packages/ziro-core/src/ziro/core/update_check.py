@@ -23,11 +23,9 @@ from packaging.version import parse as _parse
 from ziro.core.paths import resolve_user_data_dir
 
 DIST = "ziro"
-# The release index host. test.pypi while we ship there; set ZIRO_PYPI_HOST=pypi.org
-# (or flip this default) for the prod release. Shared with ``ziro upgrade`` so the
+# The release index host. Shared with ``ziro upgrade`` so the
 # check and the upgrade always target the same index.
-PYPI_HOST = os.environ.get("ZIRO_PYPI_HOST", "test.pypi.org")
-_PYPI_JSON = "https://" + PYPI_HOST + "/pypi/{dist}/json"
+PYPI_HOST = os.environ.get("ZIRO_PYPI_HOST", "pypi.org")
 _CACHE_PATH = resolve_user_data_dir() / "update_check.json"
 _CACHE_TTL_S = 24 * 3600
 _OPT_OUT_ENV = "ZIRO_NO_UPDATE_CHECK"
@@ -82,9 +80,9 @@ def _write_cache(latest: str) -> None:
         logger.debug("update-check cache write failed: {}", exc)
 
 
-def _fetch_latest() -> str | None:
+def _fetch_latest(host: str = PYPI_HOST) -> str | None:
     try:
-        r = httpx.get(_PYPI_JSON.format(dist=DIST), timeout=5.0)
+        r = httpx.get(f"https://{host}/pypi/{DIST}/json", timeout=5.0)
         r.raise_for_status()
         return r.json()["info"]["version"]
     except Exception as exc:  # noqa: BLE001 — offline/404/malformed → skip
@@ -92,10 +90,10 @@ def _fetch_latest() -> str | None:
         return None
 
 
-def fetch_latest_version() -> str | None:
+def fetch_latest_version(host: str = PYPI_HOST) -> str | None:
     """The newest release on the index, fetched fresh. ``ziro upgrade`` uses this
     rather than :func:`check_for_update` so it never acts on a day-old cache."""
-    return _fetch_latest()
+    return _fetch_latest(host)
 
 
 def check_for_update() -> UpdateInfo | None:
