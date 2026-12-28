@@ -99,7 +99,7 @@ def test_disabled_servers_excluded():
 
 def test_sync_servers_reconciles_added_and_removed():
     """F34.3 hot-load: sync_servers connects newly-appeared servers and
-    disconnects+drops vanished ones (connect/disconnect stubbed offline)."""
+    disconnects+drops vanished ones (connecting and closing stubbed offline)."""
     mgr = McpManager(_registry(), _config("keep", "gone"))
     connected: list[str] = []
     disconnected: list[str] = []
@@ -110,8 +110,8 @@ def test_sync_servers_reconciles_added_and_removed():
     async def _fake_disconnect(name):
         disconnected.append(name)
 
-    mgr.connect = _fake_connect  # type: ignore[method-assign]
-    mgr.disconnect = _fake_disconnect  # type: ignore[method-assign]
+    mgr._connect_locked = _fake_connect  # type: ignore[method-assign]
+    mgr._close_session = _fake_disconnect  # type: ignore[method-assign]
 
     new_cfg = _config("keep", "fresh")  # gone removed, fresh added, keep unchanged
     added, removed = asyncio.run(mgr.sync_servers(new_cfg))
@@ -127,8 +127,8 @@ def test_sync_servers_noop_when_unchanged():
     async def _boom(name):  # must not be called when nothing changed
         raise AssertionError("connect/disconnect called on a no-op sync")
 
-    mgr.connect = _boom  # type: ignore[method-assign]
-    mgr.disconnect = _boom  # type: ignore[method-assign]
+    mgr._connect_locked = _boom  # type: ignore[method-assign]
+    mgr._close_session = _boom  # type: ignore[method-assign]
     added, removed = asyncio.run(mgr.sync_servers(_config("a", "b")))
     assert added == [] and removed == []
 
@@ -718,3 +718,68 @@ async def _fake_fetch_one(client, name):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# ---------------------------------------------------------------------------
+# rebind — an agent switch keeps the servers both agents use
+# ---------------------------------------------------------------------------
+
+def test_rebind_keeps_unchanged_servers_and_closes_the_rest(monkeypatch):
+    import contextlib
+
+    monkeypatch.setenv("MY_KEY", "one")
+    log: list[str] = []
+
+    def cfg(**servers: dict) -> dict:
+        return {"servers": {n: {"transport": "stdio", "command": "npx", "args": [], **c} for n, c in servers.items()}}
+
+    class _Client:
+        def __init__(self, name):
+            self.name = name
+
+        @contextlib.asynccontextmanager
+        async def session(self, name, *, auto_initialize=True):
+            log.append(f"+{name}")
+            try:
+                yield object()
+            finally:
+                await asyncio.sleep(0.2)
+                log.append(f"-{name}")
+
+    async def fake_load(session, *, server_name=None, **kw):
+        if server_name == "bad":
+            raise RuntimeError("no")
+        return [_tool("read")]
+
+    async def no_fallback(client, name):
+        raise RuntimeError("no")
+
+    async def scenario():
+        old, new = _registry(), _registry()
+        first = dict(same={}, changed={"args": ["1"]}, dropped={}, bad={}, keyed={"secrets": ["MY_KEY"]})
+        mgr = McpManager(old, cfg(**first))
+        await mgr.connect_all()
+        assert mgr.status()["same"].state == "connected" and mgr.status()["bad"].state == "error"
+        log.clear()
+        monkeypatch.setenv("MY_KEY", "two")
+        start = asyncio.get_running_loop().time()
+        await mgr.rebind(new, cfg(**{**first, "changed": {"args": ["2"]}, "added": {}, "dropped": {"enabled": False}}))
+        assert asyncio.get_running_loop().time() - start < 0.5, "servers must close at once, not one by one"
+        assert sorted(log) == ["-changed", "-dropped", "-keyed"]  # a changed key needs a new process
+        assert mgr.status()["same"].state == "connected" and mgr.status()["changed"].state == "disconnected"
+        log.clear()
+        await mgr.connect_all()
+        assert sorted(log) == ["+added", "+bad", "+changed", "+keyed", "-bad"]  # "same" was never restarted
+        assert {n for n, s in mgr.status().items() if s.state == "connected"} == {"same", "changed", "added", "keyed"}
+        assert "dropped" not in mgr.status()
+        # the kept server's tools are in the NEW agent's registry, and work
+        tool = new.get(["same:read"])[0]
+        out = await tool.ainvoke({"type": "tool_call", "name": "read", "id": "1", "args": {"query": "q"}})
+        assert out.content == "r:read"
+        await mgr.aclose()
+        assert not mgr._owner
+
+    with patch("ziro.tools.mcp_manager.McpManager._build_client", lambda self, conns: _Client(next(iter(conns)))), \
+        patch("ziro.tools.mcp_manager._fetch_one", side_effect=no_fallback), \
+        patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
+        asyncio.run(scenario())

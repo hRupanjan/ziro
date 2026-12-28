@@ -36,6 +36,7 @@ from ziro.tools.bootstrap import _reserved_namespace, reingest_mcp_server
 from ziro.tools.mcp_client import (
     _apply_allowlist,
     _build_connection,
+    _child_env,
     _fetch_one,
     _server_timeout,
     _wrap_timeout,
@@ -89,25 +90,22 @@ _MCP_IN_RETRY: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
+def _enabled_servers(mcp_config: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    servers = (mcp_config or {}).get("servers", {})
+    return {n: c for n, c in servers.items() if c.get("enabled", True) is not False}
+
+
+def _initial_status(name: str, cfg: dict[str, Any]) -> ServerStatus:
+    return ServerStatus(name=name, transport=cfg.get("transport", "stdio"), auth_kind=auth_kind_of(cfg))
+
+
 class McpManager:
     """Live MCP connection manager over a shared ToolRegistry (F18)."""
 
     def __init__(self, registry: ToolRegistry, mcp_config: dict[str, Any] | None) -> None:
         self._registry = registry
-        cfg = mcp_config or {"servers": {}}
-        self._servers: dict[str, dict[str, Any]] = {
-            n: c
-            for n, c in cfg.get("servers", {}).items()
-            if c.get("enabled", True) is not False
-        }
-        self._status: dict[str, ServerStatus] = {
-            n: ServerStatus(
-                name=n,
-                transport=c.get("transport", "stdio"),
-                auth_kind=auth_kind_of(c),
-            )
-            for n, c in self._servers.items()
-        }
+        self._servers: dict[str, dict[str, Any]] = _enabled_servers(mcp_config)
+        self._status: dict[str, ServerStatus] = {n: _initial_status(n, c) for n, c in self._servers.items()}
         # Per-server live MultiServerMCPClient (built lazily on connect).
         self._clients: dict[str, "MultiServerMCPClient"] = {}
         # Per-server persistent-session machinery: an owner task holds the session
@@ -117,6 +115,9 @@ class McpManager:
         # Bumped on every successful (re)connect; tools bind to the generation they
         # were ingested at, so a stale-call retry can dedup concurrent reconnects.
         self._generation: dict[str, int] = {}
+        # What a kept server needs on a rebind: its tools, and the environment its process was started with.
+        self._live_tools: dict[str, list[BaseTool]] = {}
+        self._live_env: dict[str, object] = {}
         self._lock = asyncio.Lock()  # serialize topology mutations
 
     # ---- public API (F17 contract) --------------------------------------
@@ -169,10 +170,50 @@ class McpManager:
         """
         async with self._lock:
             await asyncio.gather(
-                *(self._connect_locked(n) for n in self._servers),
+                *(self._connect_locked(n) for n in self._servers if self._status[n].state != "connected"),
                 return_exceptions=True,
             )
         return self.status()
+
+    async def rebind(self, registry: ToolRegistry, mcp_config: dict[str, Any] | None) -> None:
+        """Serve another agent's registry and config, keeping every live server whose settings are the same.
+
+        An agent switch used to stop all servers one by one and start them again, and the next message waited
+        for that. The rest (changed, dropped, failed) is closed here; ``connect_all`` then connects what is
+        not connected."""
+        async with self._lock:
+            servers = _enabled_servers(mcp_config)
+            kept = {n for n, c in servers.items()
+                    if self._is_live(n, c) and not _reserved_namespace(registry, n)}
+            await asyncio.gather(*(self._close_session(n) for n in self._servers if n not in kept))
+            self._registry = registry
+            self._servers = servers
+            self._status = {n: self._status[n] if n in kept else _initial_status(n, c) for n, c in servers.items()}
+            for name in kept:
+                self._ingest(name, self._live_tools[name])
+
+    def _is_live(self, server_name: str, cfg: dict[str, Any]) -> bool:
+        """Connected over an open session, started from this same config and environment (a changed key
+        or option reaches a server only through a new connection)."""
+        status, owner = self._status.get(server_name), self._owner.get(server_name)
+        if status is None or status.state != "connected" or owner is None or owner.done():
+            return False
+        if self._servers.get(server_name) != cfg:
+            return False
+        env = _child_env(cfg) if cfg.get("transport", "stdio") == "stdio" else None
+        return bool(self._live_env.get(server_name) == env)
+
+    def _ingest(self, server_name: str, tools: "list[BaseTool]") -> ServerStatus:
+        _, added = reingest_mcp_server(self._registry, server_name, tools)
+        specs = self._tool_specs(server_name)  # without the tools refused for a reserved name
+        return self._mark(
+            server_name,
+            state="connected",
+            tool_count=added,
+            tools=[f"{server_name}:{s.name}" for s in specs],
+            tool_specs=specs,
+            last_error=None,
+        )
 
     async def sync_servers(self, mcp_config: dict[str, Any] | None) -> tuple[list[str], list[str]]:
         """Reconcile the live server set against ``mcp_config`` (F34.3 hot-load):
@@ -180,38 +221,26 @@ class McpManager:
         Used after a `/plugins` install/remove/enable/disable so a plugin's MCP
         servers come online (or go away) without a session rebuild. Returns
         ``(added, removed)`` server names. Each connect/disconnect is non-fatal."""
-        cfg = mcp_config or {"servers": {}}
-        new = {
-            n: c for n, c in cfg.get("servers", {}).items()
-            if c.get("enabled", True) is not False
-        }
+        new = _enabled_servers(mcp_config)
         added = [n for n in new if n not in self._servers]
         removed = [n for n in self._servers if n not in new]
-        for name in removed:
-            try:
-                await self.disconnect(name)
-            except Exception as exc:  # noqa: BLE001 — best-effort teardown
-                logger.warning("MCP '{}' hot-unload error (ignored): {}", name, exc)
-            self._servers.pop(name, None)
-            self._status.pop(name, None)
-        for name in added:
-            self._servers[name] = new[name]
-            self._status[name] = ServerStatus(
-                name=name,
-                transport=new[name].get("transport", "stdio"),
-                auth_kind=auth_kind_of(new[name]),
-            )
-            try:
-                await self.connect(name)
-            except Exception as exc:  # noqa: BLE001 — a down server never breaks the rest
-                logger.warning("MCP '{}' hot-load connect error (ignored): {}", name, exc)
+        async with self._lock:  # one hold, all servers at once (see connect_all); each failure stays its own
+            await asyncio.gather(*(self._close_session(n) for n in removed), return_exceptions=True)
+            for name in removed:
+                reingest_mcp_server(self._registry, name, [])  # pure removal
+                self._servers.pop(name, None)
+                self._status.pop(name, None)
+            for name in added:
+                self._servers[name] = new[name]
+                self._status[name] = _initial_status(name, new[name])
+            await asyncio.gather(*(self._connect_locked(n) for n in added), return_exceptions=True)
         return added, removed
 
     async def aclose(self) -> None:
-        for name in list(self._servers):
-            try:
-                await self._close_session(name)
-            except Exception as exc:  # teardown is always best-effort
+        # At once: a stdio server may take seconds to exit, and leaving Ziro waits for all of them.
+        done = await asyncio.gather(*(self._close_session(n) for n in self._servers), return_exceptions=True)
+        for name, exc in zip(self._servers, done):
+            if isinstance(exc, Exception):  # teardown is always best-effort
                 logger.warning("MCP '{}' close error (ignored): {}", name, exc)
 
     # ---- internals -------------------------------------------------------
@@ -269,16 +298,8 @@ class McpManager:
                 self._wrap_reconnect(_wrap_timeout(t, timeout_s), server_name, gen)
                 for t in tools
             ]
-            _, added = reingest_mcp_server(self._registry, server_name, tools)
-            specs = self._tool_specs(server_name)  # without the tools refused for a reserved name
-            return self._mark(
-                server_name,
-                state="connected",
-                tool_count=added,
-                tools=[f"{server_name}:{s.name}" for s in specs],
-                tool_specs=specs,
-                last_error=None,
-            )
+            self._live_tools[server_name], self._live_env[server_name] = tools, conn.get("env")
+            return self._ingest(server_name, tools)
         except Exception as exc:  # auth/config error, timeout, or both-paths-dead: non-fatal
             logger.warning("MCP '{}' connect failed: {}", server_name, exc)
             await self._close_session(server_name)

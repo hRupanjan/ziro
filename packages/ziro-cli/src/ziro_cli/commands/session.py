@@ -493,10 +493,8 @@ class ChatSession:
         # PR 8: plugin LSP servers + lsp:* tools for the new agent (the following _bind_graph
         # rebuilds self.config, which carries the manager).
         self._resync_plugin_lsp()
-        # F18: live MCP connection manager replaces the stateless build+ingest. A
-        # prior manager (agent switch) is torn down first. connect_all is non-fatal.
-        if self.mcp_manager is not None:
-            await self.mcp_manager.aclose()
+        # F18: live MCP connection manager replaces the stateless build+ingest.
+        # connect_all is non-fatal.
         # F33.4: fold enabled plugins' MCP servers in (http/sse always; stdio only
         # when the plugin is trusted). The REPL is interactive → headless=False.
         from ziro.plugins.discovery import (
@@ -509,7 +507,10 @@ class ChatSession:
         mcp_cfg = merge_plugin_mcp_servers(
             resolve_agent_mcp(profile), headless=False,
             active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
-        self.mcp_manager = McpManager(self.tool_registry, mcp_cfg)
+        if self.mcp_manager is None:
+            self.mcp_manager = McpManager(self.tool_registry, mcp_cfg)
+        else:  # an agent switch: a server both agents use stays connected
+            await self.mcp_manager.rebind(self.tool_registry, mcp_cfg)
         await self.mcp_manager.connect_all()
         self._bind_graph()
         # D56: the new agent has its own shell policy, so the plugin monitors

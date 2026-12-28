@@ -732,9 +732,7 @@ class TurnRunner:
         # F18: a live McpManager owns per-server sessions and (re)ingests tools
         # idempotently. connect_all() is non-fatal — a down/unauthenticated server
         # degrades to state="error" and never breaks the rest.
-        if self.mcp_manager is not None:
-            await self._cancel_mcp_task()  # F25: stop a prior in-flight connect first
-            await self.mcp_manager.aclose()
+        await self._cancel_mcp_task()  # F25: stop a prior in-flight connect first
         # F33.4: fold enabled plugins' MCP servers into the config (http/sse always;
         # stdio/subprocess only when the plugin is trusted). Headless (-p) runs never
         # spawn a plugin subprocess (fail-closed).
@@ -747,7 +745,10 @@ class TurnRunner:
         mcp_cfg = merge_plugin_mcp_servers(
             resolve_agent_mcp(self.profile), headless=self._plugins_headless(),
             active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
-        self.mcp_manager = McpManager(registry, mcp_cfg)
+        if self.mcp_manager is None:
+            self.mcp_manager = McpManager(registry, mcp_cfg)
+        else:
+            await self.mcp_manager.rebind(registry, mcp_cfg)  # a server both agents use stays connected
         self._registry = registry
         # F25: wire the graph with LOCAL tools FIRST so the UI can paint, THEN connect
         # MCP — backgrounded in interactive mode (tools appear live as servers come
