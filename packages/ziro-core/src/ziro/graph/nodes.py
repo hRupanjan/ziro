@@ -1490,7 +1490,7 @@ def make_dynamic_tool_node(
         def _hctx(event: HookEvent, **kw) -> HookContext:
             return hook_context(
                 event, config, state=state, modes_config=_modes_config, tool_name=name, qualified_name=qname,
-                tool_source=tool_source, tool_use_id=call_id, **kw)
+                bare_name=invoke_name_map.get(name), tool_source=tool_source, tool_use_id=call_id, **kw)
 
         async def _policy_denial(reason: str, call_args: dict) -> str:
             """The denial text. A PermissionDenied hook may say a retry is fine; the denial still stands and

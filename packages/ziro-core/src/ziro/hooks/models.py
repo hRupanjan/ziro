@@ -125,7 +125,7 @@ class HookSpec(BaseModel):
     name: str  # unique id; ties break on this
     event: HookEvent
     enabled: bool = True
-    matcher: str = "*"  # glob over tool name OR "namespace:*"
+    matcher: str = "*"  # glob over the called, qualified ("namespace:*") or bare tool name
     # exactly one of `python` / `shell` is set
     python: str | None = None  # dotted path "pkg.mod:callable"
     shell: str | None = None  # shell command; {tool}/{args_json} interpolated
@@ -173,6 +173,7 @@ class HookContext(BaseModel):
     tool_args: dict[str, Any] | None = None
     tool_result: Any | None = None  # set for post_tool only
     qualified_name: str | None = None
+    bare_name: str | None = None  # the tool's own name when it is offered under another
     tool_source: str | None = None
     tool_error: bool = False
     tool_use_id: str | None = None
@@ -278,6 +279,7 @@ def hook_context(
     modes_config: "ModesConfig | None" = None,
     tool_name: str | None = None,
     qualified_name: str | None = None,
+    bare_name: str | None = None,
     tool_source: str | None = None,
     tool_args: dict[str, object] | None = None,
     tool_result: object = None,
@@ -300,6 +302,6 @@ def hook_context(
         runtime["permission_mode"] = resolve_spec(config, modes_config).preset
     return HookContext(
         event=event, state=dict(state or {}), config=ident, tool_name=tool_name,
-        qualified_name=qualified_name, tool_source=tool_source, tool_args=tool_args,
+        qualified_name=qualified_name, bare_name=bare_name, tool_source=tool_source, tool_args=tool_args,
         tool_result=tool_result, tool_error=tool_error, tool_use_id=tool_use_id,
         event_data=dict(event_data or {}), channel=conf.get("event_channel"), runtime=runtime)

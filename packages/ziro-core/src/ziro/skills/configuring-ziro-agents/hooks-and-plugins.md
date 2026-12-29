@@ -44,7 +44,8 @@ hooks:
 here. Copy the ones your agent has (look in the lower layer) and add yours, or you switch the guards off.
 
 - Give each hook a `name`, an `event`, and either `python` (`module:function`) or `shell`.
-- `matcher` is a pattern on the tool name and counts only for tool events.
+- `matcher` is a pattern on the tool name and counts only for tool events. It is tried on the full name
+  (`gh:search`, so `gh:*` works) and on the short name (`search`); either one is enough.
 - A `shell` hook gets JSON on stdin. Exit code 0 allows, 2 refuses (stderr is the reason), any other counts as
   a failed hook. With 0 it may print JSON such as `{"verb": "deny", "reason": "..."}`. `{tool}` and
   `{args_json}` in the command are filled in. Set `interpolate: false` if the command has braces of its own.

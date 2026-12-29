@@ -139,8 +139,10 @@ These four are always there: `search_tools(query)`, `load_tools(names)`,
     `dangerous_default_deny` patterns of `permissions`, in `tools:` and `namespaces:` of an
     `*.agent.md`, and in the `matcher` of `pre_tool` and `post_tool` hooks. `rag`, `rag:*` and
     the bare namespace name all mean every tool of that namespace, in order and without
-    doubles. The model usually calls a tool by its short name (`run_shell`), so a hook matcher
-    is written `*run_shell`.
+    doubles. A hook matcher is compared with the full name and the short name, so `shell:*`,
+    `shell:run_shell` and `run_shell` all match the shell tool. When two servers have a tool
+    with the same short name, the model sees both as `server_tool`; a matcher on the short name
+    still matches each of them.
   </Visibility>
 </Accordion>
 
