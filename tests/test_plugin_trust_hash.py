@@ -308,10 +308,11 @@ def _algo2_hash(d: Path) -> str:
     from ziro.core import trust
     original = trust._hash_excluded
 
-    def old(rel: Path) -> bool:
-        if rel.parts[: len(trust.HASH_INCLUDED_PATHS)] == trust.HASH_INCLUDED_PATHS:
+    def old(rel: str) -> bool:
+        parts = tuple(rel.split("/"))
+        if parts[: len(trust.HASH_INCLUDED_PATHS)] == trust.HASH_INCLUDED_PATHS:
             return False
-        return any(part in trust.HASH_EXCLUDED_DIRS for part in rel.parts)
+        return any(part in trust.HASH_EXCLUDED_DIRS for part in parts)
 
     trust._hash_excluded = old  # type: ignore[assignment]
     try:

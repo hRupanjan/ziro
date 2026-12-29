@@ -436,11 +436,41 @@ def test_catalog_uses_disk_without_fetching(tmp_path, monkeypatch):
     assert ms._catalog()["m"] == _spec()
 
 
+def test_a_stale_catalog_answers_at_once_and_refreshes_behind(tmp_path, monkeypatch):
+    import os
+    import threading
+    from ziro.llm.providers.openrouter import catalog as ms
+
+    path = tmp_path / "model_catalog.json"
+    monkeypatch.setattr(ms, "_CATALOG_PATH", path)
+    monkeypatch.setattr(ms, "_CATALOG", None)
+    ms._write_disk_catalog({"old": _spec()})
+    os.utime(path, (0, 0))
+    go, result = threading.Event(), {}
+    monkeypatch.setattr(ms, "_fetch_catalog", lambda: go.wait(10) and result)
+    assert set(ms._catalog()) == {"old"}  # not blocked by the fetch
+
+    def settle():
+        go.set()
+        for t in threading.enumerate():
+            if t.name == "ziro-model-catalog":
+                t.join(10)
+
+    settle()
+    assert set(ms._catalog()) == {"old"}  # the fetch failed: the old list stays
+
+    monkeypatch.setattr(ms, "_CATALOG", None)
+    result["new"] = _spec()
+    ms._catalog()
+    settle()
+    assert set(ms._catalog()) == {"new"} and set(ms._load_disk_catalog()) == {"new"}
+
+
 def test_catalog_fetches_and_writes_when_cold(tmp_path, monkeypatch):
     from ziro.llm.providers.openrouter import catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG", None)
-    monkeypatch.setattr(ms, "_read_disk_catalog", lambda: None)
+    monkeypatch.setattr(ms, "_CATALOG_PATH", tmp_path / "nope.json")
     monkeypatch.setattr(ms, "_fetch_catalog", lambda: {"m": _spec()})
     written = {}
     monkeypatch.setattr(ms, "_write_disk_catalog",
@@ -449,13 +479,13 @@ def test_catalog_fetches_and_writes_when_cold(tmp_path, monkeypatch):
     assert "m" in written  # cold fetch persisted to disk
 
 
-def test_catalog_miss_stays_conservative(monkeypatch):
+def test_catalog_miss_stays_conservative(tmp_path, monkeypatch):
     """An empty catalog (offline, no disk cache) must yield permissive gating, never
     a wrong/fabricated value."""
     from ziro.llm.providers.openrouter import catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG", None)
-    monkeypatch.setattr(ms, "_read_disk_catalog", lambda: None)
+    monkeypatch.setattr(ms, "_CATALOG_PATH", tmp_path / "nope.json")
     monkeypatch.setattr(ms, "_fetch_catalog", lambda: {})
     assert ms.supports_parameter("ghost", "reasoning") is None  # permissive, not False
     assert ms.get_max_completion_tokens("ghost") is None

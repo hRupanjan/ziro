@@ -1317,8 +1317,8 @@ def _maybe_prompt_trust() -> None:
     except Exception:  # noqa: BLE001
         return
     proj = find_project_root()
-    if proj is None or trust.is_trusted(proj):
-        return
+    if proj is None or trust.is_user_root(proj) or trust.is_trusted(proj):
+        return  # the user root (ZIRO_WORKSPACE names the home folder) cannot be trusted as a project
     # what trust would load; ZIRO_WORKSPACE can name a folder with none of it (an empty one claimed a .ziro/)
     found = [name for name in (".ziro/", ".env", ".claude/settings.json", ".claude/settings.local.json")
              if (proj / name).exists()]

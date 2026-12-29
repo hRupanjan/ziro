@@ -3,14 +3,27 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables.config import var_child_runnable_config
 from loguru import logger
 
 from ziro.core.aio import call
 from ziro.graph.state import AgentState
+from ziro.memory.extract import schedule_extraction, trace_config
 from ziro.memory.models import MemoryConfig
-from ziro.memory.provider import MaintainableMemoryProvider, MemoryProvider
+from ziro.memory.provider import MaintainableMemoryProvider, MemoryProvider, Scope
 from ziro.memory.scopes import agent_scope, resolve_scopes
 from ziro.sources import ProfileLike
+
+
+MAINTAIN_TIMEOUT_S = 180.0  # a slow model gets longer than an extraction: nothing waits for it
+
+_RUNNING: set[Scope] = set()  # the agent scopes a background consolidation is working on
+
+
+async def _maintain(provider: MaintainableMemoryProvider, scopes: list[Scope], trace: RunnableConfig | None) -> None:
+    """Consolidate after the turn has ended, traced on its own (the turn's callbacks belong to a closed run)."""
+    var_child_runnable_config.set(RunnableConfig(**{**trace, "run_name": "memory_maintenance"}) if trace else None)
+    await provider.maintain(scopes)
 
 
 def make_reflect_memory_node(
@@ -33,7 +46,18 @@ def make_reflect_memory_node(
             due = due or active_count > cfg.reflect_record_threshold
         if due and isinstance(provider, MaintainableMemoryProvider):
             try:
-                await provider.maintain(scopes)
+                if (config.get("configurable") or {}).get("interactive"):
+                    # The consolidation is one full model call: a person waiting for the turn to end must not
+                    # wait for it. An unattended run awaits it, as its process may end with the turn.
+                    if current_agent_scope not in _RUNNING:
+                        thread_id = str((config.get("configurable") or {}).get("thread_id") or "")
+                        _RUNNING.add(current_agent_scope)
+                        task = schedule_extraction(
+                            thread_id, _maintain(provider, scopes, trace_config(config)),
+                            timeout=MAINTAIN_TIMEOUT_S)
+                        task.add_done_callback(lambda _t: _RUNNING.discard(current_agent_scope))
+                else:
+                    await provider.maintain(scopes)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("reflect_memory failed; skipping consolidation: {}", exc)
         return {"reflect_turn_count": count}

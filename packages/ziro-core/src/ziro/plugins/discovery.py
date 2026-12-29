@@ -21,6 +21,7 @@ import re
 import threading
 import time
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -29,6 +30,7 @@ from urllib.parse import quote, quote_plus, urlsplit
 
 from loguru import logger
 
+from ziro.core.trust import one_trust_pass
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import (
     Plugin,
@@ -152,7 +154,8 @@ def _recorded_choice(p: Plugin, state: Mapping[str, bool], cc: Mapping[str, bool
     an "off" does."""
     from ziro.plugins.cc_settings import cc_key
 
-    if (here := state.get(_folder_key(p))) is not None:
+    # Every hook run asks this for every plugin, and resolving 30 folders each time shows: look for a key first.
+    if any(key.startswith(p.id) for key in state) and (here := state.get(_folder_key(p))) is not None:
         return here
     by_id = state.get(p.id, cc.get(cc_key(p.id)))
     return None if by_id and _is_untrusted(p) else by_id
@@ -537,6 +540,7 @@ def _apply_marketplace_policy(plugins: list[Plugin], cc_dir: Path | None = None)
         POLICY_BLOCKED_MESSAGES[p.id] = message
 
 
+@one_trust_pass()
 def discover_plugins(
     *,
     native_roots: list[Path] | None = None,
@@ -1342,12 +1346,20 @@ def enabled_plugin_hook_specs(*, headless: bool = False) -> list[HookSpec]:
     required regardless of activation."""
     from ziro.core import trust
 
+    def allowed(found: tuple[Plugin, Path]) -> bool:
+        p, base = found
+        # ``cc.plugin_may_run`` checks the trust again, in full, before each hook runs
+        return trust.plugin_dangerous_allowed(p.id, base, headless=headless, entry=p.trust_entry, rechecked_at_run=True)
+
     out: list[HookSpec] = []
-    for p in _surface_plugins():
-        base = _plugin_dir(p)
-        if base is None:
-            continue
-        if not trust.plugin_dangerous_allowed(p.id, base, headless=headless, entry=p.trust_entry):
+    located = [(p, base) for p in _surface_plugins()
+               if any(c.kind == "hook" for c in p.components) and (base := _plugin_dir(p)) is not None]
+    # The first check of a process reads every file of every plugin. Opening a file is slow where a virus
+    # scanner looks at it, and hashing and reading both release the GIL.
+    with ThreadPoolExecutor(4, thread_name_prefix="ziro-trust") as pool:
+        verdicts = list(pool.map(allowed, located))
+    for (p, base), trusted in zip(located, verdicts):
+        if not trusted:
             continue  # untrusted third-party code → inert
         for i, comp in enumerate(c for c in p.components if c.kind == "hook"):
             payload = comp.payload
@@ -1595,7 +1607,7 @@ def _cc_enabled() -> dict[str, bool]:
         merged = cc_settings.load_cc_settings(project).enabled_plugins
         out = {k: v for k, v in merged.items() if isinstance(v, bool)}
         _cc_cache.clear()  # one live key per process is enough
-        _cc_cache[key] = (now, out)
+        _cc_cache[key] = (time.monotonic(), out)  # not ``now``: a read slower than the TTL was never reused
         return out
     except Exception:  # noqa: BLE001 - a settings problem must never break activation
         return {}

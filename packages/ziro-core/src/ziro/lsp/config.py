@@ -150,7 +150,7 @@ def _hashed(rel: Path) -> bool:
         folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", part).casefold())
         return folded.rstrip(" .") or folded
 
-    return not trust._hash_excluded(Path(*(canon(part) for part in rel.parts)))
+    return not trust._hash_excluded("/".join(canon(part) for part in rel.parts))
 
 
 def _resolve_command(command: str, plugin_dir: Path) -> tuple[str | None, str | None]:

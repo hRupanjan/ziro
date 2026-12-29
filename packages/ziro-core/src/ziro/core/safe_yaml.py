@@ -8,6 +8,9 @@ document raises ``yaml.YAMLError`` like any other broken YAML, which every calle
 
 from __future__ import annotations
 
+import pickle
+from functools import lru_cache
+
 import yaml
 from yaml.nodes import Node
 
@@ -26,6 +29,14 @@ class _BoundedLoader(yaml.SafeLoader):
         return super().compose_node(parent, index)  # type: ignore[no-untyped-call,no-any-return]
 
 
+@lru_cache(maxsize=512)
+def _parsed(text: str) -> bytes:
+    return pickle.dumps(yaml.load(text, Loader=_BoundedLoader))  # noqa: S506 - SafeLoader subclass
+
+
 def safe_load(text: str) -> object:
-    """``yaml.safe_load`` that refuses aliases and bounds the node count."""
-    return yaml.load(text, Loader=_BoundedLoader)  # noqa: S506 - SafeLoader subclass
+    """``yaml.safe_load`` that refuses aliases and bounds the node count.
+
+    A rebuild reads the same 50 agent files each time and PyYAML is slow, so a text is parsed once. The
+    caller gets its own copy; the key is the text itself, so an edited file is parsed again."""
+    return pickle.loads(_parsed(text))  # noqa: S301 - our own bytes, plain YAML values

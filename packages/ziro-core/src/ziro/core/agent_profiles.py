@@ -61,15 +61,14 @@ from ziro.core.paths import (
     AGENTS_DIR,
     BUNDLED_FLAVOURS_DIR,
     BUNDLED_SKILLS_DIR,
-    CONFIG_DIRNAME,
     PACKAGE_ROOT,
     find_project_root,
     project_config_dir,
     resolve_config_layers,
-    resolve_user_root,
 )
 from ziro.core.agent_models import PersonaConfig, RegistrySpec, ToolPolicy, parse_meta
 from ziro.core.safe_yaml import safe_load
+from ziro.core.trust import one_trust_pass
 from ziro.schemas.lenient import logger as _config_log
 from ziro.schemas.lenient import validate_lenient
 
@@ -138,7 +137,7 @@ def _untrusted_project_ziro() -> Path | None:
 
     if trust.is_trusted(proj_root):
         return None
-    if (proj_root / CONFIG_DIRNAME).resolve() == resolve_user_root().resolve():
+    if trust.is_user_root(proj_root):
         return None  # ZIRO_WORKSPACE names the home folder: that .ziro is the user's own
     return project_config_dir()
 
@@ -321,6 +320,7 @@ class AgentProfile:
         cache[key] = data
         return data
 
+    @one_trust_pass()
     def _section(self, name: str, *, skip_unreadable: bool = False) -> dict | None:
         """The effective config for one section, deep-merged across layers
         most-specific-last (project overrides user overrides bundled). At EACH
@@ -798,6 +798,7 @@ def _project_only(profile: AgentProfile) -> bool:
     return bool(dirs) and all(_is_within(d, untrusted) for d in dirs)
 
 
+@one_trust_pass()
 def all_agent_profiles() -> list[AgentProfile]:
     """Every agent across all config layers (project → user → bundled), regardless
     of its enabled flag. A higher layer's ``<id>`` shadows a lower one; a project
@@ -821,6 +822,7 @@ def all_agent_profiles() -> list[AgentProfile]:
     return [_build_layered_profile(aid) for aid in ordered_ids]
 
 
+@one_trust_pass()
 def list_agent_profiles(
     include_disabled: bool = False, flavour: str | None = None
 ) -> list[AgentProfile]:
@@ -839,6 +841,7 @@ def list_agent_profiles(
     return profiles
 
 
+@one_trust_pass()
 def get_agent_profile(agent_id: str | None) -> AgentProfile:
     """Resolve a profile by **id or meta.yaml name**, ignoring the enabled flag.
 

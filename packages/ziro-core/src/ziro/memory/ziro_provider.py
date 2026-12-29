@@ -375,9 +375,18 @@ class ZiroMemoryProvider:
                 continue
             memory = MemoryStore(self.store, self.cfg, scope.user_id, scope.id, namespace=layers[0])
             try:
+                read = {item.key: dict(item.value) for item in self._items(layers[0])}
                 records = memory.all_records()
                 before = {record.id: record.content for record in records}  # the reflector mutates in place
-                memory.apply_reflection(self._vetted(self.reflector(records), before))
+                consolidated = self._vetted(self.reflector(records), before)
+                # The reflector is a slow model call beside a live session. Its records build on each other
+                # (a merge hides one and rewrites another), so a set the user changed meanwhile is dropped
+                # whole: writing it would bring back a forgotten note. The next pass starts from the new set.
+                now = {item.key: item.value for item in self._items(layers[0])}
+                if any(now.get(id_) != value for id_, value in read.items()):
+                    logger.info("memory maintenance: the records changed meanwhile, result dropped")
+                    continue
+                memory.apply_reflection(consolidated)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("memory maintenance failed: {}", exc)
 

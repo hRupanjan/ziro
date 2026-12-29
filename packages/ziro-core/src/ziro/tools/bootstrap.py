@@ -28,6 +28,7 @@ from ziro.core.config import (
     load_webfetch_config,
     load_websearch_config,
 )
+from ziro.core.trust import one_trust_pass
 from ziro.tools.namespaces import is_builtin_namespace, reserved_namespace_fix
 from ziro.tools.registry import ToolRegistry
 
@@ -69,6 +70,7 @@ def register_optional_tool(registry: ToolRegistry, profile, namespace: str) -> N
                 registry.register(t, "fs_write")
 
 
+@one_trust_pass()
 def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
     """Create a ToolRegistry populated with all local (non-MCP) tools.
 

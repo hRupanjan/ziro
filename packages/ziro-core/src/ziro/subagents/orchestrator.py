@@ -45,6 +45,7 @@ from langgraph.errors import GraphBubbleUp, GraphRecursionError
 from langgraph.types import Command
 from loguru import logger
 
+from ziro.core.trust import one_trust_pass
 from ziro.core.agent_profiles import AgentProfile, get_subagent_profile, list_subagent_profiles
 from ziro.plugins.text import printable_ascii
 from ziro.graph.graph import build_graph, build_hook_runner
@@ -274,6 +275,7 @@ def resolve_child_allowed(
 # Cached child-graph build (reuses build_graph verbatim)
 # ---------------------------------------------------------------------------
 
+@one_trust_pass()
 def get_child_graph(
     agent_id: str,
     parent_rights: set[str],

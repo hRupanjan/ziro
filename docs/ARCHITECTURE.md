@@ -46,7 +46,7 @@ flowchart TB
     repl --> session
     session -- "graph.ainvoke" --> graphmod
     clicmds -- "chat_once (no sink)" --> runner
-    sdk --> graphmod
+    sdk --> runner
     runner --> graphmod
     graphmod --> llm & tools & policy & mem
     runner --> state
@@ -64,6 +64,55 @@ callbacks:
 The plain REPL is older and still drives the graph itself through `ChatSession`
 (section 7). `TurnRunner` copies the `ChatSession` attribute names, so both
 front-ends share the same slash-command handlers.
+
+### 1a. A chat session from start to finish
+
+One picture of what happens between typing `ziro` and quitting. The numbered
+sections below zoom into each part.
+
+```mermaid
+flowchart TB
+    launch(["ziro"]) --> pick["Onboarding: user, flavour, agent, thread<br/>new thread or resume an old one"]
+    pick --> open["runner.session()<br/>open checkpointer and store"]
+    open --> build["_rebuild()<br/>model, tools, plugins, graph"]
+    build --> ready["Input is live"]
+    build -. "background" .-> mcp["MCP servers connect"]
+
+    ready --> type["User types a line"]
+    type --> kind{"What is it?"}
+    kind -- "/command" --> cmd["Command handler<br/>may switch model, agent or thread (3e)"]
+    cmd --> ready
+    kind -- "message while a turn runs" --> queue["SessionQueue<br/>waits, or steers the running turn"]
+    queue --> turn
+    kind -- "message" --> turn["TurnRunner.run_turn()"]
+
+    mcp -. "a turn waits until every server<br/>connected or gave up" .-> turn
+    turn --> load["Load this thread's history<br/>from the checkpointer"]
+    load --> prep["Input guard, @file refs, compaction,<br/>AGENTS.md and memories"]
+    prep --> model["Model call"]
+    model -- "tool calls" --> gate{"Hooks, permissions, mode"}
+    gate -- "ask" --> human["Approval shown to the user"]
+    human -- "allowed" --> tool["Run the tool"]
+    human -- "denied" --> back["Result goes back to the model"]
+    gate -- "allow" --> tool
+    gate -- "deny" --> back
+    tool --> back --> model
+    model -- "answer" --> guard["Output guard"]
+    guard --> show["Reply shown, thread indexed and titled"]
+    show --> ready
+    guard -. "background" .-> learn["Memories extracted and tidied up<br/>(nobody waits for these model calls)"]
+
+    turn -. "every graph step is saved" .-> cp[("Checkpointer<br/>one history per thread_id")]
+    load -. "reads" .-> cp
+    learn -.-> st[("Store<br/>memories per user, workspace, flavour")]
+    prep -. "reads" .-> st
+
+    ready -- "/quit" --> close["Stop monitors and LSP, finish memory extraction,<br/>session_end hook, close shells and MCP"]
+    close --> done(["Exit, prints ziro --resume &lt;id&gt;"])
+```
+
+The thread id is what makes a chat continue: the graph, model and tools can all
+be rebuilt mid-session, and the next turn still reads the same history.
 
 ## 2. The TUI side
 
@@ -252,6 +301,36 @@ flowchart LR
 
 SDK agents are hermetic: no project config layers, no flavours, and plugins and
 project memory are off by default.
+
+### 3e. What a switch rebuilds, and where trust is checked
+
+```mermaid
+flowchart LR
+    m["/model, /think,<br/>provider"] --> light["_rebuild_graph()<br/>new model client + graph"]
+    t["/thread, resume"] -- "only if the model differs" --> light
+    a["/agent"] --> full["_rebuild()<br/>new tools and plugins, McpManager.rebind()<br/>(shared servers stay connected), then the graph"]
+    full --> wire
+    light --> wire["_wire_graph()<br/>hooks, subagents, build_graph()"]
+    wire --> pass
+    disc["discover_plugins()"] --> pass
+    subgraph pass["trust.one_trust_pass()"]
+        read["about 80 settings reads"] --> ask{"is this folder trusted?"}
+        ask -- "first time in this pass" --> hash["hash the project .ziro<br/>(never data/, never the user root)"]
+        ask -- "again" --> memo["same answer, no disk read"]
+    end
+    pass -. "discarded when the pass ends, so an<br/>edited config revokes trust at the next one" .-> gone([" "])
+```
+
+The live tool registry and MCP connections survive a light rebuild. Every
+settings read asks whether the project folder is trusted, and an answer means
+reading the whole project `.ziro`, so one rebuild proves it once. The home
+folder is never a trusted project: its `.ziro` is the user root, which holds
+the installed versions of ziro.
+
+Plugins have their own trust check, which hashes the plugin folder. Building the
+hook list may reuse the last answer while the folder's names, sizes and dates
+are the same; right before a hook runs the check is made again, and on Windows
+(where dates can be forged) that one always reads the whole folder.
 
 ## 4. Plugins (`ziro/plugins/`)
 

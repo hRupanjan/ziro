@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from ziro.lsp.config import LspServerSpec
     from ziro.tools.registry import ToolRegistry
 
+from ziro.core.trust import one_trust_pass
 from ziro.graph.graph import build_graph
 from ziro.graph.journal import close_round
 from ziro.graph.interrupts import (
@@ -401,16 +402,17 @@ class TurnRunner:
         # bypassing the thread's stored value. self.mode still reflects it so the
         # badge/cycle machinery (unused headless, but exercised in tests) is coherent.
         self._mode_override = mode
-        self.modes_config = self._load_modes_config()
-        from ziro.state.threads_index import thread_mode
+        with one_trust_pass():  # each section asks whether the project is trusted
+            self.modes_config = self._load_modes_config()
+            from ziro.state.threads_index import thread_mode
 
-        self.mode = mode or thread_mode(self.thread_id, self.modes_config.start_name())
-        self.active_provider, self.active_model = self._resolve_provider_model()
-        self.attach_cfg = self.profile.load_attachment_config()
-        # plugin-config: the plugin policy ceiling for this agent, resolved ONCE
-        # here and threaded into every RunnableConfig (configurable["plugin_gate"])
-        # so each surfacing seam filters the thread's active set through it.
-        self.plugin_gate = _resolve_plugin_gate(self.profile)
+            self.mode = mode or thread_mode(self.thread_id, self.modes_config.start_name())
+            self.active_provider, self.active_model = self._resolve_provider_model()
+            self.attach_cfg = self.profile.load_attachment_config()
+            # plugin-config: the plugin policy ceiling for this agent, resolved ONCE
+            # here and threaded into every RunnableConfig (configurable["plugin_gate"])
+            # so each surfacing seam filters the thread's active set through it.
+            self.plugin_gate = _resolve_plugin_gate(self.profile)
         # plugin-config: register any preapproved marketplaces as fetch origins.
         # Discovery-only — consent + trust are untouched. Best-effort.
         try:
@@ -723,17 +725,16 @@ class TurnRunner:
         # No embeddings warm here: tools and skills search by keyword. The model
         # loads only for search_rag (warmed by build_graph when documents are
         # indexed) or on the first semantic memory write.
-        llm = self._build_llm()
-        registry = build_local_registry(self._store, profile=self.profile)
-        # PR 8: plugin LSP servers + the read-only lsp:* tools. One manager per session, reconciled
-        # on every rebuild (an unchanged server keeps running) and given this agent's file policy.
-        self._sync_lsp(registry)
+        with one_trust_pass():
+            llm = self._build_llm()
+            registry = build_local_registry(self._store, profile=self.profile)
+            # PR 8: plugin LSP servers + the read-only lsp:* tools. One manager per session, reconciled
+            # on every rebuild (an unchanged server keeps running) and given this agent's file policy.
+            self._sync_lsp(registry)
         # F18: a live McpManager owns per-server sessions and (re)ingests tools
         # idempotently. connect_all() is non-fatal — a down/unauthenticated server
         # degrades to state="error" and never breaks the rest.
-        if self.mcp_manager is not None:
-            await self._cancel_mcp_task()  # F25: stop a prior in-flight connect first
-            await self.mcp_manager.aclose()
+        await self._cancel_mcp_task()  # F25: stop a prior in-flight connect first
         # F33.4: fold enabled plugins' MCP servers into the config (http/sse always;
         # stdio/subprocess only when the plugin is trusted). Headless (-p) runs never
         # spawn a plugin subprocess (fail-closed).
@@ -743,10 +744,14 @@ class TurnRunner:
         )
         from ziro.tools.mcp_catalog import resolve_agent_mcp
 
-        mcp_cfg = merge_plugin_mcp_servers(
-            resolve_agent_mcp(self.profile), headless=self._plugins_headless(),
-            active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
-        self.mcp_manager = McpManager(registry, mcp_cfg)
+        with one_trust_pass():
+            mcp_cfg = merge_plugin_mcp_servers(
+                resolve_agent_mcp(self.profile), headless=self._plugins_headless(),
+                active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
+        if self.mcp_manager is None:
+            self.mcp_manager = McpManager(registry, mcp_cfg)
+        else:
+            await self.mcp_manager.rebind(registry, mcp_cfg)  # a server both agents use stays connected
         self._registry = registry
         # F25: wire the graph with LOCAL tools FIRST so the UI can paint, THEN connect
         # MCP — backgrounded in interactive mode (tools appear live as servers come
@@ -831,6 +836,7 @@ class TurnRunner:
             "ready": build_ready and model_ready and mcp_done,
         }
 
+    @one_trust_pass()
     def _rebuild_graph(self) -> None:
         """Light rebuild: a new llm + the graph that binds it, reusing the LIVE
         registry and MCP manager. For /model and /think — neither changes the tool
@@ -840,6 +846,7 @@ class TurnRunner:
             raise RuntimeError("graph rebuild requested before the registry was built")
         self._wire_graph(self._build_llm())
 
+    @one_trust_pass()
     def _wire_graph(self, llm: "BaseChatModel") -> None:
         """Bind ``llm`` into the F09 subagent spawn context and (re)build the graph
         over the live ``self._registry``. Re-registering subagent tools is idempotent
@@ -1016,28 +1023,29 @@ class TurnRunner:
         guard)."""
         from ziro.core.agent_profiles import get_agent_profile
 
-        profile = get_agent_profile(agent_id)  # raises ValueError if unknown
-        if not profile.enabled:
-            raise ValueError(f"Agent '{agent_id}' is disabled.")
-        # Defense-in-depth (flavour-core invariant): the live /agent switch (and the
-        # /thread-resume-onto-a-different-agent path that also calls this) must not
-        # run an out-of-flavour agent under the active flavour's policy overlay —
-        # correct it to the flavour default. Mirrors ChatSession.rebuild_for_agent.
-        safe_id = _flavour_safe_agent_id(self.flavour, profile.agent_id)
-        if safe_id != profile.agent_id:
-            profile = get_agent_profile(safe_id)
-        self.profile = profile
-        # Thread choice overrides the agent pin: keep any live /model or /provider
-        # choice across an in-thread agent switch (recomputes active_* for the new
-        # profile). The pin is only the default for a fresh thread.
-        self._persist_thread_llm()
-        self.attach_cfg = profile.load_attachment_config()
-        self.fs_cfg = profile.load_fs_config()  # new agent's fs policy (@ refs, picker)
-        self.plugin_gate = _resolve_plugin_gate(self.profile)
-        # Modes (Spec B): a different agent has a different modes_policy.yaml (or
-        # none) — reload it and reset the thread's stored mode if the new agent
-        # doesn't define it (mirrors the plugin_gate re-resolve right above).
-        self._refresh_mode()
+        with one_trust_pass():
+            profile = get_agent_profile(agent_id)  # raises ValueError if unknown
+            if not profile.enabled:
+                raise ValueError(f"Agent '{agent_id}' is disabled.")
+            # Defense-in-depth (flavour-core invariant): the live /agent switch (and the
+            # /thread-resume-onto-a-different-agent path that also calls this) must not
+            # run an out-of-flavour agent under the active flavour's policy overlay —
+            # correct it to the flavour default. Mirrors ChatSession.rebuild_for_agent.
+            safe_id = _flavour_safe_agent_id(self.flavour, profile.agent_id)
+            if safe_id != profile.agent_id:
+                profile = get_agent_profile(safe_id)
+            self.profile = profile
+            # Thread choice overrides the agent pin: keep any live /model or /provider
+            # choice across an in-thread agent switch (recomputes active_* for the new
+            # profile). The pin is only the default for a fresh thread.
+            self._persist_thread_llm()
+            self.attach_cfg = profile.load_attachment_config()
+            self.fs_cfg = profile.load_fs_config()  # new agent's fs policy (@ refs, picker)
+            self.plugin_gate = _resolve_plugin_gate(self.profile)
+            # Modes (Spec B): a different agent has a different modes_policy.yaml (or
+            # none) — reload it and reset the thread's stored mode if the new agent
+            # doesn't define it (mirrors the plugin_gate re-resolve right above).
+            self._refresh_mode()
         await self._rebuild()
         # D56: the new agent has its own shell policy, so the plugin monitors
         # that are running are vetted again (and one the new agent refuses is
