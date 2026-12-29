@@ -65,7 +65,7 @@ voice-local = [
     "piper-tts>=1.4.2,<1.9.0",
     "sounddevice~=0.5.5",
 ]
-code = ["pydantic-monty~=1.7"]  # F60: the interpreter behind run_code (ziro.code.runtime)
+code = ["pydantic-monty~=1.7; sys_platform != 'win32'"]  # F60: the interpreter behind run_code (ziro.code.runtime), off on Windows
 all = ["ziro-core[guardrails-local,voice-local,code]"]
 
 [project.urls]
