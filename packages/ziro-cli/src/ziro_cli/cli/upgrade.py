@@ -143,7 +143,11 @@ def _build(version: str, extras: tuple[str, ...] = ()) -> Path:
     """Create and populate ``versions/<version>``. Raises on any failure, having
     removed the partial tree so a retry starts clean."""
     env = layout.version_dir(version)
-    if env.exists():
+    kept = env.with_name(f"{env.name}.old")
+    shutil.rmtree(kept, ignore_errors=True)
+    if layout.is_usable(version):
+        os.replace(env, kept)  # rebuilt for a missing extra: it may be the rollback target
+    elif env.exists():
         shutil.rmtree(env, ignore_errors=True)
     env.parent.mkdir(parents=True, exist_ok=True)
 
@@ -189,7 +193,10 @@ def _build(version: str, extras: tuple[str, ...] = ()) -> Path:
         # Includes KeyboardInterrupt: a half-built environment must never be
         # left where a later run could mistake it for a complete one.
         shutil.rmtree(env, ignore_errors=True)
+        if kept.exists():
+            os.replace(kept, env)
         raise
+    shutil.rmtree(kept, ignore_errors=True)
     return env
 
 

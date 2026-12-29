@@ -346,12 +346,13 @@ def test_a_plain_upgrade_never_goes_back(
     assert upgrade._install("0.4.9") == 0
     assert layout.current_version() == "0.4.9"
 
+
 # --------------------------------------------------------------- opt-in extras
 
 
 def test_installed_extras_needs_every_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     present = {"piper"}
-    monkeypatch.setattr(upgrade, "find_spec", lambda name: object() if name in present else None, raising=False)
+    monkeypatch.setattr(upgrade, "find_spec", lambda name: object() if name in present else None)
     assert upgrade.installed_extras() == ()
     present.add("faster_whisper")
     assert upgrade.installed_extras() == ("voice-local",)
@@ -369,7 +370,7 @@ def test_every_ziro_extra_has_a_probe() -> None:
 
 def test_extra_without_a_capability_is_carried(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(upgrade.OPT_IN_EXTRAS, "x", ("json",))
-    monkeypatch.setattr(upgrade, "find_spec", lambda name: object() if name == "json" else None, raising=False)
+    monkeypatch.setattr(upgrade, "find_spec", lambda name: object() if name == "json" else None)
     assert upgrade.installed_extras() == ("x",)
 
 
@@ -434,7 +435,7 @@ def test_guardrails_extra_downloads_spacy_model(
             raise subprocess.CalledProcessError(1, cmd)
 
     monkeypatch.setattr(upgrade, "_find_uv", lambda: uv)
-    monkeypatch.setattr(upgrade, "find_spec", lambda name: object() if model_present else None, raising=False)
+    monkeypatch.setattr(upgrade, "find_spec", lambda name: object() if model_present else None)
     monkeypatch.setattr(upgrade.subprocess, "run", run)
     env = upgrade._build("0.3.3", ("guardrails-local",))
     assert layout.is_usable("0.3.3")
@@ -459,7 +460,7 @@ def test_version_option_carries_extras_and_can_skip_them(
     layout.set_current("0.4.0")
     monkeypatch.setattr(upgrade, "_is_managed", lambda: True)
     monkeypatch.setattr(upgrade, "PYPI_HOST", "pypi.org")
-    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",), raising=False)
+    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",))
     builds: list[tuple[str, tuple[str, ...]]] = []
 
     def build(version: str, extras: tuple[str, ...] = ()) -> Path:
@@ -493,7 +494,7 @@ def test_finished_target_missing_an_extra_is_rebuilt(
     make_version("0.3.2")
     target = make_version("0.3.3")
     layout.set_current("0.3.2")
-    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",), raising=False)
+    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",))
     monkeypatch.setattr(upgrade, "_find_uv", lambda: "uv")
     calls: list[list[str]] = []
 
@@ -518,7 +519,7 @@ def test_failed_extra_leaves_live_install(
 ) -> None:
     make_version("0.3.2")
     layout.set_current("0.3.2")
-    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",), raising=False)
+    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",))
     monkeypatch.setattr(upgrade, "_find_uv", lambda: "uv")
 
     def run(cmd: list[str], **_: object) -> None:
@@ -532,3 +533,22 @@ def test_failed_extra_leaves_live_install(
     assert layout.current_version() == "0.3.2"
     assert not layout.version_dir("0.3.3").exists()
     assert "ziro upgrade --without-extras" in capsys.readouterr().err
+
+
+def test_failed_rebuild_keeps_the_rollback_version(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    make_version("0.3.2")
+    make_version("0.3.3")
+    layout.set_current("0.3.2")
+    layout.set_current("0.3.3")
+    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",))
+    monkeypatch.setattr(upgrade, "_find_uv", lambda: "uv")
+
+    def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        if "-c" in cmd:  # the probe: the extra is missing there
+            return subprocess.CompletedProcess(cmd, 1)
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(upgrade.subprocess, "run", run)
+    assert upgrade._install("0.3.2") == 1
+    assert layout.is_usable("0.3.2")
+    assert sorted(p.name for p in layout.versions_dir().iterdir()) == ["0.3.2", "0.3.3"]
