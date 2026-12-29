@@ -21,6 +21,7 @@ from ziro.core import install_layout as layout
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "ziro-home"))
+    monkeypatch.setattr(upgrade, "find_spec", lambda _: None)
     return layout.home()
 
 
@@ -149,7 +150,7 @@ def test_install_switches_to_an_already_built_version(
     make_version("0.2.10")
     make_version("0.2.11")
     layout.set_current("0.2.10")
-    monkeypatch.setattr(upgrade, "_build", lambda v: pytest.fail("should not rebuild"))
+    monkeypatch.setattr(upgrade, "_build", lambda v, extras=(): pytest.fail("should not rebuild"))
 
     assert upgrade._install("0.2.11") == 0
     assert layout.current_version() == "0.2.11"
@@ -161,7 +162,7 @@ def test_a_failed_build_leaves_the_live_install_alone(
     make_version("0.2.10")
     layout.set_current("0.2.10")
 
-    def boom(version: str) -> Path:
+    def boom(version: str, extras: tuple[str, ...] = ()) -> Path:
         raise subprocess.CalledProcessError(1, "pip")
 
     monkeypatch.setattr(upgrade, "_build", boom)
@@ -177,7 +178,7 @@ def test_install_prunes_down_to_current_and_previous(
         make_version(name)
     layout.set_current("0.2.9")
     layout.set_current("0.2.10")
-    monkeypatch.setattr(upgrade, "_build", lambda v: make_version(v))
+    monkeypatch.setattr(upgrade, "_build", lambda v, extras=(): make_version(v))
 
     assert upgrade._install("0.2.11") == 0
     assert sorted(p.name for p in layout.versions_dir().iterdir()) == ["0.2.10", "0.2.11"]
@@ -211,7 +212,7 @@ def test_install_refuses_a_version_it_would_not_create(
 
 def test_legacy_install_migrates_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     layout.legacy_venv().mkdir(parents=True)
-    monkeypatch.setattr(upgrade, "_build", lambda v: make_version(v))
+    monkeypatch.setattr(upgrade, "_build", lambda v, extras=(): make_version(v))
     calls: list[int] = []
     monkeypatch.setattr(upgrade, "_migrate_from_legacy", lambda: calls.append(1))
 
@@ -344,3 +345,190 @@ def test_a_plain_upgrade_never_goes_back(
     # asking for that version by name still works
     assert upgrade._install("0.4.9") == 0
     assert layout.current_version() == "0.4.9"
+
+# --------------------------------------------------------------- opt-in extras
+
+
+def test_installed_extras_needs_every_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    present = {"piper"}
+    monkeypatch.setattr(upgrade, "find_spec", lambda name: object() if name in present else None, raising=False)
+    assert upgrade.installed_extras() == ()
+    present.add("faster_whisper")
+    assert upgrade.installed_extras() == ("voice-local",)
+    present.update(("presidio_analyzer", "llama_cpp", "spacy"))
+    assert upgrade.installed_extras() == ("guardrails-local", "voice-local")
+
+
+def test_every_ziro_extra_has_a_probe() -> None:
+    import tomllib
+
+    project = Path(__file__).parents[1] / "packages/ziro-cli/pyproject.toml"
+    extras = tomllib.loads(project.read_text())["project"]["optional-dependencies"]
+    assert set(upgrade.OPT_IN_EXTRAS) == set(extras) - {"all"}
+
+
+def test_extra_without_a_capability_is_carried(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(upgrade.OPT_IN_EXTRAS, "x", ("json",))
+    monkeypatch.setattr(upgrade, "find_spec", lambda name: object() if name == "json" else None, raising=False)
+    assert upgrade.installed_extras() == ("x",)
+
+
+def test_probes_match_the_capabilities() -> None:
+    from ziro.capabilities.builtins import BUILTIN_CAPABILITIES
+
+    for capability in BUILTIN_CAPABILITIES:
+        for extra in capability.extras:
+            assert upgrade.OPT_IN_EXTRAS[extra] == capability.probe_imports
+
+
+@pytest.mark.parametrize("uv", ["uv", None])
+@pytest.mark.parametrize("host", ["pypi.org", "test.pypi.org"])
+@pytest.mark.parametrize("extras", [(), ("voice-local",), ("guardrails-local", "voice-local")])
+def test_build_carries_extras(
+    home: Path, monkeypatch: pytest.MonkeyPatch, uv: str | None, host: str, extras: tuple[str, ...]
+) -> None:
+    from packaging.requirements import Requirement
+
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_: object) -> None:
+        calls.append(cmd)
+        if "install" in cmd:
+            make_version("0.3.3")
+
+    monkeypatch.setattr(upgrade, "_find_uv", lambda: uv)
+    monkeypatch.setattr(upgrade, "PYPI_HOST", host)
+    monkeypatch.setattr(upgrade.subprocess, "run", run)
+    upgrade._build("0.3.3", extras)
+    spec = "ziro" + (f"[{','.join(extras)}]" if extras else "") + "==0.3.3"
+    install = calls[-1]
+    assert install[-2:] == [spec, "ziro-core==0.3.3"]
+    requirement = Requirement(install[-2])
+    assert requirement.extras == set(extras)
+    assert str(requirement.specifier) == "==0.3.3"
+    if host == "test.pypi.org":
+        assert install.count("--find-links") == 2
+        assert "https://test.pypi.org/simple/ziro/" in install
+        assert "https://test.pypi.org/simple/ziro-core/" in install
+        assert "https://pypi.org/simple/" in install
+    else:
+        assert "--find-links" not in install
+
+
+@pytest.mark.parametrize("uv", ["uv", None])
+@pytest.mark.parametrize("model_present", [False, True])
+@pytest.mark.parametrize("fail_step", [None, "pip", "download"])
+def test_guardrails_extra_downloads_spacy_model(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    uv: str | None, model_present: bool, fail_step: str | None,
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_: object) -> None:
+        calls.append(cmd)
+        if "ziro[guardrails-local]==0.3.3" in cmd:
+            make_version("0.3.3")
+        elif (fail_step == "download" and "download" in cmd) or (
+            fail_step == "pip" and cmd[-1] == "pip"
+        ):
+            raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(upgrade, "_find_uv", lambda: uv)
+    monkeypatch.setattr(upgrade, "find_spec", lambda name: object() if model_present else None, raising=False)
+    monkeypatch.setattr(upgrade.subprocess, "run", run)
+    env = upgrade._build("0.3.3", ("guardrails-local",))
+    assert layout.is_usable("0.3.3")
+    download = [str(layout.python_exe(env)), "-m", "spacy", "download", "en_core_web_lg"]
+    if model_present:
+        if not (uv and fail_step == "pip"):
+            assert download in calls
+        if uv:
+            assert calls[2] == [uv, "pip", "install", "--python", str(layout.python_exe(env)), "pip"]
+        if fail_step == "download" or (uv and fail_step == "pip"):
+            assert "en_core_web_lg" in capsys.readouterr().out
+    else:
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize("without_extras", [False, True])
+@pytest.mark.parametrize("testpypi", [False, True])
+def test_version_option_carries_extras_and_can_skip_them(
+    home: Path, monkeypatch: pytest.MonkeyPatch, without_extras: bool, testpypi: bool,
+) -> None:
+    make_version("0.4.0")
+    layout.set_current("0.4.0")
+    monkeypatch.setattr(upgrade, "_is_managed", lambda: True)
+    monkeypatch.setattr(upgrade, "PYPI_HOST", "pypi.org")
+    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",), raising=False)
+    builds: list[tuple[str, tuple[str, ...]]] = []
+
+    def build(version: str, extras: tuple[str, ...] = ()) -> Path:
+        builds.append((version, extras))
+        return make_version(version)
+
+    monkeypatch.setattr(upgrade, "_build", build)
+    monkeypatch.setattr(upgrade, "fetch_latest_version", lambda _: pytest.fail("explicit version must not query latest"))
+    args = ["--version", "0.3.3"]
+    if without_extras:
+        args.append("--without-extras")
+    if testpypi:
+        args.append("--testpypi")
+    with pytest.raises(SystemExit) as exc:
+        upgrade.main(args)
+    assert exc.value.code == 0
+    assert builds == [("0.3.3", () if without_extras else ("voice-local",))]
+    assert layout.current_version() == "0.3.3"
+    # Rollback reuses the original environment without rebuilding it.
+    with pytest.raises(SystemExit) as exc:
+        upgrade.main(["--rollback"])
+    assert exc.value.code == 0
+    assert layout.current_version() == "0.4.0"
+    assert len(builds) == 1
+
+
+@pytest.mark.parametrize("target_has_extra", [False, True])
+def test_finished_target_missing_an_extra_is_rebuilt(
+    home: Path, monkeypatch: pytest.MonkeyPatch, target_has_extra: bool,
+) -> None:
+    make_version("0.3.2")
+    target = make_version("0.3.3")
+    layout.set_current("0.3.2")
+    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",), raising=False)
+    monkeypatch.setattr(upgrade, "_find_uv", lambda: "uv")
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if "-c" in cmd:
+            assert cmd[0] == str(layout.python_exe(target))
+            assert "faster_whisper" in cmd[2] and "piper" in cmd[2]
+            return subprocess.CompletedProcess(cmd, 0 if target_has_extra else 1)
+        if "install" in cmd:
+            make_version("0.3.3")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(upgrade.subprocess, "run", run)
+    assert upgrade._install("0.3.3") == 0
+    assert layout.current_version() == "0.3.3"
+    assert any("install" in cmd for cmd in calls) != target_has_extra
+
+
+def test_failed_extra_leaves_live_install(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_version("0.3.2")
+    layout.set_current("0.3.2")
+    monkeypatch.setattr(upgrade, "installed_extras", lambda: ("voice-local",), raising=False)
+    monkeypatch.setattr(upgrade, "_find_uv", lambda: "uv")
+
+    def run(cmd: list[str], **_: object) -> None:
+        make_version("0.3.3", complete=False)
+        if "install" in cmd:
+            assert "ziro[voice-local]==0.3.3" in cmd
+            raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(upgrade.subprocess, "run", run)
+    assert upgrade._install("0.3.3") == 1
+    assert layout.current_version() == "0.3.2"
+    assert not layout.version_dir("0.3.3").exists()
+    assert "ziro upgrade --without-extras" in capsys.readouterr().err
