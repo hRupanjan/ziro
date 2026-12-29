@@ -706,7 +706,7 @@ def check_plugin_mcp() -> list[Issue]:
             if comp.kind == "mcp_server":
                 name = f"{ns}:{comp.name}"
                 out.append(Issue(str(_plugin_dir(p) or p.id), None, "plugin", "error", name,
-                                 f"the name {name!r} is reserved for built-in tools; {reserved_namespace_fix(name)}",
+                                 f"the name {name!r} is reserved for built-in tools; {reserved_namespace_fix(name, plugin=True)}",
                                  E.SERVER_UNUSED))
     return out
 
