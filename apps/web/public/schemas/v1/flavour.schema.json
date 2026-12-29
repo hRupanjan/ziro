@@ -108,6 +108,9 @@
         "^([^/]+/)?clarify_policy\\.yaml$": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/clarify"
         },
+        "^([^/]+/)?code_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/code"
+        },
         "^([^/]+/)?compaction_policy\\.yaml$": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/compaction"
         },
@@ -213,6 +216,9 @@
         },
         "clarify_policy.yaml": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/clarify"
+        },
+        "code_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/code"
         },
         "compaction_policy.yaml": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/compaction"

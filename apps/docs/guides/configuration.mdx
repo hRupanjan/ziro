@@ -122,6 +122,7 @@ everything in it that could give an agent more access. If its files change later
   - `subagents`: lower numbers, switches turned off, fewer allowed children, more denied ones.
   - `resources`: lower numbers, never below 1, and `background_shells.persist_default` off.
   - `core_tools`: without the tools that your own `denylist` names.
+  - `code`: a stricter `mode` or `approvals`, and a lower `max_calls`.
   - `models.yaml`: a model capability turned off, and a higher `long_context_tokens`.
 
   <Visibility for="agents">

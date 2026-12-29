@@ -21,6 +21,7 @@ from __future__ import annotations
 import fnmatch
 from typing import Any, Mapping
 
+from ziro.code.config import RUN_CODE_QNAME
 from ziro.modes.models import ModeSpec, ModesConfig
 from ziro.permissions.models import PermissionDecision, PermissionPolicy
 from ziro.permissions.policy import _matches, evaluate
@@ -102,6 +103,15 @@ def apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: str
     """The mode-overlaid F06 verdict. An ``lsp:*`` call is the stricter of its own
     verdict and ``fs:read_file``'s, so denying file reads also denies the language
     server's view of them (every front-end, mode and subagent goes through here)."""
+    if qname == RUN_CODE_QNAME:
+        # A script changes nothing but through its calls, and each is judged by itself: only a rule that names
+        # `code:` is about this one. A general `ask: ["*"]` would ask twice, or for the wrong thing.
+        named = {rules: [g for g in getattr(policy, rules) if g.startswith("code:")]
+                 for rules in ("deny", "ask", "allow", "dangerous_default_deny")}
+        policy = policy.model_copy(update={**named, "default_action": "allow"})
+        mode = mode.model_copy(update={rules: [g for g in getattr(mode, rules) if g.startswith("code:")]
+                                       for rules in ("deny", "ask", "allow")})
+        mutating_globs = ()
     own = _apply_mode(policy, mode, qname, source, thread_grants, durable_grants, mutating_globs, session_grants)
     if not qname.startswith("lsp:") or own.action == "deny":
         return own

@@ -41,6 +41,7 @@ import re
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
+from ziro.code.config import CODE_CALLS
 from ziro.hooks.models import HookContext, HookDecision
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -75,6 +76,14 @@ def _is_inline_write(cmd: str) -> bool:
     return ("python-c" in c or "python3-c" in c) and (".write(" in c or "open(" in c)
 
 
+def _script_shell_pairs(msg: Any) -> list[tuple[str, str]]:
+    """The run_shell calls a script made (F60): they have no messages of their own, only this list on the result
+    of ``run_code``."""
+    calls = (getattr(msg, "additional_kwargs", None) or {}).get(CODE_CALLS)
+    return [(str(c.get("args", "")), str(c.get("result", ""))) for c in calls or []
+            if isinstance(c, dict) and str(c.get("name", "")).endswith("run_shell")]
+
+
 def _run_shell_pairs(messages: list) -> list[tuple[str, str]]:
     """Pair each run_shell tool call with its raw result text, in order.
 
@@ -96,6 +105,7 @@ def _run_shell_pairs(messages: list) -> list[tuple[str, str]]:
         if tid and tid in cmd_by_id:
             content = m.content if isinstance(getattr(m, "content", None), str) else str(getattr(m, "content", ""))
             pairs.append((cmd_by_id[tid], content))
+        pairs += _script_shell_pairs(m)
     return pairs
 
 

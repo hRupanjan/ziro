@@ -47,6 +47,7 @@ from ziro.guardrails import (
     route_after_input_guard,
 )
 from ziro.tools.meta_tools import make_meta_tools
+from ziro.code.config import RUN_CODE, CodeMode, load_code_config, turn_mode, usable_mode
 from ziro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
@@ -74,6 +75,7 @@ def _build_compaction_node(
     provider: str | None = None,
     runner=None,
     secret_store: "SecretStore | None" = None,
+    code_mode: CodeMode = "off",
 ):
     """Construct the compaction node, or return None when disabled.
 
@@ -98,7 +100,7 @@ def _build_compaction_node(
     from ziro.compaction.tokenizer import count_tokens
     from ziro.compaction.window import resolve_context_window
     from ziro.core.config import get_default_model, get_default_provider, get_summary_llm
-    from ziro.graph.nodes import BASE_SYSTEM, skill_discovery_wording
+    from ziro.graph.nodes import BASE_SYSTEM, code_only_wording, skill_discovery_wording
 
     _prov = provider or profile.provider or get_default_provider(secret_store)
     model = model or profile.model or get_default_model(_prov)
@@ -117,7 +119,12 @@ def _build_compaction_node(
     core_qnames = core_qualified_names(registry, core_tools)
 
     def schema_bytes_fn(active_names: list[str]) -> int:
-        offered = bound_tools(registry, core_tools, meta_tools, core_qnames, active_names)
+        mode = code_mode
+        if mode != "off":
+            from langgraph.config import get_config
+
+            mode = turn_mode(mode, get_config().get("configurable") or {})  # the node and the edge both run with one
+        offered = bound_tools(registry, core_tools, meta_tools, core_qnames, active_names, mode)
         return _schema_bytes([t for _, t in offered.values()])
 
     # Token cost of the rendered persona/system prompt — the largest *fixed*
@@ -141,6 +148,8 @@ def _build_compaction_node(
             ),
             getattr(profile, "skill_discovery", "legacy"),
         )
+        if code_mode == "only":
+            base_prompt = code_only_wording(base_prompt)
         custom = agent_cfg.system_prompt
         if custom:
             base_prompt = base_prompt + "\n\n## Additional Instructions\n" + custom
@@ -568,14 +577,6 @@ def build_graph(
         # launch-time warm left; tools and skills search by keyword). Cheap to call.
         schedule_reranker_warm()
 
-    # Meta-tools: the discovery surface — always bound.
-    meta_tools = make_meta_tools(
-        registry,
-        search_k=policy.search_k,
-        max_active=policy.max_active,
-        denylist=policy.denylist,
-    )
-
     # The tool-output ingestion cap is a compaction concern but applies even when
     # compaction's master flag is off (it bounds a single oversized ToolMessage
     # regardless). When enabled, tighten it to the model's window via
@@ -592,6 +593,29 @@ def build_graph(
         _tool_cap = resolve_tool_message_cap(_window, _compaction_cfg, _model, _prov)
     else:
         _tool_cap = None
+
+    # F60: `run_code`, when the agent's `code` setting asks for it and this machine can run it. It is no tool of
+    # the registry, which child graphs share: each graph makes its own, from its own agent's setting.
+    code_mode, code_off = usable_mode(profile)
+    if code_mode != "off" and any(t.name == RUN_CODE for t in core_tools):
+        code_mode, code_off = "off", f"another tool is already called {RUN_CODE}"
+    code = None
+    if code_mode != "off":
+        from ziro.code.tool import CodeTools
+
+        code = CodeTools(load_code_config(profile), registry, core_tools, _tool_cap)
+
+    # Meta-tools: the discovery surface — always bound.
+    meta_tools = make_meta_tools(
+        registry,
+        search_k=policy.search_k,
+        max_active=policy.max_active,
+        denylist=policy.denylist,
+        load_reply=code.load_reply if code is not None else None,
+    )
+    if code is not None:
+        meta_tools.append(code.tool)
+        code.meta_tools = meta_tools
 
     policies = profile.load_policies()
     # Monorepo phase 3: a SpecProfile can inject GuardrailBackend OBJECTS
@@ -613,6 +637,8 @@ def build_graph(
         hard_budget=policy.hard_tool_round_budget,
         model=_model, provider=_prov,
         input_guard=evaluator if policies.enable_input_guard else None,
+        code=code,
+        code_off=f"code.mode: {load_code_config(profile).mode} has no effect: {code_off}" if code_off else "",
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the
@@ -632,12 +658,13 @@ def build_graph(
         modes_config=modes_config,
         redactor=Redactor(secret_store),
         load_shell_config=getattr(profile, "load_shell_config", None),
+        code=code,
     )
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---
     compaction_node = _build_compaction_node(
         profile, registry, core_tools, meta_tools, store,
-        model=model, provider=provider, runner=runner, secret_store=secret_store,
+        model=model, provider=provider, runner=runner, secret_store=secret_store, code_mode=code_mode,
     )
 
     from ziro.context.node import make_context_node
@@ -707,6 +734,7 @@ def build_graph(
             [q for q in registry.expand(_core_names) if registry.get([q])],
             profile.load_fs_config(), permission_policy,
             profile.load_attachment_config(),
+            code_mode,
         ),
     )
     graph.add_edge("expand_refs", entry_target)

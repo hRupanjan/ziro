@@ -45,6 +45,7 @@ SECTION_MAP: dict[str, str] = {
     "shell_policy.yaml": "shell",
     "voice_policy.yaml": "voice",
     "queue_policy.yaml": "queue",
+    "code_policy.yaml": "code",
 }
 
 _SETTINGS = "settings.yaml"

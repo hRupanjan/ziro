@@ -34,6 +34,7 @@ _MODELS: dict[str, str] = {
     "shell": "ziro.tools.shell_models:ShellConfig",
     "voice": "ziro.voice.models:VoiceConfig",
     "queue": "ziro.queue.models:QueueConfig",
+    "code": "ziro.code.config:CodeConfig",
 }
 
 

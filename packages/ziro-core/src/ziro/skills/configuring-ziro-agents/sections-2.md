@@ -164,6 +164,22 @@ Local voice needs `/capability add voice-local` once.
 | `requeue_running_on_start` | `true` | Take up interrupted jobs again |
 | `result_ttl_days` | `7` | Finished jobs, their chat and images are deleted after this. The next `--submit` cleans up every agent's jobs, so to keep them set `resources.jobs.result_ttl_days: 0` |
 
+## `code` (code_policy.yaml)
+
+The agent writes Python that calls its tools, with the `run_code` tool. Good for many calls whose results can be
+filtered in code. Needs the `code` extra (`pip install "ziro[code]"`). Not on Windows yet, and untested on macOS. Without
+the extra, or in a host without an approval queue, the tools stay as they are and Ziro says so once.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `"off"` | `mixed`: `run_code` joins the other tools. `only`: nearly every tool is called from code |
+| `approvals` | `call` | Each call asks as usual. `script`: one approval covers a script's calls, but not what is asked every time |
+| `max_calls` | `50` | Tool calls one script may make, `1` to `200` |
+
+- Rules, modes, hooks and limits apply to every call in a script. `run_code` itself is allowed, unless a rule names
+  it: `permissions.deny: ["code:*"]`.
+- A subagent has its own setting, in `agents/<subagent id>/settings.yaml`. It does not inherit this one.
+
 ## `system_info` (system_info_policy.yaml)
 
 | Field | Default | Meaning |

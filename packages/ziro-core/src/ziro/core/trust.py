@@ -83,8 +83,8 @@ DANGEROUS_KEYS: dict[str, frozenset[str]] = {
 # Keys an untrusted project layer may set ONLY to the one value that tightens:
 # ``shell.mode: sandbox`` never falls back to the host, so it is honoured, while
 # any other mode is dropped. Applied next to ``DANGEROUS_KEYS`` (see
-# ``AgentProfile._section``), never through ``narrow_untrusted``: that one clamps
-# ``SpawnPolicy`` numbers and knows nothing about enumerated values.
+# ``AgentProfile._section``), never through ``narrow_untrusted``: that one keeps the
+# stricter of two values, and here every other value is dropped.
 TIGHTEN_ONLY_VALUES: dict[str, dict[str, object]] = {
     "shell": {"mode": "sandbox", "enabled": False, "confine": True},
 }
@@ -111,7 +111,20 @@ NARROW_KEYS: dict[str, frozenset[str]] = {
         "child_recursion_count_default", "max_child_requests",
     }),
     "tools": frozenset({"core_tools"}),
+    "code": frozenset({"mode", "approvals", "max_calls"}),
 }
+
+# The named values of ``NARROW_KEYS``, the strictest first.
+_STRICTEST_FIRST: dict[tuple[str, str], tuple[str, ...]] = {
+    ("code", "mode"): ("off", "mixed", "only"),
+    ("code", "approvals"): ("call", "script"),
+}
+
+
+def _stricter(order: tuple[str, ...], lower: object, value: object) -> object:
+    """The stricter of two named values; one that is not in ``order`` cannot narrow (fail closed)."""
+    names = ["off" if v is False else v for v in (lower, value)]  # YAML reads a bare `off` as false
+    return min(names, key=order.index) if all(isinstance(n, str) and n in order for n in names) else lower
 
 
 def _tighter(lower: object, value: object) -> object:
@@ -135,9 +148,13 @@ def narrow_untrusted(section: str, lower: dict, contribution: dict) -> dict:
             x for x in core if isinstance(x, str) and x not in denied
             and not ((":" not in x or x.endswith(":*")) and any(d.split(":")[0] == x.split(":")[0] for d in denied))
         ] if isinstance(core, list) else []}
-    from ziro.subagents.models import SpawnPolicy
+    from pydantic import BaseModel
 
-    fields = SpawnPolicy.model_fields
+    from ziro.schemas.sections import section_model
+
+    model = section_model(section)
+    assert issubclass(model, BaseModel)
+    fields = model.model_fields
     out = dict(contribution)
     no_child = False
     for key in keys:
@@ -154,6 +171,8 @@ def narrow_untrusted(section: str, lower: dict, contribution: dict) -> dict:
                 kept = [x for x in value if x in low]
                 no_child = not kept  # ``[]`` would read back as "any child"
                 out[key] = kept or low
+        elif order := _STRICTEST_FIRST.get((section, key)):
+            out[key] = _stricter(order, low, value)
         else:
             out[key] = _tighter(low, value)
     if no_child:

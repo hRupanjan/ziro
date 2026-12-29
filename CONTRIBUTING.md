@@ -260,6 +260,7 @@ switchable mid-chat**; relaunch to change.
 | `memory_policy.yaml` | Fact extraction and reflection; `project_memory_enabled` |
 | `voice_policy.yaml` | `enabled`, STT and TTS backend plus model |
 | `queue_policy.yaml` | Session queue (`inflight_max_depth`, `deliver_when`) and the background worker (default off) |
+| `code_policy.yaml` | Tools called from Python the model writes: `mode` (default off), `approvals`, `max_calls` |
 | `agents_md_policy.yaml` | AGENTS.md ingestion: `enabled`, size cap |
 | `.subagents/<id>.agent.md` | Single-file subagent definition (frontmatter plus Markdown system prompt) |
 

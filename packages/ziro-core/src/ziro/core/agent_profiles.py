@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from ziro.memory.scopes import AgentMemory
     from ziro.agents_md import AgentsMdConfig
     from ziro.clarify.models import ClarifyConfig
+    from ziro.code.config import CodeConfig
     from ziro.compaction.models import CompactionConfig
     from ziro.core.flavours import FlavourManifest
     from ziro.core.agent_md import AgentDefinition
@@ -102,6 +103,7 @@ _LEGACY_FILE: dict[str, str] = {
     "shell": "shell_policy.yaml",
     "voice": "voice_policy.yaml",
     "queue": "queue_policy.yaml",
+    "code": "code_policy.yaml",
 }
 
 
@@ -344,6 +346,7 @@ class AgentProfile:
         from ziro.core.trust import (
             DANGEROUS_KEYS,
             DANGEROUS_SECTIONS,
+            NARROW_KEYS,
             TIGHTEN_ONLY_VALUES,
             narrow_untrusted,
             strip_untrusted,
@@ -354,7 +357,7 @@ class AgentProfile:
         tighten_only = TIGHTEN_ONLY_VALUES.get(name, {})
         untrusted = (
             _untrusted_project_ziro()
-            if name in DANGEROUS_SECTIONS or drop_keys or tighten_only
+            if name in DANGEROUS_SECTIONS or drop_keys or tighten_only or name in NARROW_KEYS
             else None
         )
         merged: dict | None = None
@@ -676,6 +679,11 @@ class AgentProfile:
         from ziro.core.config import load_queue_config
 
         return self._cfg("queue", "queue_policy.yaml", load_queue_config)
+
+    def load_code_config(self) -> "CodeConfig":
+        from ziro.code.config import CodeConfig
+
+        return CodeConfig(**(self._section("code") or {}))
 
 
 def _read_yaml(path: Path, encoding: str | None = None) -> object:

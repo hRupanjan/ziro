@@ -11,7 +11,8 @@ import asyncio
 import copy
 import threading
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -21,6 +22,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
 from loguru import logger
 
+from ziro.code.config import CODE_CALLS, RUN_CODE_QNAME
 from ziro.graph import nodes  # tests patch REATTACH_TOOLS and _lsp_after_tool there: read those two through the module
 from ziro.graph.approvals import OWNS_KEY
 from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer, ToolCall
@@ -55,6 +57,7 @@ if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
     from langgraph.store.base import BaseStore
 
+    from ziro.code.bridge import CallRecord
     from ziro.lsp.manager import LspManager
     from ziro.modes.models import ModesConfig
     from ziro.permissions.commands import CommandVerdict
@@ -116,7 +119,14 @@ class RoundContext:
     revalidate_git: set[str] = field(default_factory=set)
     ran_any: bool = False
     todos_now: list = field(default_factory=list)  # the list as this round's task tools leave it
-    script: ScriptApproval | None = None  # set in the copy the calls of one script share
+    # set in the copy the calls of one script share:
+    script: ScriptApproval | None = None
+    code_calls: Callable[[], list[CallRecord]] | None = None  # the script's calls so far, for hooks
+
+
+
+CURRENT_ROUND: ContextVar[RoundContext | None] = ContextVar("ziro_current_round", default=None)
+"""The round of the tool that is running, for the one that runs others itself (``run_code``)."""
 
 
 @dataclass(frozen=True)
@@ -203,10 +213,32 @@ def _script_allows(ctx: RoundContext, gate: _Gate) -> bool:
 
 def _call_hook_context(ctx: RoundContext, name: str, call_id: str, qname: str, tool_source: str) -> Callable[..., HookContext]:
     def _hctx(event: HookEvent, **kw) -> HookContext:
+        state: Mapping[str, object] = ctx.state
+        if ctx.code_calls is not None and (calls := ctx.code_calls()):
+            # a script's calls get into the thread only when it ends, and the loop guards look for them there
+            so_far = ToolMessage("", tool_call_id="", additional_kwargs={CODE_CALLS: [asdict(c) for c in calls]})
+            state = {**state, "messages": [*(ctx.state.get("messages") or []), so_far]}
         return hook_context(
-            event, ctx.config, state=ctx.state, modes_config=ctx.modes_config, tool_name=name, qualified_name=qname,
+            event, ctx.config, state=state, modes_config=ctx.modes_config, tool_name=name, qualified_name=qname,
             bare_name=ctx.invoke_name_map.get(name), tool_source=tool_source, tool_use_id=call_id, **kw)
     return _hctx
+
+
+def shown_code(code: str, redactor: Callable[[str], str] | None) -> str:
+    """Code for a prompt: whole, and nothing in it can move the cursor, hide or reorder what is read. Blocking."""
+    code = redactor(code) if redactor is not None else code
+    return "".join(c if c in "\n\t" or c.isprintable() else c.encode("unicode_escape").decode() for c in code)
+
+
+async def _prompt_args(ctx: RoundContext, qname: str, args: dict[str, object], from_code: bool) -> tuple[dict[str, object], dict[str, object]]:
+    """The arguments as a prompt shows them, and what else it says. Code is shown whole: the arguments are cut."""
+    from ziro.permissions.gate import redact_args
+
+    extra: dict[str, object] = {"origin": "called from code"} if from_code else {}
+    if qname == RUN_CODE_QNAME:
+        extra["code"] = await asyncio.to_thread(shown_code, str(args.get("code", "")), ctx.redactor)
+        args = {name: value for name, value in args.items() if name != "code"}
+    return redact_args(args), extra
 
 
 async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
@@ -357,8 +389,6 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
             if gate.grant_key not in state_update["tool_permissions"]:
                 state_update["tool_permissions"].append(gate.grant_key)
     elif _perm_policy is not None:
-        from ziro.permissions.gate import redact_args
-
         gate = await asyncio.to_thread(
             _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
             args, grants_now, ctx.durable_grants, frozenset(session_grants), recheck=from_code,
@@ -406,7 +436,7 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
                 # auto-denies (fail-closed) so a single-shot run never hangs.
                 from ziro.graph.interrupts import arequest_permission, request_permission
 
-                shown = redact_args(args)
+                shown, extra = await _prompt_args(ctx, qname, args, from_code)
                 granted = ((getattr(tool_map.get(name), "metadata", None) or {}).get("granted_secrets"))
                 if granted:  # F57 item 8: the user sees which secret values the command will get
                     shown = {**shown, "secrets granted": ", ".join(map(str, granted))}
@@ -424,7 +454,6 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
                     shown = {**shown, "uncommitted_changes": summary}
                     git_check = (git_path, summary)
                 reason, options = gate.ask_reason, gate.ask_options
-                extra: dict[str, object] = {"origin": "called from code"} if from_code else {}
                 script = ctx.script if _script_decides(ctx, gate) else None
                 if script is not None:
                     if script.answer == "deny":
@@ -510,17 +539,16 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
         if (outcome.payload or {}).get("hitl") is True:
             # A plugin hook asks the human (Claude Code `permissionDecision: "ask"`).
             from ziro.graph.interrupts import arequest_permission, request_permission
-            from ziro.permissions.gate import redact_args
-
+            shown, extra = await _prompt_args(ctx, qname, args, from_code)
             try:
                 if queue_path:
                     resp = await arequest_permission(
-                        qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
+                        qname, shown, reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
                         options=["allow", "deny"], call_id=call_id, stage="hook", config=config,
-                        extra={"origin": "called from code"} if from_code else {})
+                        extra=extra)
                 else:
                     resp = request_permission(
-                        qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
+                        qname, shown, reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
                         options=["allow", "deny"], call_id=call_id, stage="hook")
             except MisroutedAnswer:
                 return Refused(_MISROUTED.format(qname), "interrupted")
@@ -610,6 +638,7 @@ async def execute(ctx: RoundContext, plan: Planned) -> CallOutcome:
     try:
         invoke_name = invoke_name_map.get(name, name)
         current = CURRENT_CALL.set(ToolCall(call_id))  # an interrupt inside the tool names its call
+        in_round = CURRENT_ROUND.set(ctx)
         try:
             if not prompt_tool:
                 from ziro.graph.approvals import CHILD_TOOL_RAN_KEY
@@ -634,6 +663,7 @@ async def execute(ctx: RoundContext, plan: Planned) -> CallOutcome:
             if journal is not None and saved is None:
                 await asyncio.to_thread(journal.finished, jkey, result)
         finally:
+            CURRENT_ROUND.reset(in_round)
             CURRENT_CALL.reset(current)
     except GraphBubbleUp:
         if journal is not None and saved is None:

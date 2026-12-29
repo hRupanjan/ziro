@@ -22,10 +22,11 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
 from loguru import logger
 
+from ziro.code.config import DIRECT_ONLY
 from ziro.code.runtime import MAX_TOTAL_VALUES, ToolFn, ToolResult, count_values
 from ziro.code.stubs import HEADER, argument_names, function_names, stub_for
 from ziro.graph.nodes import _tool_content_text
-from ziro.graph.tool_call import CallOutcome, CallRequest, Refused, RoundContext, ScriptApproval, execute, judge
+from ziro.graph.tool_call import CallOutcome, CallRequest, Refused, RoundContext, ScriptApproval, execute, judge, shown_code
 from ziro.io.media import is_media_block
 from ziro.permissions.gate import redact_args
 from ziro.subagents.leases import LeaseLost
@@ -43,13 +44,6 @@ MAX_CALLS_CEILING = 200
 _MAX_DEPTH = 100
 _MAX_SHOWN_COMMAND = 10_000
 
-# They talk to the person, change what the model itself sees, or start another agent.
-DIRECT_ONLY = frozenset({
-    "clarify:ask_user_question", "handoff:request_handoff", "mode:exit_plan_mode",
-    "search_tools", "load_tools", "list_tools", "unload_tools",
-    "tasks:write_todos", "tasks:update_todo", "submit_result", "rag:load_skill", "rag:load_skill_ref",
-    "subagent:spawn_subagent", "subagent:dispatch_subagents", "code:run_code",
-})
 # Ziro's own tools here only read. Everything else runs one at a time, in the order code called it.
 PARALLEL_NAMESPACES = frozenset({"fs", "rag", "webfetch", "websearch", "lsp", "system"})
 
@@ -150,7 +144,8 @@ class CodeBridge:
     ``Command`` that ``run_code`` returns, so that it is saved together with the result."""
 
     def __init__(self, ctx: RoundContext, parent_call_id: str, *, max_calls: int,
-                 approvals: Literal["call", "script"], code: str) -> None:
+                 approvals: Literal["call", "script"], code: str, names: Mapping[str, str] | None = None) -> None:
+        """``names`` are the function names the model was told, by the name each tool is offered under."""
         if not ctx.queue_path:
             raise ValueError("calls from code need the approval queue: a script cannot be paused and played back")
         self.max_calls = min(max_calls, MAX_CALLS_CEILING)
@@ -171,7 +166,8 @@ class CodeBridge:
                 logger.debug("no argument names for '{}': {}", qname, type(exc).__name__)
             offered[name] = _Offered(name, qname, tool, arguments)
             secrets.update(dict.fromkeys(map(str, (tool.metadata or {}).get("granted_secrets") or ())))
-        names = function_names(offered)
+        told = {name: names[name] for name in offered if name in names} if names else {}
+        names = dict(sorted({**told, **function_names(offered.keys() - told.keys(), told.values())}.items()))
         self.functions: dict[str, ToolFn] = {py: self._function(offered[name]) for name, py in names.items()}
         self.stubs = HEADER + "\n".join(stub_for(py, offered[name].tool) for name, py in names.items()) + "\n"
 
@@ -189,7 +185,7 @@ class CodeBridge:
         # ran_any: every approval that showed the state of something is checked again right before its call runs,
         # so no order of parallel calls can get around that
         self._ctx = replace(ctx, state_update={"tool_permissions": list(granted)} if granted else {},
-                            ran_any=True, script=script)
+                            ran_any=True, script=script, code_calls=lambda: self.records)
 
         self._closed = False
         self._started = 0
@@ -272,7 +268,7 @@ class CodeBridge:
         try:
             args, blob = self._arguments(offered, positional, given)
         except ValueError as exc:
-            reason, shown = await asyncio.to_thread(lambda: (self._hide(str(exc)), self._hide(", ".join(given))))
+            reason, shown = await asyncio.to_thread(lambda: (self.hide(str(exc)), self.hide(", ".join(given))))
             self._records[index] = CallRecord(offered.qname, shown[:200], False, reason, "")
             return _refusal(reason)
         same = f"{offered.qname}\0{blob}"
@@ -287,12 +283,12 @@ class CodeBridge:
             async with self._judging:  # one at a time: the first answer may settle the next question
                 self._go_on()
                 if (script := self._ctx.script) is not None and not script.code:
-                    script.code = await asyncio.to_thread(self._shown_code)
+                    script.code = await asyncio.to_thread(shown_code, self._code, self._ctx.redactor)
                 verdict = await judge(self._ctx, CallRequest(offered.name, args, call_id, "code"))
                 await self._after_judge(verdict)
                 ended = self.stop_error is not None  # by this call, not by one that is judged while it is recorded
             if isinstance(verdict, Refused):
-                refused = await asyncio.to_thread(self._hide, verdict.message)
+                refused = await asyncio.to_thread(self.hide, verdict.message)
                 await self._record(index, offered, args, False, refused)
                 if ended:
                     raise self._stopped()
@@ -321,7 +317,7 @@ class CodeBridge:
         except Exception as exc:  # noqa: BLE001 - a check that fails must not let the call through, nor end the turn
             text = f"Error: {await self._ctx.error_text(exc)}"
             logger.warning("a call of '{}' from code failed: {}", offered.qname, text)
-            text = await asyncio.to_thread(self._hide, text)
+            text = await asyncio.to_thread(self.hide, text)
             await self._record(index, offered, ran, False, text)
             return _refusal(text)
 
@@ -382,7 +378,7 @@ class CodeBridge:
 
     # --- what code and the model get to see ----------------------------------------------------------------
 
-    def _hide(self, text: str) -> str:
+    def hide(self, text: str) -> str:
         """``text`` without secrets, also where JSON wrote one with escapes. Blocking: the redactor may read files.
 
         When only the unescaped text shows a secret, that is the text given back: correct JSON matters less."""
@@ -399,26 +395,21 @@ class CodeBridge:
                 return safe
         return text
 
-    def _shown_code(self) -> str:
-        """The code for the prompt: whole, and nothing in it can move the cursor, hide or reorder what is read."""
-        code = self._ctx.redactor(self._code) if self._ctx.redactor is not None else self._code
-        return "".join(c if c in "\n\t" or c.isprintable() else c.encode("unicode_escape").decode() for c in code)
-
     def _parsed(self, text: str) -> tuple[str, object]:
         """``text`` without secrets, and what it says when it is JSON."""
-        safe = self._hide(text)
+        safe = self.hide(text)
         if len(text) > MAX_DATA_BYTES or len(text.encode("utf-8", "replace")) > MAX_DATA_BYTES:
             return safe, None
         try:
             raw = json.loads(text)
-            data = _plain(raw, self._hide)
+            data = _plain(raw, self.hide)
             if data == raw:
                 return safe, data if safe == _valid_unicode(text) else None
             written = json.dumps(data, ensure_ascii=False)
         except (ValueError, RecursionError):
             return safe, None
         # a secret made of digits is a number here, which only the whole text shows
-        return (written, data) if self._hide(written) == written else (safe, None)
+        return (written, data) if self.hide(written) == written else (safe, None)
 
     async def _result(self, index: int, offered: _Offered, args: dict[str, object], outcome: CallOutcome) -> ToolResult:
         text, media = _without_media(outcome)
@@ -426,8 +417,8 @@ class CodeBridge:
             self._artifacts[index] = outcome.artifact
 
         def prepare() -> tuple[str, object, str]:
-            safe, data = (self._hide(text), None) if media or outcome.failed else self._parsed(text)
-            return safe, data, self._hide(outcome.extra)
+            safe, data = (self.hide(text), None) if media or outcome.failed else self._parsed(text)
+            return safe, data, self.hide(outcome.extra)
 
         text, data, extra = await asyncio.to_thread(prepare)
         if extra:
@@ -456,9 +447,9 @@ class CodeBridge:
 
         def shown() -> str:
             if shell:
-                return self._hide(str(args.get("command", "")))[:_MAX_SHOWN_COMMAND]
+                return self.hide(str(args.get("command", "")))[:_MAX_SHOWN_COMMAND]
             try:
-                safe = _plain(args, self._hide)  # before redact_args cuts: half a secret is not found
+                safe = _plain(args, self.hide)  # before redact_args cuts: half a secret is not found
             except ValueError:  # a hook may have put anything there
                 return "(not shown)"
             return json.dumps(redact_args(safe) if isinstance(safe, dict) else {}, ensure_ascii=False)[:200]

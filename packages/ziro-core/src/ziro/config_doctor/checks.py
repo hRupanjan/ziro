@@ -304,7 +304,7 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
             effect = E.UNTRUSTED  # the whole section is dropped before anything reads it
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
-    for section in ("subagents", "shell", "tools", "meta"):
+    for section in ("subagents", "shell", "tools", "meta", "code"):
         issues += _untrusted_key_issues(f, ctx, parsed, section, doc.get(section), (section,))
     issues += _nested_sandbox_issues(f, parsed, doc.get("shell"), ("shell",))
     issues += _sandbox_template_issues(f, parsed, doc.get("sandbox"), ("sandbox",))

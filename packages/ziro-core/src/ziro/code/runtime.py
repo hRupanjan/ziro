@@ -156,7 +156,7 @@ def _wrapper() -> Path:
         raise OSError("running code is not available on Windows yet")
     binary = _monty_binary()
     if binary is None:
-        raise OSError('running code needs the optional `code` extra: install "ziro[code]"')
+        raise OSError(f'running code needs the optional `code` extra: {sys.executable} -m pip install "ziro[code]"')
     folder = resolve_user_root() / "code"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if folder.is_symlink() or folder.stat().st_uid != os.getuid():
