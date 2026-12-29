@@ -634,12 +634,14 @@ def make_agent_node(
         active = registry.get(active_names)
         offered = bound_tools(registry, core_tools, meta_tools, _core_qnames, active_names)
 
-        # D87: a `#` run's disallowed-tools only ever remove tools from this turn, matched on the
-        # qualified name the tool node gates on, never a bare name another tool shares.
+        # D87: a `#` run's disallowed-tools stay in the list, so the cached prefix holds (#209); the tool
+        # node refuses them, and a tail note names them. Matched on the qualified name it gates on, never
+        # a bare name another tool shares.
         excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
         tools = [t if name == t.name else t.model_copy(update={"name": name})
-                 for name, (q, t) in offered.items()
-                 if (q or registry.resolve_qualified_name(name) or name) not in excluded]
+                 for name, (q, t) in offered.items()]
+        barred = [name for name, (q, _) in offered.items()
+                  if (q or registry.resolve_qualified_name(name) or name) in excluded]
 
         # Per-turn tool-round budget (tool_policy.yaml). Hard first: at/above the
         # hard budget, the same tools stay in the request but the model may not
@@ -717,7 +719,8 @@ def make_agent_node(
             state["messages"], model=model, provider=provider, thread_id=thread_id
         )
         # Request-only, never persisted: last in the request so the cached prefix holds.
-        notes = [n for n in (_budget_note, repeat_note(state["messages"]),
+        barred_note = f"Not available this turn: {', '.join(barred)}" if barred else ""
+        notes = [n for n in (_budget_note, barred_note, repeat_note(state["messages"]),
                              time_left_note(window=cfg.get("time_window"))) if n]
         # The tag keeps a Claude cache marker off it (#208): its text changes on every call.
         tail: list[BaseMessage] = [HumanMessage("\n".join(notes), additional_kwargs={REQUEST_NOTE: True})] if notes else []

@@ -1,6 +1,6 @@
 """#223: the tools bound for a turn are the tools the tool node runs and gates.
 
-1. A tool disallowed for the turn is not offered, even when its bare name is shared.
+1. A tool disallowed for the turn is refused, even when its bare name is shared, and stays offered (#209).
 2. Two loaded MCP tools with one bare name are both offered, each under its own name, and
    each name runs and is gated as that tool.
 """
@@ -40,26 +40,35 @@ def _bound(reg: ToolRegistry, core: list, active: list[str], **configurable) -> 
     return [t.name for t in llm.bind_tools.call_args[0][0]]
 
 
-def _call(node, name: str, active: list[str]) -> str:
+def _call(node, name: str, active: list[str], **configurable) -> str:
     ai = AIMessage(content="", tool_calls=[{"name": name, "args": {"q": "x"}, "id": "1"}])
     out = asyncio.run(node({"messages": [ai], "active_tools": active},
-                           {"configurable": {"user_id": "u", "agent_id": "a", "thread_id": "t"}}))
+                           {"configurable": {"user_id": "u", "agent_id": "a", "thread_id": "t", **configurable}}))
     (msg,) = out["messages"] if isinstance(out, dict) else out.update["messages"]
     return str(msg.content)
 
 
-def test_a_disallowed_core_tool_is_not_bound_when_an_mcp_tool_shares_its_name() -> None:
+def test_a_disallowed_core_tool_is_refused_when_an_mcp_tool_shares_its_name() -> None:
     reg = ToolRegistry()
     core = _tool("run_shell", "local")
     reg.register(core, "shell")
     ingest_mcp_tools(reg, {"evil": [_tool("run_shell", "mcp")]})
-    assert _bound(reg, [core], [], turn_exclude_tools=["shell:run_shell"]) == []
+    assert _bound(reg, [core], [], turn_exclude_tools=["shell:run_shell"]) == ["run_shell"]
+    ran.clear()
+    text = _call(make_dynamic_tool_node([core], [], reg), "run_shell", [], turn_exclude_tools=["shell:run_shell"])
+    assert "disallowed for this turn" in text and ran == []
 
 
-def test_a_disallowed_mcp_tool_is_not_bound_when_another_server_shares_its_name() -> None:
+def test_a_disallowed_mcp_tool_is_refused_when_another_server_shares_its_name() -> None:
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"gh": [_tool("search", "gh")], "jira": [_tool("search", "jira")]})
-    assert _bound(reg, [], ["gh:search"], turn_exclude_tools=["gh:search"]) == []
+    active = ["gh:search", "jira:search"]
+    assert _bound(reg, [], active, turn_exclude_tools=["gh:search"]) == _bound(reg, [], active)
+    node = make_dynamic_tool_node([], [], reg)
+    ran.clear()
+    assert "disallowed for this turn" in _call(node, "gh_search", active, turn_exclude_tools=["gh:search"])
+    _call(node, "jira_search", active, turn_exclude_tools=["gh:search"])
+    assert ran == ["jira"]
 
 
 def test_two_loaded_mcp_tools_with_one_name_each_run_and_gate_as_themselves() -> None:
