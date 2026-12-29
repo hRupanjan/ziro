@@ -227,7 +227,12 @@ def _lock_fd(fd: int) -> None:
         if sys.platform == "win32":
             import msvcrt
 
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            from ziro.state.fileio import _lock_windows
+
+            if os.fstat(fd).st_size == 0:  # msvcrt locks a byte: give it one, as ``file_lock`` does
+                os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+            _lock_windows(fd, msvcrt.locking, msvcrt.LK_LOCK)
         else:
             import fcntl
 
