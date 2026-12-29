@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
+from rich.padding import Padding
 from rich.text import Text
 from textual import events
 from textual.binding import Binding
@@ -315,6 +316,12 @@ class TranscriptLog(RichLog):
         # final reply was written below the fold (seen in e2e: reply in the
         # checkpoint, not on screen until a terminal resize).
         self._follow = True
+        self.scripts: list[str] = []  # the code of every run_code call shown here
+
+    def clear(self) -> "TranscriptLog":
+        self.scripts.clear()
+        super().clear()
+        return self
 
     def _at_bottom(self) -> bool:
         """True while the reader follows the bottom (has not scrolled up)."""
@@ -415,6 +422,20 @@ class TranscriptLog(RichLog):
         color = active().error if status == "error" else "dim"
         text = preview or ("error" if status == "error" else "done")
         self.write(f"  [{color}]⎿ {markup_escape(text)}[/{color}]")
+
+    def commit_code(self, code: str) -> None:
+        """Append a script's code as one line that opens it (F60)."""
+        self.scripts.append(code)
+        n = len(code.splitlines())
+        self.write(f"  [dim]▸ {n} line{'' if n == 1 else 's'} of code · "
+                   f"[u][@click=app.show_code({len(self.scripts) - 1})]open[/][/u] (F2)[/dim]")
+
+    def commit_code_call(self, name: str, args: str, status: str, reason: str) -> None:
+        """Append one call a script made, under its run_code line."""
+        ended = "ok" if status == "ok" else f"failed: {reason}"
+        color = "dim" if status == "ok" else active().error
+        # padding, not spaces: a long reason wraps under its own call
+        self.write(Padding.indent(Text(f"{name} {args}: {ended}", style=color), 4))
 
 
 class LiveTurn(Static):

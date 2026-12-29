@@ -1,8 +1,9 @@
 """Pure translator: the runner's raw astream events → high-level display events.
 
-`TurnRunner._invoke` emits two raw event shapes to the TUI event sink:
+`TurnRunner._invoke` emits three raw event shapes to the TUI event sink:
   {"type": "token", "chunk": (message_chunk, metadata)}   # astream "messages" mode
   {"type": "state", "values": <full AgentState dict>}      # astream "values" mode
+  {"type": "custom", "data": <what a script does>}         # astream "custom" mode (F60)
 
 `TurnStream` (one per turn) converts those into clean, ordered display events —
 reasoning/answer token deltas (from the token stream, filtered to the top-level
@@ -17,6 +18,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from ziro.code.config import CODE_CALLS, RUN_CODE
+
 # The graph node whose LLM tokens are the user-facing turn (ziro/graph/graph.py
 # registers it as "agent"). The compaction summarizer streams under "compaction";
 # subagents run in a separate nested graph and never appear in this astream — so
@@ -27,17 +30,20 @@ _AGENT_NODE = "agent"
 @dataclass
 class StreamEvent:
     """One high-level display event. `kind` selects which fields are meaningful."""
-    kind: str  # "reasoning" | "answer" | "tool_start" | "tool_end" | "notice"
-    text: str = ""      # reasoning/answer delta
+    # "reasoning" | "answer" | "tool_start" | "tool_end" | "notice" | "code_start" | "code_call_start" | "code_call_end"
+    kind: str
+    text: str = ""      # reasoning/answer delta; a script's code (code_start); why a call failed (code_call_end)
     id: str = ""        # tool_call_id (tool_start/tool_end)
     name: str = ""      # tool name
     args: str = ""      # formatted, redacted args (tool_start)
-    status: str = "ok"  # "ok" | "error" (tool_end)
+    status: str = "ok"  # "ok" | "error" (tool_end, code_call_end)
     preview: str = ""   # short result preview (tool_end)
+    parent_call_id: str = ""  # the run_code call a script's event belongs to
 
 
 class TurnStream:
-    def __init__(self, baseline: "list[Any] | None" = None) -> None:
+    def __init__(self, baseline: "list[Any] | None" = None, *, code_mode: bool = False) -> None:
+        """``code_mode``: the agent has ``run_code``, whose code comes as an event of its own and not as an argument."""
         # Seed messages already present at turn start (prior turns' persisted
         # history) as seen: values snapshots carry the whole thread, so without this
         # every earlier turn's tool cards and answer would replay on the next turn.
@@ -46,6 +52,9 @@ class TurnStream:
         self._in_think = False  # inside an inline <think>...</think> block (streaming)
         self._notices_seen = 0  # turn_notices already emitted (values snapshots repeat them)
         self._think_carry = ""  # buffered tail that may be a partial <think>/</think> tag
+        self._code_mode = code_mode
+        self._code_shown: dict[str, int] = {}  # per script, how many of its calls were passed on
+        self._code_waiting: dict[str, dict[int, StreamEvent]] = {}  # calls that ended before an earlier one did
 
     def on_token(self, chunk: Any) -> list[StreamEvent]:
         msg, meta = _unwrap(chunk)
@@ -112,6 +121,28 @@ class TurnStream:
             break
         return out
 
+    def on_custom(self, data: object) -> list[StreamEvent]:
+        """What a running script does. Its calls may run side by side; their ends are passed on in the order the
+        code made the calls."""
+        if not isinstance(data, dict):
+            return []
+        kind, parent = data.get("type"), str(data.get("parent_call_id") or "")
+        if kind == "code_start":
+            return [StreamEvent(kind="code_start", text=str(data.get("code") or ""), parent_call_id=parent)]
+        if kind == "code_call_start":
+            return [StreamEvent(kind="code_call_start", name=str(data.get("name") or "tool"), parent_call_id=parent)]
+        index, shown = data.get("index"), self._code_shown.get(parent, 0)
+        if kind != "code_call_end" or not isinstance(index, int) or index < shown:
+            return []
+        waiting = self._code_waiting.setdefault(parent, {})
+        waiting[index] = _code_call(parent, data)
+        out: list[StreamEvent] = []
+        while shown in waiting:
+            out.append(waiting.pop(shown))
+            shown += 1
+        self._code_shown[parent] = shown
+        return out
+
     def on_state(self, values: Any) -> list[StreamEvent]:
         if not isinstance(values, dict):
             return []
@@ -136,16 +167,22 @@ class TurnStream:
                         kind="tool_start",
                         id=str(tc.get("id") or ""),
                         name=str(tc.get("name") or "tool"),
-                        args=_format_args(tc.get("args")),
+                        args="" if self._code_mode and tc.get("name") == RUN_CODE else _format_args(tc.get("args")),
                     ))
             elif mtype == "tool":
                 self._seen.add(key)
+                call_id = str(getattr(m, "tool_call_id", "") or "")
+                content = getattr(m, "content", "")
+                if calls := _code_calls(m):  # whatever the stream did not bring
+                    out.extend(calls[self._code_shown.get(call_id, 0):])
+                    self._code_shown[call_id] = len(calls)
+                    content = str(content).split("\n\nCalls: ")[0]  # the list for the model: it is shown already
                 out.append(StreamEvent(
                     kind="tool_end",
-                    id=str(getattr(m, "tool_call_id", "") or ""),
+                    id=call_id,
                     name=str(getattr(m, "name", "") or "tool"),
                     status=str(getattr(m, "status", "") or "ok"),
-                    preview=_preview(getattr(m, "content", "")),
+                    preview=_preview(content),
                 ))
         # Non-streaming endpoints (e.g. OpenCode Go) emit no token deltas, so the
         # final answer never reaches on_token — it lands only in the values snapshot.
@@ -170,6 +207,23 @@ class TurnStream:
                     if answer.strip():
                         out.append(StreamEvent(kind="answer", text=answer))
         return out
+
+
+def _code_calls(message: object) -> list[StreamEvent]:
+    """The calls of a finished script, from its saved result."""
+    kwargs = getattr(message, "additional_kwargs", None)
+    calls = kwargs.get(CODE_CALLS) if isinstance(kwargs, dict) else None
+    parent = str(getattr(message, "tool_call_id", "") or "")
+    return [_code_call(parent, call) for call in calls or [] if isinstance(call, dict)]
+
+
+def _code_call(parent: str, call: dict[str, object]) -> StreamEvent:
+    def line(key: str) -> str:
+        text = " ".join(str(call.get(key) or "").split())
+        return "".join(c if c.isprintable() else "\ufffd" for c in text)
+
+    return StreamEvent(kind="code_call_end", name=line("name") or "tool", args=line("args")[:120], text=line("reason"),
+                       status="ok" if call.get("ok") else "error", parent_call_id=parent)
 
 
 def _unwrap(chunk: Any) -> tuple[Any, dict]:

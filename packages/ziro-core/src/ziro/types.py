@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any, Dict
 __all__ = ["TurnResult", "StreamEvent"]
 
 # TurnRunner emits {"type": "token", "chunk": ...} and {"type": "state",
-# "values": ...} dicts via its EventSink. Aliased here so the public name is
+# "values": ...} dicts via its EventSink, and {"type": "custom", "data": ...} for
+# what a script does (F60: ``ziro.code.config.CODE_EVENTS``). Aliased here so the public name is
 # stable even if the internal shape grows.
 StreamEvent = Dict[str, Any]
 

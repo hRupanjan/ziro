@@ -15,6 +15,8 @@ RUN_CODE = "run_code"
 RUN_CODE_QNAME = "code:run_code"
 CODE_CALLS = "ziro_code_calls"
 """``additional_kwargs`` key of a ``run_code`` result: the calls its script made, for the loop guards and the UI."""
+CODE_EVENTS = ("code_start", "code_call_start", "code_call_end")
+"""``type`` of what a running script writes to the ``custom`` stream, for the front-ends."""
 
 # They talk to the person, change what the model itself sees, or start another agent.
 DIRECT_ONLY = frozenset({

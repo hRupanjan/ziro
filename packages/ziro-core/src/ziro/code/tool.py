@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterable, Sequence
-from dataclasses import asdict
 from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.messages import BaseMessage, ToolMessage
@@ -19,7 +18,7 @@ from ziro.code.config import CODE_CALLS, DIRECT_ONLY, RUN_CODE, CodeConfig, turn
 from ziro.code.runtime import CodeOutcome
 from ziro.code.stubs import function_names, stub_for
 from ziro.graph.nodes import _HOOK_DATA_FLOOR_TOKENS, _cap_tool_text, core_qualified_names, offered_names
-from ziro.graph.tool_call import CURRENT_ROUND
+from ziro.graph.tool_call import CURRENT_ROUND, shown_code
 from ziro.io.media import is_media_block
 
 if TYPE_CHECKING:
@@ -29,7 +28,6 @@ MAX_LISTED = 20  # calls that went well, one line each; every other call is list
 MAX_MEDIA = 10  # images and files one script hands to the model
 _MIN_REASON, _MAX_REASON = 80, 4_000  # characters of why one call failed
 _MIN_BODY = 400  # of the value and the printed text, however much the calls take
-_KEPT_ARGS, _KEPT_TEXT = 2_000, 200  # per call, in the thread
 
 _WHEN = {
     "mixed": "Use it when a task needs several tool calls whose results you can filter, count or combine in code: "
@@ -141,6 +139,7 @@ class CodeTools:
             bridge = CodeBridge(ctx, tool_call_id, max_calls=self._config.max_calls, approvals=self._config.approvals,
                                 code=code, names=self.function_names())
             try:
+                bridge.show("code_start", code=await asyncio.to_thread(shown_code, code, ctx.redactor))
                 started_at, seed = await bridge.clock()
                 outcome = await run_script(code, bridge.functions, bridge.stubs, started_at=started_at, seed=seed)
             finally:
@@ -151,15 +150,10 @@ class CodeTools:
             media = [a for a in bridge.artifacts if is_media_block(a)][:MAX_MEDIA]
             return Command(update={**bridge.state_update, "messages": [ToolMessage(
                 text, tool_call_id=tool_call_id, status="error" if outcome.error is not None else "success",
-                additional_kwargs={CODE_CALLS: call_records(bridge.records)}, artifact=media or None)]})
+                additional_kwargs={CODE_CALLS: [r.kept() for r in bridge.records]}, artifact=media or None)]})
 
         run_code.__doc__ = description  # so the arguments' schema has it too: the compaction estimate counts that
         return StructuredTool.from_function(coroutine=run_code, name=RUN_CODE, description=description)
-
-
-def call_records(records: Iterable[CallRecord]) -> list[dict[str, object]]:
-    """The calls as the thread keeps them. The full reasons are in the message."""
-    return [{**asdict(r), "args": r.args[:_KEPT_ARGS], "reason": r.reason[:_KEPT_TEXT]} for r in records]
 
 
 def _written(value: object) -> str:
