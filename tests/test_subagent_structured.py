@@ -272,8 +272,9 @@ def test_hard_budget_keeps_submit_result_only_until_accepted(tmp_path, monkeypat
     cfg = {"configurable": {"user_id": "u", "response_format": S}}
     node(_rounds("error"), cfg)
     assert _bound_names(llm) == {"submit_result"}
+    llm.bind_tools_uncallable.return_value = llm
     node(_rounds("success"), cfg)
-    assert _bound_names(llm) == set()
+    assert [t.name for t in llm.bind_tools_uncallable.call_args[0][0]] == ["submit_result"]  # offered, not callable
 
 
 async def test_submit_result_without_format_is_not_active() -> None:
