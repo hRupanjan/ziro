@@ -294,20 +294,32 @@ Then use `my-corp` wherever a provider name goes.
   Ziro reads each provider's own list of models and keeps it for 24 hours. So the size of the
   context window and other limits are current without a new Ziro version.
 
-  It also sends OpenAI and OpenRouter a hint that lets them reuse work within one chat. The hint is a
-  salted hash, never the id of the chat. To turn it off, in `models.yaml`:
+  **Prompt caching** makes a long chat cheaper: the provider keeps the part of the request that did not
+  change, and bills it at a lower price the next time. Most providers do this on their own. Claude
+  models, native or through OpenRouter, only do it when asked, so Ziro asks. It also sends OpenAI and
+  OpenRouter a hint that keeps one chat on the same cache. The hint is a salted hash, never the id of
+  the chat. The settings are in `models.yaml`, shown here with their defaults:
 
   ```yaml
   cache:
-    routing_hints: false
+    enabled: true        # cache the prompt of Claude models
+    ttl: 5m              # how long Claude keeps it: 5m or 1h
+    routing_hints: true  # the hint for OpenAI and OpenRouter
   ```
+
+  Writing to Claude's cache costs 1.25 times the normal input price with `5m` and twice the price with
+  `1h`. Reading from it costs a tenth or less. Use `1h` only if you often wait more than five minutes
+  between messages.
 
   <Visibility for="agents">
     The lists are OpenRouter's `/models`, Anthropic's `/v1/models` and OpenAI's `/v1/models`. A model
     that is not in the list gets careful defaults. OpenAI requests carry `prompt_cache_key`, OpenRouter
     requests `x-session-id`. A fork shares its origin's hash. The most specific layer wins, so a
     trusted project's `routing_hints: true` turns the hints on again over the user's `false`. An
-    untrusted project's `cache:` is ignored. `{thread_id}` headers of custom providers are separate:
+    untrusted project's `cache:` is ignored. `enabled` and `ttl` apply to `anthropic/*` models on
+    OpenRouter, to native Anthropic and to custom providers with `style: anthropic`. An endpoint that
+    refuses the `cache_control` field gets the request again without it. The log line
+    `agent_turn cache_read=... cache_write=... input=...` shows the tokens of each model call. `{thread_id}` headers of custom providers are separate:
     they send the raw id, and this switch does not turn them off.
   </Visibility>
 </Accordion>

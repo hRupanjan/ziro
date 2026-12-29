@@ -46,6 +46,10 @@ long_context_tokens: 200000
 `capabilities` corrects what Ziro believes about a model: `vision`, `reasoning`, `tools`, `long_context`,
 `context_length`, `max_output`.
 
+`cache` in the same file is about prompt caching: `enabled` (default `true`) caches the prompt of Claude models,
+`ttl` is `5m` (default) or `1h` (a cache write then costs twice the input price instead of 1.25 times), and
+`routing_hints` (default `true`) sends OpenAI and OpenRouter a key that keeps a chat on one cache.
+
 **Model for subagents:** the `model` in its file, else `subagents.model_defaults` of the parent:
 
 ```yaml
