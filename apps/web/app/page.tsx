@@ -9,6 +9,7 @@ import "./story.css";
 
 const DOCS = "https://docs.ziro-agent.com";
 const REPO = "https://github.com/hRupanjan/ziro";
+const PYPI = "https://pypi.org/project/ziro/";
 
 // Each caption finishes a thought the scene has already shown. `note` is only
 // for a limit the reader must know.
@@ -152,9 +153,12 @@ export default function Home() {
       </main>
 
       <footer className="foot shell">
-        <span>MIT licensed</span>
+        <span>
+          MIT licensed. Built by <a href="https://www.hrupanjan.in">Rupanjan Hari</a>
+        </span>
         <nav aria-label="Footer">
           <a href={REPO}>GitHub</a>
+          <a href={PYPI}>PyPI</a>
           <a href={`${DOCS}/quickstart`}>Quickstart</a>
           <a href={DOCS}>Docs</a>
         </nav>

@@ -18,6 +18,10 @@ masters go to `--out`, which must be outside the repository. Add `--draft` for a
 quick, rougher look that leaves `apps/web` alone. It needs Node 22 or newer and
 FFmpeg.
 
+`apps/web/public/ziro-demo.gif`, the clip in the README, is not written by that
+command. It is 1.35 s to 18.65 s of the landscape cut, 720 wide at 8 pictures a
+second; cut it again if the first story changes.
+
 `WORKERS=2` lowers memory use, about 450 MB each; more cores and memory allow
 more. `--only portrait` does one cut.
 

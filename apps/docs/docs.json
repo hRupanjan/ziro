@@ -122,11 +122,30 @@
     ]
   },
   "navbar": {
+    "links": [
+      { "label": "GitHub", "href": "https://github.com/hRupanjan/ziro" },
+      { "label": "PyPI", "href": "https://pypi.org/project/ziro/" }
+    ],
     "primary": {
       "type": "button",
       "label": "Quickstart",
       "href": "/quickstart"
     }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/hRupanjan/ziro",
+      "website": "https://ziro-agent.com"
+    },
+    "links": [
+      {
+        "header": "Project",
+        "items": [
+          { "label": "PyPI", "href": "https://pypi.org/project/ziro/" },
+          { "label": "By Rupanjan Hari", "href": "https://www.hrupanjan.in" }
+        ]
+      }
+    ]
   },
   "contextual": {
     "options": ["copy", "claude", "chatgpt", "cursor", "vscode"]
