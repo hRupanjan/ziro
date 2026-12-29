@@ -130,7 +130,7 @@ async def submit(
         with get_store() as store:
             reg = JobRegistry(store)
             pool = WorkerPool(qcfg, reg, store=store, checkpointer=checkpointer)
-            await pool.start(user_id, reserve=1)  # recovers orphans + spins up workers
+            await pool.start(user_id, reserve=1, keep_thread=thread_id)  # recovers orphans + spins up workers
             job = await pool.submit(
                 user_id=user_id, agent_id=profile.agent_id,
                 message=message, thread_id=thread_id, flavour=flavour,

@@ -820,7 +820,8 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   name another bound tool has is bound as `namespace_tool`; never re-derive a tool's name with `resolve_qualified_name`.
 - **Track E (F11–F15)** — Command system `ziro_cli/commands/` (`registry`/`session ChatSession`/`builtins`;
   `/stop` aborts the in-flight turn, both stop paths call `reset_langfuse` to clear leaked spans). Chat
-  queue `ziro/queue/` (`SessionQueue` per-session steers/lines + `WorkerPool` F13 bg jobs, `queue_policy.yaml`).
+  queue `ziro/queue/` (`SessionQueue` per-session steers/lines + `WorkerPool` F13 bg jobs, `queue_policy.yaml`). `WorkerPool.start` DELETES the user's finished jobs of this workspace older than
+  `result_ttl_days`, with a job's own `job::<user>::` chat and media (`JobRegistry.reap`, #239); it never touches queued or running jobs, other users or workspaces, a caller's thread, a thread a kept row names, or a chat written in since.
   Voice `ziro/voice/` (all audio imports function-local; `voice_policy.yaml` default off; `voice-local`
   group). Turn core `ziro/runtime/runner.py` (`TurnRunner`; `TurnResult.to_json()` = the `chat_once` JSON
   contract; `ziro_cli/cli/runner.py` is a back-compat shim onto it). `/think <high|medium|low|off>` (F15)

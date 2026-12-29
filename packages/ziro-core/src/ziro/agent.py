@@ -572,7 +572,7 @@ class Agent:
                 store=store,
                 checkpointer=cast("BaseCheckpointSaver", runner._checkpointer),
             )
-            await self._pool.start(user, reserve=1)  # a slot for the job submitted below
+            await self._pool.start(user, reserve=1, keep_thread=thread)  # a slot for the job submitted below
         # One provider/model pair for the job (the runner's own llm resolution).
         host_handle: str | None = None
         agent_id = runner.profile.agent_id

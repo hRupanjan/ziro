@@ -71,6 +71,13 @@ What an agent may do **without** asking, it may also do in a job.
 
   If the process dies while a job waits or runs, the next `--submit` of the same user runs it again.
   `--status all` shows all your jobs, oldest first.
+
+  Finished jobs are deleted 7 days after they end, with the job's own chat and its images. The next
+  `--submit` in the same folder does it. A chat you named with `--thread` stays, and so does a job's chat
+  that you have written in since. To keep jobs longer,
+  set `resources.jobs.result_ttl_days` in `~/.ziro/settings.yaml`; `0` keeps them all. An agent's
+  `queue` section is not enough for this: the agent that runs the next `--submit` decides for the jobs of all
+  agents.
 </Accordion>
 
 <Accordion title="Every queue setting" id="settings">
@@ -99,7 +106,7 @@ What an agent may do **without** asking, it may also do in a job.
     The two chat keys belong to the session queue, which holds the lines a user types during a turn. It is
     always on, see [Steering a running turn](/interfaces/commands#steering-a-running-turn). A trusted
     project's `.ziro/settings.yaml` can set `resources.jobs` too. An untrusted project's `queue` section
-    is ignored, and its `resources.jobs` can only lower the numbers.
+    is ignored, and its `resources.jobs` can only lower the numbers. It cannot set `result_ttl_days`.
   </Visibility>
 </Accordion>
 

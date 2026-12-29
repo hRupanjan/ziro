@@ -266,4 +266,7 @@ needs a user. `agent.job(job_id)` reads a job that this agent started.
 Jobs run while your program runs. A job of an agent built in code cannot go on after a restart. It ends with
 `host sources unavailable after restart`. See [Background jobs](/guides/background-jobs).
 
+A finished job and the chat made for it are deleted after `resources.jobs.result_ttl_days` (7 days, `0`
+keeps them), when a later program submits its first job in the same folder.
+
 Next: [Architecture](/concepts/architecture) explains the loop your agent runs in.
