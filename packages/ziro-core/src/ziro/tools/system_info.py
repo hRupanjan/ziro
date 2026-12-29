@@ -47,7 +47,20 @@ def _datetime() -> _Value:
 
 
 def _os() -> _Value:
-    return {"family": platform.system().lower(), "release": platform.release(), "version": platform.version()}
+    return {"family": platform.system().lower(), "release": env.os_release(), "version": platform.version()}
+
+
+def _tilde(path: str) -> str:
+    """``path`` with the home folder shown as ``~``, also when one of the two is reached through a link."""
+    try:
+        if not Path(path).is_absolute():  # a bare "cmd.exe" is not under any folder
+            return path
+        for home, target in ((Path.home(), Path(path)), (Path.home().resolve(), Path(path).resolve())):
+            if target.is_relative_to(home):
+                return str(Path("~") / target.relative_to(home))
+    except (OSError, RuntimeError):  # no home, or a link loop
+        pass
+    return path
 
 
 def _shell(shell_cfg: ShellConfig | None, include_identity: bool) -> _Value:
@@ -55,10 +68,7 @@ def _shell(shell_cfg: ShellConfig | None, include_identity: bool) -> _Value:
     if label == "unavailable":
         return label
     if not include_identity:  # the home dir names the user: identity off shows it as ~
-        try:
-            path = str(Path("~") / Path(path).relative_to(Path.home()))
-        except (ValueError, RuntimeError):
-            pass
+        path = _tilde(path)
     return {"interpreter": label, "path": path}
 
 
