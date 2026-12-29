@@ -4823,3 +4823,35 @@ async def test_resume_modal_is_centered_on_the_screen():
         assert abs((box.y - screen.y) - (screen.bottom - box.bottom)) <= 1
         app.screen.finish(InterruptResponse(action="leave", source="human"))
         await pilot.pause()
+
+
+async def test_script_prompt_shows_a_call_after_character_120():
+    """One answer covers a whole script (F60): the reader can get to its last line with the keyboard, on a small
+    terminal, and the buttons stay in view."""
+    from textual.containers import VerticalScroll
+
+    code = "rows = []\n" + "\n".join(f"rows.append(items[{i}])  # [b] [/oops" for i in range(60)) + "\nawait one(text='far below')"
+    req = InterruptRequest(
+        kind=InterruptKind.TOOL_PERMISSION, reason="Approve this script: " + "why " * 40,
+        payload={"tool": "custom:one", "args": {"text": "y" * 120 + "…"}, "origin": "called from code", "code": code,
+                 "secrets granted": "DEPLOY_KEY"},
+        options=["allow", "deny"], default_action="deny")
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        answers: list[InterruptResponse] = []
+        app.push_screen(_shown(ApprovalModal, req), answers.append)
+        await pilot.pause()
+        box = app.screen.query_one("#script-code", VerticalScroll)
+        shown = box.query_one("Static")
+        assert str(shown.render()) == code
+        assert "far below" not in str(app.screen.query_one("#detail").render())
+        assert all(app.screen.region.contains_region(app.screen.query_one(b).region) for b in ("#opt-allow", "#opt-deny"))
+        await pilot.press("up")
+        assert app.focused is box
+        await pilot.press("end")
+        await pilot.pause(0.5)
+        assert box.max_scroll_y > 0 and box.scroll_y == box.max_scroll_y
+        await pilot.press("tab", "right", "enter")
+        await pilot.pause()
+        assert [a.action for a in answers] == ["deny"]

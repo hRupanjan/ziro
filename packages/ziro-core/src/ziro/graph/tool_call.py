@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -37,6 +37,7 @@ from ziro.graph.nodes import (
     _TASK_TOOLS,
     _apply_task_hooks,
     _f06_verdict,
+    _Gate,
     _hook_data,
     _hook_reason,
     _LspRound,
@@ -67,6 +68,18 @@ class CallRequest:
     args: dict[str, object]
     call_id: str
     origin: Literal["model", "code"] = "model"
+
+
+@dataclass
+class ScriptApproval:
+    """The one question a script asks under ``approvals: script`` (F60), and its answer. It is no grant: it lives
+    and ends with the script."""
+
+    key: str  # its journal row
+    token: str  # names the code the answer was given for
+    code: str  # as the prompt shows it
+    secrets: str = ""  # names of the secrets its shell calls get
+    answer: Literal["allow", "deny"] | None = None
 
 
 @dataclass
@@ -103,6 +116,7 @@ class RoundContext:
     revalidate_git: set[str] = field(default_factory=set)
     ran_any: bool = False
     todos_now: list = field(default_factory=list)  # the list as this round's task tools leave it
+    script: ScriptApproval | None = None  # set in the copy the calls of one script share
 
 
 @dataclass(frozen=True)
@@ -154,9 +168,37 @@ def _succeeded(qname: str, source: str, result: object) -> bool:
     if source != "local":
         return True
     text = _tool_content_text(result.content if isinstance(result, ToolMessage) else result)
+    if qname == "shell:run_shell":  # only these two mean it worked: a timeout, a block or no sandbox reads otherwise
+        return text.split("\n", 1)[0] == "exit_code=0" or text.startswith("Started background command as ")
     if qname.endswith(":run_shell") and text.startswith("exit_code="):
         return text.split("\n", 1)[0] == "exit_code=0"
     return not text.startswith(_LSP_READ_FAILED)
+
+
+def merge_update(into: dict[str, object], update: Mapping[str, object]) -> None:
+    """Add one tool's state update to a round's. Messages are the caller's.
+
+    Several tools of one round may patch the same list channel (two update_todo calls), so lists are joined and
+    every patch reaches the state reducer. Sentinels and scalars (ReplaceTodos, strings) replace."""
+    for key, value in update.items():
+        if key == "messages":
+            continue
+        old = into.get(key)
+        into[key] = old + value if isinstance(old, list) and isinstance(value, list) else value
+
+
+_SCRIPT_REASON = ("Approve this script: its calls that need approval then run without asking again. "
+                  "What they are given may be worked out while it runs.")
+
+
+def _script_decides(ctx: RoundContext, gate: _Gate) -> bool:
+    """Whether the script's one answer may settle this question. What must be confirmed by itself is never settled
+    by it: destructive git, and whatever the command rules ask about."""
+    return ctx.script is not None and not gate.every_time and not gate.command_asks
+
+
+def _script_allows(ctx: RoundContext, gate: _Gate) -> bool:
+    return ctx.script is not None and ctx.script.answer == "allow" and _script_decides(ctx, gate)
 
 
 def _call_hook_context(ctx: RoundContext, name: str, call_id: str, qname: str, tool_source: str) -> Callable[..., HookContext]:
@@ -221,7 +263,7 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
                              frozenset(session_grants), recheck=True, load_shell_config=load_shell_config)
             if g.decision.action == "deny":
                 return f"A hook changed this call and policy does not permit it ({g.decision.reason})."
-            if strict and g.decision.action == "ask":
+            if strict and g.decision.action == "ask" and not _script_allows(ctx, g):
                 return "A hook changed this call and the changed call needs approval it did not get."
             return None
         return check if _perm_policy is not None else None
@@ -234,6 +276,9 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
         if run_entry is not None:
             if run_entry["state"] == "started" and qname not in nodes.REATTACH_TOOLS:
                 return Refused(INTERRUPTED, "interrupted")
+            planned = journal.gate_entry(gate_key)
+            if planned is not None and planned["state"] == "planned":
+                args = dict(planned["args"])  # as the hooks left them: running again must not undo that
             return Planned(call, qname, tool_source, args, None, None)
 
     saved_answer = None
@@ -241,7 +286,7 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
     if gate_key and journal is not None:
         gate_entry = journal.gate_entry(gate_key)
         if gate_entry is not None and gate_entry["state"] == "denied":
-            return Refused(gate_entry["message"], "policy")
+            return Refused(gate_entry["message"], gate_entry.get("kind", "policy"))
         if gate_entry is not None and gate_entry["state"] == "planned":
             args = dict(gate_entry["args"])
             pre_context = gate_entry.get("pre_context")
@@ -290,7 +335,8 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
             message = (await _policy_denial(decision.reason, args) if decision.action == "deny"
                        else _refusal_message(qname, gate, saved_answer))
             if journal is not None:
-                await asyncio.to_thread(journal.denied, gate_key, message)
+                await asyncio.to_thread(
+                    journal.denied, gate_key, message, "policy" if decision.action == "deny" else "human")
             return Refused(message, "policy" if decision.action == "deny" else "human")
         if gate.every_time or saved_answer.source != "human":
             pass  # an answer no person gave runs its own call but grants nothing
@@ -333,7 +379,7 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
             if pr.verb == "deny":
                 if gate_key and journal is not None:
                     message = f"Tool '{qname}' was denied by a permission hook ({pr.reason or 'no reason given'})."
-                    await asyncio.to_thread(journal.denied, gate_key, message)
+                    await asyncio.to_thread(journal.denied, gate_key, message, "hook")
                     return Refused(message, "hook")
                 return Refused(f"Tool '{qname}' was denied by a permission hook ({pr.reason or 'no reason given'}).", "hook")
             if pr.context is not None and pr.context.tool_args is not None and pr.context.tool_args != args:
@@ -354,7 +400,7 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
             command = gate.command
             # One shot: no grant is kept, and what must be asked every time is never answered by a hook.
             by_hook = (pr.payload or {}).get("behavior") == "allow" and not gate.every_time
-            if decision.action == "ask" and not by_hook:
+            if decision.action == "ask" and not by_hook and not _script_allows(ctx, gate):
                 # Raise the shared F02 HITL interrupt. The driver loop renders
                 # the request and resumes with the human's decision; chat_once
                 # auto-denies (fail-closed) so a single-shot run never hangs.
@@ -377,21 +423,39 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
                     summary = await asyncio.to_thread(change_summary, git_path)
                     shown = {**shown, "uncommitted_changes": summary}
                     git_check = (git_path, summary)
+                reason, options = gate.ask_reason, gate.ask_options
+                extra: dict[str, object] = {"origin": "called from code"} if from_code else {}
+                script = ctx.script if _script_decides(ctx, gate) else None
+                if script is not None:
+                    if script.answer == "deny":
+                        return Refused(_not_approved_message(qname, "deny"), "human")
+                    reason, options = _SCRIPT_REASON, ["allow", "deny"]
+                    extra["code"] = script.code
+                    if script.secrets:
+                        extra["secrets granted"] = script.secrets
                 # An answer given for what the command was then does not fit what it is now.
                 stage = f"permission/{gate.command_token}" if gate.command_asks else "permission"
                 try:
                     if queue_path:
                         resp = await arequest_permission(
-                            qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id,
-                            stage=stage, config=config)
+                            qname, shown, reason=reason, options=options, call_id=call_id,
+                            stage=stage, config=config, extra=extra)
                     else:
                         resp = request_permission(
                             qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id,
                             stage=stage)
                 except MisroutedAnswer:
                     return Refused(_MISROUTED.format(qname), "interrupted")
+                approved = resp.action in ("allow", "allow_always", "allow_session")
+                # an "allow" no person gave runs its own call only, as everywhere
+                by_script = script is not None and (resp.source == "human" or not approved)
+                if by_script and script is not None:
+                    script.answer = "allow" if approved else "deny"
                 if gate_key and journal is not None:
-                    await asyncio.to_thread(journal.asked, gate_key, resp.model_dump(), gate.command_token)
+                    if by_script and script is not None:
+                        await asyncio.to_thread(journal.asked, script.key, resp.model_dump(), script.token)
+                    else:
+                        await asyncio.to_thread(journal.asked, gate_key, resp.model_dump(), gate.command_token)
                     if _perm_store is not None:
                         from ziro.permissions.store import load_durable_grants
 
@@ -400,17 +464,16 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
                                 load_durable_grants, _perm_store, perm_user, perm_agent)
                         except Exception:
                             ctx.durable_grants = set()
-                approved = resp.action in ("allow", "allow_always", "allow_session")
                 if not approved:
                     if gate_key and journal is not None:
-                        await asyncio.to_thread(journal.denied, gate_key, _refusal_message(qname, gate, resp))
+                        await asyncio.to_thread(journal.denied, gate_key, _refusal_message(qname, gate, resp), "human")
                     return Refused(_refusal_message(qname, gate, resp), "human")
                 # Persist the grant per the chosen scope. "allow_always" →
                 # durable store; otherwise honor the policy's default thread
                 # scope so the rest of the thread skips the prompt.
                 # An approval that must be asked every time is for this one call, never kept.
-                if gate.every_time or resp.source != "human":
-                    pass  # an answer no person gave runs its own call but grants nothing
+                if by_script or gate.every_time or resp.source != "human":
+                    pass  # an answer no person gave runs its own call but grants nothing; a script's ends with it
                 elif gate.command_asks:
                     state_update["tool_permissions"] = [
                         *dict.fromkeys([*state_update.get("tool_permissions", []), *gate.command_grants])]
@@ -440,7 +503,7 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
         message = (outcome.payload or {}).get(
             "message", outcome.reason or f"Tool '{name}' was blocked by policy.")
         if gate_key and journal is not None:
-            await asyncio.to_thread(journal.denied, gate_key, message)
+            await asyncio.to_thread(journal.denied, gate_key, message, "hook")
             return Refused(message, "hook")
         return Refused(message, "hook")
     if outcome.verb == "interrupt":
@@ -453,7 +516,8 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
                 if queue_path:
                     resp = await arequest_permission(
                         qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
-                        options=["allow", "deny"], call_id=call_id, stage="hook", config=config)
+                        options=["allow", "deny"], call_id=call_id, stage="hook", config=config,
+                        extra={"origin": "called from code"} if from_code else {})
                 else:
                     resp = request_permission(
                         qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
@@ -463,14 +527,14 @@ async def judge(ctx: RoundContext, call: CallRequest) -> Refused | Planned:
             if resp.action not in ("allow", "allow_always"):
                 if gate_key and journal is not None:
                     message = _not_approved_message(qname, resp.action)
-                    await asyncio.to_thread(journal.denied, gate_key, message)
+                    await asyncio.to_thread(journal.denied, gate_key, message, "human")
                     return Refused(message, "human")
                 return Refused(_not_approved_message(qname, resp.action), "human")
         else:
             # A native hook's interrupt degrades to a deny with a notice.
             if gate_key and journal is not None:
                 message = outcome.reason or f"Tool '{name}' requires confirmation."
-                await asyncio.to_thread(journal.denied, gate_key, message)
+                await asyncio.to_thread(journal.denied, gate_key, message, "hook")
                 return Refused(message, "hook")
             return Refused(outcome.reason or f"Tool '{name}' requires confirmation.", "hook")
     elif outcome.context is not None and outcome.context.tool_args is not None:
@@ -630,24 +694,7 @@ async def execute(ctx: RoundContext, plan: Planned) -> CallOutcome:
         # Collect ack ToolMessage(s) from Command; accumulate state updates. A Command result has no
         # text to append to, so the pre/post hook context of this call is not delivered (notices are).
         cmd_update = result.update or {}
-        for k, v in cmd_update.items():
-            if k == "messages":
-                continue
-            # Multiple Command-returning tools in ONE batch may patch the
-            # SAME reducer-backed list key (e.g. two update_todo calls).
-            # Concatenate list patches so EVERY patch reaches the state
-            # reducer (_merge_todos / _merge_unique); last-write-wins here
-            # would silently drop all but the final tool's patch. Sentinel
-            # / scalar values (ReplaceTodos, ReplaceActiveTools, strings)
-            # keep replacement semantics.
-            if (
-                k in state_update
-                and isinstance(state_update[k], list)
-                and isinstance(v, list)
-            ):
-                state_update[k] = state_update[k] + v
-            else:
-                state_update[k] = v
+        merge_update(state_update, cmd_update)
         text = "\n".join(_tool_content_text(m.content) for m in cmd_update.get("messages", []) if isinstance(m, ToolMessage))
         return CallOutcome(ok, result, text, hook_text=hook_text)
     raw = result.content if isinstance(result, ToolMessage) else result

@@ -199,6 +199,17 @@ ApprovalModal #modal { width: 68; }
     overflow-y: auto;
 }
 
+/* A script's code, which one answer covers (F60): everything must fit 24 rows with the buttons in view. */
+#detail.beside-code { max-height: 4; }
+#script-code {
+    height: auto;
+    max-height: 25vh;
+    margin-top: 1;
+    border-left: thick $secondary;
+    padding-left: 1;
+}
+#script-code:focus { border-left: thick $primary; }
+
 #modal Input { margin-top: 1; }
 
 /* QuestionModal (F-ask-user-question) — wider + scrollable, since N questions x

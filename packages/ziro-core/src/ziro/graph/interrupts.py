@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import threading
+from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
@@ -309,11 +310,13 @@ def request_permission(
 async def arequest_permission(
     tool_name: str, args: dict[str, Any], *, config: RunnableConfig,
     default: str = "deny", reason: str | None = None, options: list[str] | None = None,
-    call_id: str | None = None, stage: str = "permission",
+    call_id: str | None = None, stage: str = "permission", extra: Mapping[str, object] | None = None,
 ) -> InterruptResponse:
+    """:func:`request_permission` for async code. ``extra`` is more for the person to see: for a call made by a
+    script (F60) its ``origin``, and its whole ``code`` when the answer covers the script."""
     return await aask(InterruptRequest(
         kind=InterruptKind.TOOL_PERMISSION, reason=reason or f"Approve tool call: {tool_name}",
-        payload={"tool": tool_name, "args": args,
+        payload={"tool": tool_name, "args": args, **(extra or {}),
                  **({"call_id": call_id, "request_id": f"{stage}:{call_id}"} if call_id else {})},
         options=options or ["allow", "allow_session", "deny", "allow_always"], default_action=default,
     ), config)
@@ -392,6 +395,11 @@ def render_interactive(
         say("allow_session: Allow every call of this tool for this session, all agents. "
             "Lasts until this thread is deleted.")
 
+    if code := script_code(req):  # before the question, which a long script would push off the screen
+        if console is not None:
+            console.print(code, markup=False, emoji=False, highlight=False, soft_wrap=True)
+        else:
+            print(code)
     prompt = _format_prompt(req)
     if console is not None:
         console.print(prompt)
@@ -480,12 +488,25 @@ def render_non_interactive(req: InterruptRequest) -> InterruptResponse:
     return InterruptResponse(action=action, source=source)
 
 
+def script_code(req: InterruptRequest) -> str:
+    """The code a permission prompt covers, or "". It is shown as text of its own: whole, and not as a value among
+    the details."""
+    code = req.payload.get("code") if req.kind == InterruptKind.TOOL_PERMISSION else None
+    return code if isinstance(code, str) else ""
+
+
+def prompt_details(req: InterruptRequest) -> dict[str, Any]:
+    """The payload as a person should see it: without the ids, which are for the graph, and the script's code."""
+    hidden = {"call_id", "request_id", *(["code"] if script_code(req) else [])}
+    return {k: v for k, v in req.payload.items() if k not in hidden}
+
+
 def _format_prompt(req: InterruptRequest) -> str:
     lines = [
         f"\n[bold yellow]⏸ {req.kind.value}: action required[/bold yellow]",
         req.reason,
     ]
-    if detail := {k: v for k, v in req.payload.items() if k not in ("call_id", "request_id")}:  # ids are for the graph
+    if detail := prompt_details(req):
         lines.append(f"  details: {detail}")
     if req.options:
         lines.append(

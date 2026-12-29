@@ -17,6 +17,7 @@ import base64
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -24,7 +25,7 @@ from loguru import logger
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.graph.state import CompiledStateGraph
-    from langgraph.store.base import BaseStore
+    from langgraph.store.base import BaseStore, SearchItem
 
 NAMESPACE = "tool_journal"
 INTERRUPTED = (
@@ -55,13 +56,22 @@ def thread_namespace(thread_id: str, checkpoint_ns: str = "") -> tuple[str, str]
     return (NAMESPACE, digest)
 
 
+def _rows(store: "BaseStore", ns: tuple[str, ...]) -> "list[SearchItem]":
+    """Every row under ``ns``. The limit grows instead of paging: rows of one second come in no fixed order, so a
+    second page could miss one, and the call it belongs to would run again."""
+    limit = 1000
+    while len(rows := list(store.search(ns, limit=limit))) >= limit:
+        limit *= 4
+    return rows
+
+
 def clear_thread(store: "BaseStore | None", thread_id: str) -> None:
     """Drop ``thread_id``'s rows. Best-effort: a row left behind is a small leak."""
     if store is None:
         return
     try:
         ns = thread_namespace(thread_id)
-        for item in store.search(ns, limit=1000):
+        for item in _rows(store, ns):
             store.delete(ns, item.key)
     except Exception as exc:  # noqa: BLE001
         logger.debug("tool journal clear skipped for {}: {}", thread_id, exc)
@@ -85,7 +95,7 @@ class CallJournal:
         round_key = f"{len(messages) - 1}|{getattr(messages[-1], 'id', None) or ''}"
         journal = cls(store, thread_namespace(thread_id, ns_label), round_key)
         try:
-            for item in store.search(journal._ns, limit=1000):
+            for item in _rows(store, journal._ns):
                 if item.value.get("round") == round_key:
                     journal._rows[item.key] = item.value
                 else:  # an earlier round finished, or was abandoned
@@ -119,8 +129,17 @@ class CallJournal:
         self._put(key, {"state": "planned", "args": args, "pre_context": pre_context,
                         "git_check": git_check, **({"command": command} if command else {})})
 
-    def denied(self, key: str, message: str) -> None:
-        self._put(key, {"state": "denied", "message": message})
+    def denied(self, key: str, message: str, kind: str = "policy") -> None:
+        """``kind`` says who refused: a script ends after a few refusals by a person, also after a restart."""
+        self._put(key, {"state": "denied", "message": message, "kind": kind})
+
+    def started_at(self, key: str) -> datetime:
+        """The time first given for ``key``: a script that runs again must see the same clock (F60)."""
+        row = self._rows.get(key)
+        if row is None:
+            row = {"state": "clock", "at": datetime.now().astimezone().isoformat()}
+            self._put(key, row)
+        return datetime.fromisoformat(row["at"])
 
     def _put(self, key: str, value: dict) -> None:
         value = {"round": self._round, **value}
@@ -178,6 +197,9 @@ def replay(entry: Mapping) -> object:
 async def close_round(graph: "CompiledStateGraph", config: "RunnableConfig", store: "BaseStore | None") -> int:
     """Finish the latest tool-call round so the next user turn can proceed normally."""
     from langchain_core.messages import AIMessage, ToolMessage
+    from langgraph.types import Command
+
+    from ziro.graph.tool_call import merge_update
 
     snapshot = await graph.aget_state(config)
     messages = list((snapshot.values or {}).get("messages", [])) if snapshot else []
@@ -190,6 +212,7 @@ async def close_round(graph: "CompiledStateGraph", config: "RunnableConfig", sto
         if isinstance(message, ToolMessage)
     }
     closed: list[ToolMessage] = []
+    changed: dict[str, object] = {}  # what finished calls did to the state, grants given inside a script included
     for call in messages[-1].tool_calls:
         call_id, name = str(call["id"]), str(call["name"])
         if call_id in existing:
@@ -203,10 +226,16 @@ async def close_round(graph: "CompiledStateGraph", config: "RunnableConfig", sto
             content = f"Error: {entry['error']}"
         else:
             result = replay(entry)
+            if isinstance(result, Command):
+                update = result.update if isinstance(result.update, dict) else {}
+                own = [m for m in update.get("messages", []) if isinstance(m, ToolMessage) and m.tool_call_id == call_id]
+                merge_update(changed, update)
+                closed.extend(own or [ToolMessage(content="Done", tool_call_id=call_id)])
+                continue
             content = result.content if isinstance(result, ToolMessage) else str(result)
         closed.append(ToolMessage(content=content, tool_call_id=call_id))
     if closed:
-        await graph.aupdate_state(config, {"messages": closed}, as_node="tools")
+        await graph.aupdate_state(config, {**changed, "messages": closed}, as_node="tools")
     return len(closed)
 
 
