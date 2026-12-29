@@ -56,7 +56,7 @@ def _ids(reg: JobRegistry, user: str = "u") -> set[str]:
     return {j.job_id for j in reg.list(user)}
 
 
-async def _chat(saver: MemorySaver, thread: str, *, age: float = 30) -> Path:
+async def _chat(saver: MemorySaver, thread: str, *, age: float = 30.001) -> Path:
     """A checkpoint and a stored image for ``thread``; returns its media folder."""
     config = {"configurable": {"thread_id": thread, "checkpoint_ns": ""}}
     checkpoint = empty_checkpoint()
@@ -203,13 +203,15 @@ async def test_thread_shared_with_a_recent_job_is_kept(ws, store):
     assert _ids(reg) == {"second"} and media.exists()
 
 
-async def test_job_chat_used_again_after_the_job_is_kept(ws, store):
-    """The user went on in a finished job's chat: nothing is deleted until that is old as well."""
+@pytest.mark.parametrize("age", [1, 20])
+async def test_job_chat_used_again_after_the_job_is_kept(ws, store, age):
+    """The user went on in a finished job's chat: it is theirs now, however long ago that was."""
     saver = MemorySaver()
     reg = await _seed(store, _job(ws, "d"))
-    media = await _chat(saver, "job::u::d", age=1)
-    assert await _reap(reg, saver) == 0
-    assert _ids(reg) == {"d"} and media.exists()
+    media = await _chat(saver, "job::u::d", age=age)
+    assert await _reap(reg, saver) == 1  # only the row goes
+    assert _ids(reg) == set() and media.exists()
+    assert await saver.aget_tuple(thread_config("job::u::d")) is not None
 
 
 async def test_job_chat_about_to_be_continued_is_kept(ws, store, monkeypatch):

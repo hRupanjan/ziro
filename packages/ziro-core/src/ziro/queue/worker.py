@@ -137,9 +137,10 @@ class JobRegistry:
                 # only the thread made for this user's jobs: any other one is the caller's own
                 if job.thread_id.startswith(f"job::{user_id}::") and job.thread_id not in kept:
                     last = await checkpointer.aget_tuple(thread_config(job.thread_id))
-                    if last is not None and _days_since(last.checkpoint["ts"], now) <= ttl:
-                        continue  # the user went on in this chat after the job: both stay until it is old too
-                    await delete_thread(job.thread_id, checkpointer=checkpointer, store=self._store)
+                    ended = _days_since(job.finished_at or job.created_at, now)
+                    # saved after the job ended: the user went on in it, so it is their chat now and stays
+                    if last is None or _days_since(last.checkpoint["ts"], now) >= ended:
+                        await delete_thread(job.thread_id, checkpointer=checkpointer, store=self._store)
                 async with self._lock:
                     self._store.delete(self._ns(user_id), job.job_id)
                     self._cache.pop(job.job_id, None)
