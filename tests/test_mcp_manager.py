@@ -783,3 +783,41 @@ def test_rebind_keeps_unchanged_servers_and_closes_the_rest(monkeypatch):
         patch("ziro.tools.mcp_manager._fetch_one", side_effect=no_fallback), \
         patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
         asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("quit_early", [False, True])
+def test_a_server_that_never_opens_is_not_waited_for_twice(monkeypatch, quit_early):
+    """The connect limit is the whole wait: a session still opening ignores the shutdown event, so
+    closing it used to add 10 s after the timeout, and to a quit while it was connecting."""
+    import contextlib
+
+    from ziro.tools import mcp_manager
+
+    monkeypatch.setattr(mcp_manager, "_CONNECT_TIMEOUT_FLOOR_S", 0.2)
+    closed: list[str] = []
+
+    class _Client:
+        @contextlib.asynccontextmanager
+        async def session(self, name, *, auto_initialize=True):
+            try:
+                await asyncio.sleep(60)
+                yield object()
+            finally:
+                closed.append(name)
+
+    async def scenario():
+        cfg = _config("dead")
+        cfg["servers"]["dead"]["timeout_s"] = 60 if quit_early else 0.2
+        mgr = McpManager(_registry(), cfg)
+        connecting = asyncio.create_task(mgr.connect_all())
+        if quit_early:
+            await asyncio.sleep(0.1)
+            connecting.cancel()
+        await asyncio.gather(connecting, return_exceptions=True)
+        await mgr.aclose()
+        if not quit_early:
+            assert mgr.status()["dead"].state == "error" and "timed out" in mgr.status()["dead"].last_error
+        assert closed == ["dead"] and not mgr._owner
+
+    with patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=_Client()):
+        asyncio.run(asyncio.wait_for(scenario(), 5))

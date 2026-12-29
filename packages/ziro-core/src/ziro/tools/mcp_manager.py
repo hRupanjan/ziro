@@ -336,7 +336,11 @@ class McpManager:
         connect_timeout = max(timeout_s, _CONNECT_TIMEOUT_FLOOR_S)
         # wait_for cancels only OUR future on timeout, not the owner task; the
         # except path in _connect_locked calls _close_session to stop the owner.
-        return await asyncio.wait_for(ready, timeout=connect_timeout)
+        try:
+            return await asyncio.wait_for(ready, timeout=connect_timeout)
+        except (TimeoutError, asyncio.CancelledError):
+            task.cancel()  # still opening, so it never sees the shutdown event: _stop_owner would wait 10 s for it
+            raise
 
     async def _serve_session(
         self,
