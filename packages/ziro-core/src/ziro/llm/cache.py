@@ -78,13 +78,16 @@ def mark_content(content: object, ttl: CacheTtl) -> list[str | dict[str, object]
     return blocks
 
 
-def breakpoints(messages: Sequence[BaseMessage]) -> tuple[int, ...]:
+def breakpoints(messages: Sequence[BaseMessage], system_only: bool = False) -> tuple[int, ...]:
     """The messages to mark, at most two: the last leading system message, and the last one that will still
-    be there, unchanged, on the next call."""
+    be there, unchanged, on the next call. ``system_only`` leaves the history out: a call the model may not
+    answer with a tool misses the cached history, and the next turn would miss what it wrote."""
     lead = 0
     while lead < len(messages) and messages[lead].type == "system":
         lead += 1
     system = (lead - 1,) if lead and _last_block(messages[lead - 1].content) is not None else ()
+    if system_only:
+        return system
     for i in reversed(range(lead, len(messages))):
         if not messages[i].additional_kwargs.get(REQUEST_NOTE) and _last_block(messages[i].content) is not None:
             return (*system, i)

@@ -179,6 +179,11 @@ class LLMAdapter(ABC):
     def bind_tools(self, tools: list[BaseTool]) -> "LLMAdapter":
         """Return a NEW adapter instance with ``tools`` bound (immutable)."""
 
+    def bind_tools_uncallable(self, tools: list[BaseTool]) -> "LLMAdapter":
+        """The same tools, but the model may not call one, so the cached prefix stays as it was (#209).
+        A request, not a guarantee: the caller still handles a reply with tool calls. By default no tool is bound."""
+        return self.bind_tools([])
+
     @property
     @abstractmethod
     def model(self) -> str:

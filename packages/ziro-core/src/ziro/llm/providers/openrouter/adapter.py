@@ -72,6 +72,7 @@ class OpenrouterAdapter(LLMAdapter):
         # repeats a prefix. The state is a dict so bind copies share the drop.
         self._cache_ttl = cache_ttl
         self._marks = False
+        self._uncallable = False
         self._cache_state = {"rejected": False}
         self._fallback_session = uuid.uuid4().hex
 
@@ -81,14 +82,16 @@ class OpenrouterAdapter(LLMAdapter):
             headers["x-session-id"] = cache_routing_key(config, self._fallback_session)
         kwargs: dict = {"extra_headers": headers} if headers else {}
         if self._cache_ttl is not None and self._marks and not self._cache_state["rejected"]:
-            kwargs["ziro_cache_ttl"] = self._cache_ttl  # read and removed by CachingChatOpenAI
+            # read and removed by CachingChatOpenAI
+            kwargs["ziro_cache_ttl"] = self._cache_ttl
+            kwargs["ziro_cache_system_only"] = self._uncallable
         return kwargs
 
     def _drop_marker(self, exc: BaseException, kwargs: dict) -> bool:
         """Stop marking after a refusal of the marker; ``True`` to retry once."""
         if "ziro_cache_ttl" not in kwargs or not cache.rejects_marker(exc):
             return False
-        kwargs.pop("ziro_cache_ttl")
+        del kwargs["ziro_cache_ttl"], kwargs["ziro_cache_system_only"]
         if not self._cache_state["rejected"]:
             self._cache_state["rejected"] = True
             logger.warning("{}: OpenRouter rejected cache_control; sending requests without it", self.model)
@@ -217,7 +220,17 @@ class OpenrouterAdapter(LLMAdapter):
                 yield chunk
 
     def bind_tools(self, tools: list[BaseTool]) -> "OpenrouterAdapter":
-        bound = self._chat_model.bind_tools(tools)
+        return self._bound(tools)
+
+    def bind_tools_uncallable(self, tools: list[BaseTool]) -> "OpenrouterAdapter":
+        if not tools or self.supports("tool_choice") is False:
+            return self.bind_tools([])
+        new = self._bound(tools, tool_choice="none")
+        new._uncallable = True
+        return new
+
+    def _bound(self, tools: list[BaseTool], tool_choice: str | None = None) -> "OpenrouterAdapter":
+        bound = self._chat_model.bind_tools(tools, tool_choice=tool_choice)
         new = OpenrouterAdapter.__new__(OpenrouterAdapter)
         new._chat_model = self._chat_model
         new._retry_cfg = self._retry_cfg
@@ -226,7 +239,8 @@ class OpenrouterAdapter(LLMAdapter):
         new._session_id_header = self._session_id_header
         new._cache_ttl = self._cache_ttl
         new._cache_state = self._cache_state
-        new._marks = True
+        new._marks = bool(tools)  # without tools the prefix differs from every other call
+        new._uncallable = False
         new._fallback_session = self._fallback_session
         if hasattr(self, "_ziro_build"):
             setattr(new, "_ziro_build", getattr(self, "_ziro_build"))

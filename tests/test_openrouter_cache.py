@@ -132,3 +132,61 @@ def test_session_header_still_sent(monkeypatch) -> None:
     adapter, seen = build(monkeypatch)
     adapter.bind_tools([ping]).invoke(history(), {"configurable": {"thread_id": "T"}})
     assert seen[0].headers["x-session-id"] and marks(seen[0]) == 2
+
+
+# --- #209: tools the model may not call ---
+
+
+def _native(monkeypatch: pytest.MonkeyPatch):
+    from ziro.llm.providers.openai.adapter import OpenAIAdapter
+
+    return OpenAIAdapter.build(model="gpt-x", connection=Connection(api_key="k", base_url="http://gw/v1", headers={}),
+                               params=GenParams(), retry_cfg=RetryConfig(enabled=False))
+
+
+def _kwargs(adapter) -> dict:
+    return getattr(adapter.runnable, "kwargs")
+
+
+def _payload(adapter) -> dict:
+    return adapter.runnable.bound._get_request_payload([HumanMessage("h")], **_kwargs(adapter))
+
+
+@pytest.mark.parametrize("which", ["openai", "openrouter"])
+def test_openai_style_uncallable_payload(monkeypatch, which) -> None:
+    adapter = _native(monkeypatch) if which == "openai" else build(monkeypatch)[0]
+    callable_, not_callable = _payload(adapter.bind_tools([ping])), _payload(adapter.bind_tools_uncallable([ping]))
+    assert not_callable["tools"] == callable_["tools"] and not_callable["tool_choice"] == "none"
+    assert "tool_choice" not in callable_
+    assert "tool_choice" not in _kwargs(adapter.bind_tools_uncallable([]))
+
+
+@pytest.mark.parametrize("supported, sent", [(False, False), (None, True), (True, True)])
+def test_tool_choice_support_decides(monkeypatch, supported, sent) -> None:
+    adapter, _ = build(monkeypatch)
+    monkeypatch.setattr(OpenrouterAdapter, "supports", lambda self, parameter: supported)
+    kwargs = _kwargs(adapter.bind_tools_uncallable([ping]))
+    assert ("tool_choice" in kwargs) is sent and bool(kwargs["tools"]) is sent
+
+
+def test_uncallable_call_marks_only_the_system_block(monkeypatch) -> None:
+    adapter, seen = build(monkeypatch)
+    adapter.bind_tools_uncallable([ping]).invoke(history(), {"configurable": {"thread_id": "T"}})
+    assert marks(seen[0]) == 1 and body(seen[0])["messages"][0]["content"][0]["cache_control"] == MARK
+    assert body(seen[0])["tool_choice"] == "none"
+    assert seen[0].headers["x-session-id"]  # the copy keeps the adapter's fields
+
+
+def test_empty_bind_carries_no_marker(monkeypatch) -> None:
+    adapter, seen = build(monkeypatch)
+    adapter.bind_tools([]).invoke(history())
+    assert marks(seen[0]) == 0
+
+
+def test_uncallable_copy_keeps_adapter_fields(monkeypatch) -> None:
+    for adapter in (_native(monkeypatch), build(monkeypatch)[0]):
+        setattr(adapter, "_ziro_build", "b")
+        copy = adapter.bind_tools_uncallable([ping])
+        assert vars(copy).keys() == vars(adapter).keys()
+        changed = {k for k in vars(copy) if vars(copy)[k] is not vars(adapter)[k]}
+        assert changed <= {"_runnable", "_marks", "_uncallable"}

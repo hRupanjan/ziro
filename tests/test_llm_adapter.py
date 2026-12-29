@@ -209,3 +209,23 @@ def test_invoke_undoes_doubled_stream_metadata(monkeypatch):
     assert md["native_finish_reason"] == "stop"
     assert md["model_name"] == "google/gemini-2.5-flash-lite"
     assert md["service_tier"] == "default"
+
+
+def test_default_uncallable_binds_nothing():
+    from ziro.llm.adapter import LLMAdapter
+
+    bound: list[list] = []
+
+    class Third(LLMAdapter):
+        """A third-party adapter: the abstract methods only."""
+
+        invoke = ainvoke = stream = astream = context_window = max_output_tokens = supports = build = None  # type: ignore[assignment]
+        model = "m"  # type: ignore[assignment]
+
+        def bind_tools(self, tools):
+            bound.append(tools)
+            return self
+
+    adapter = Third()
+    assert adapter.bind_tools_uncallable([object()]) is adapter  # type: ignore[list-item]
+    assert bound == [[]]

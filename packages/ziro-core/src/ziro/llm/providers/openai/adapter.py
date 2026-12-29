@@ -192,7 +192,15 @@ class OpenAIAdapter(LLMAdapter):
                 yield chunk
 
     def bind_tools(self, tools: list[BaseTool]) -> "OpenAIAdapter":
-        bound = self._chat_model.bind_tools(tools)
+        return self._bound(tools)
+
+    def bind_tools_uncallable(self, tools: list[BaseTool]) -> "OpenAIAdapter":
+        if not tools or self.supports("tool_choice") is False:
+            return self.bind_tools([])
+        return self._bound(tools, tool_choice="none")
+
+    def _bound(self, tools: list[BaseTool], **bind_kwargs: str) -> "OpenAIAdapter":
+        bound = self._chat_model.bind_tools(tools, **bind_kwargs)
         new = OpenAIAdapter.__new__(OpenAIAdapter)
         new._chat_model = self._chat_model
         new._retry_cfg = self._retry_cfg
