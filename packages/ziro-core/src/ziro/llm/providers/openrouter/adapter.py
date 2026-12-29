@@ -13,9 +13,11 @@ from langchain_core.messages import BaseMessage, BaseMessageChunk
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
+from loguru import logger
 from pydantic import SecretStr
 
 from ziro.core.retry import RetryConfig, apply_retry
+from ziro.llm import cache
 from ziro.llm.adapter import (
     LLMAdapter,
     cache_routing_key,
@@ -23,6 +25,7 @@ from ziro.llm.adapter import (
     session_headers,
     split_session_headers,
 )
+from ziro.llm.cache import CacheTtl
 from ziro.llm.models import Connection, GenParams
 
 
@@ -56,6 +59,7 @@ class OpenrouterAdapter(LLMAdapter):
         retry_cfg: RetryConfig | None = None,
         header_templates: dict[str, str] | None = None,
         session_id_header: bool = False,
+        cache_ttl: CacheTtl | None = None,
     ):
         self._chat_model = chat_model
         self._retry_cfg = retry_cfg or RetryConfig()
@@ -64,13 +68,31 @@ class OpenrouterAdapter(LLMAdapter):
         # plus F54's x-session-id cache routing hint.
         self._header_templates = dict(header_templates or {})
         self._session_id_header = session_id_header
+        # #208: set for a Claude model with caching on. Only a tool-bound copy marks: the agent node alone
+        # repeats a prefix. The state is a dict so bind copies share the drop.
+        self._cache_ttl = cache_ttl
+        self._marks = False
+        self._cache_state = {"rejected": False}
         self._fallback_session = uuid.uuid4().hex
 
     def _call_kwargs(self, config: RunnableConfig | None) -> dict:
         headers = session_headers(self._header_templates, config, self._fallback_session)
         if self._session_id_header:
             headers["x-session-id"] = cache_routing_key(config, self._fallback_session)
-        return {"extra_headers": headers} if headers else {}
+        kwargs: dict = {"extra_headers": headers} if headers else {}
+        if self._cache_ttl is not None and self._marks and not self._cache_state["rejected"]:
+            kwargs["ziro_cache_ttl"] = self._cache_ttl  # read and removed by CachingChatOpenAI
+        return kwargs
+
+    def _drop_marker(self, exc: BaseException, kwargs: dict) -> bool:
+        """Stop marking after a refusal of the marker; ``True`` to retry once."""
+        if "ziro_cache_ttl" not in kwargs or not cache.rejects_marker(exc):
+            return False
+        kwargs.pop("ziro_cache_ttl")
+        if not self._cache_state["rejected"]:
+            self._cache_state["rejected"] = True
+            logger.warning("{}: OpenRouter rejected cache_control; sending requests without it", self.model)
+        return True
 
     @classmethod
     def build(
@@ -107,6 +129,10 @@ class OpenrouterAdapter(LLMAdapter):
         if params.temperature is not None:
             kwargs["temperature"] = params.temperature
 
+        ttl = cache.cache_ttl() if cache.is_claude(model) else None
+        if ttl is not None:
+            from ziro.llm.providers.openrouter.caching_chat import CachingChatOpenAI as _ChatOpenAI
+
         headers = connection.headers or {}
         static, templates = split_session_headers(headers)
         chat_model = _ChatOpenAI(
@@ -120,7 +146,7 @@ class OpenrouterAdapter(LLMAdapter):
         session_id_header = routing_hints_enabled() and not any(
             k.lower() == "x-session-id" for k in headers
         )
-        return cls(chat_model, retry_cfg, templates, session_id_header)
+        return cls(chat_model, retry_cfg, templates, session_id_header, ttl)
 
     @property
     def model(self) -> str:
@@ -140,27 +166,55 @@ class OpenrouterAdapter(LLMAdapter):
     def invoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        return dedupe_stream_metadata(
-            self._runnable.invoke(messages, config, **self._call_kwargs(config))
-        )
+        kwargs = self._call_kwargs(config)
+        try:
+            reply = self._runnable.invoke(messages, config, **kwargs)
+        except Exception as exc:
+            if not self._drop_marker(exc, kwargs):
+                raise
+            reply = self._runnable.invoke(messages, config, **kwargs)
+        return dedupe_stream_metadata(reply)
 
     async def ainvoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        return dedupe_stream_metadata(
-            await self._runnable.ainvoke(messages, config, **self._call_kwargs(config))
-        )
+        kwargs = self._call_kwargs(config)
+        try:
+            reply = await self._runnable.ainvoke(messages, config, **kwargs)
+        except Exception as exc:
+            if not self._drop_marker(exc, kwargs):
+                raise
+            reply = await self._runnable.ainvoke(messages, config, **kwargs)
+        return dedupe_stream_metadata(reply)
 
     def stream(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> Iterator[BaseMessageChunk]:
-        yield from self._runnable.stream(messages, config, **self._call_kwargs(config))
+        kwargs = self._call_kwargs(config)
+        started = False
+        try:
+            for chunk in self._runnable.stream(messages, config, **kwargs):
+                started = True
+                yield chunk
+        except Exception as exc:
+            if started or not self._drop_marker(exc, kwargs):
+                raise
+            yield from self._runnable.stream(messages, config, **kwargs)
 
     async def astream(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> AsyncIterator[BaseMessageChunk]:
-        async for chunk in self._runnable.astream(messages, config, **self._call_kwargs(config)):
-            yield chunk
+        kwargs = self._call_kwargs(config)
+        started = False
+        try:
+            async for chunk in self._runnable.astream(messages, config, **kwargs):
+                started = True
+                yield chunk
+        except Exception as exc:
+            if started or not self._drop_marker(exc, kwargs):
+                raise
+            async for chunk in self._runnable.astream(messages, config, **kwargs):
+                yield chunk
 
     def bind_tools(self, tools: list[BaseTool]) -> "OpenrouterAdapter":
         bound = self._chat_model.bind_tools(tools)
@@ -170,6 +224,9 @@ class OpenrouterAdapter(LLMAdapter):
         new._runnable = apply_retry(bound, self._retry_cfg)
         new._header_templates = self._header_templates
         new._session_id_header = self._session_id_header
+        new._cache_ttl = self._cache_ttl
+        new._cache_state = self._cache_state
+        new._marks = True
         new._fallback_session = self._fallback_session
         if hasattr(self, "_ziro_build"):
             setattr(new, "_ziro_build", getattr(self, "_ziro_build"))
