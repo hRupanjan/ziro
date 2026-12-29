@@ -19,6 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ziro.core.proctree import spawning, track, untrack
 from ziro.sandbox.models import (
     Availability,
     SandboxPolicy,
@@ -89,10 +90,12 @@ def _run_probe(
     ``subprocess.run`` kills only the direct child, which leaves bwrap and the
     socat bridges it started running. The probe is POSIX only (srt refuses
     Windows before this)."""
-    proc = subprocess.Popen(
-        argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, start_new_session=True,
-    )
+    with spawning():
+        proc = subprocess.Popen(
+            argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, start_new_session=True,
+        )
+        tracked = track(proc)  # a hangup or a quit ends the probe too
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -109,7 +112,10 @@ def _run_probe(
             if pipe is not None:
                 pipe.close()
         raise
-    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+    finally:
+        untrack(proc)
+    # not tracked: the session is over and the probe was killed, so it proves nothing
+    return subprocess.CompletedProcess(argv, proc.returncode if tracked else proc.returncode or -9, stdout, stderr)
 
 
 _USERNS_FAILURE = re.compile(

@@ -54,6 +54,8 @@ def _kill_live_now() -> None:
 
 def _chain_signal(signum: int, previous: Callable[..., object] | int | None) -> Callable[[int, object], None]:
     def handler(sig: int, frame: object) -> None:
+        if proctree.defer_signal(sig):  # a child is not registered yet: run again when it is
+            return
         _kill_live_now()
         if callable(previous):  # the application's own handler still runs
             previous(sig, frame)

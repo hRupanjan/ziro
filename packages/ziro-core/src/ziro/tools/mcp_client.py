@@ -190,12 +190,13 @@ async def _run_in_own_group(argv: list[str], cwd: str | None, env: dict[str, str
     """Run the helper in its OWN process group: ``(exit code, stdout)``. Stdout is read up to the cap
     (the rest is dropped), stderr is dropped. A timeout, a cancelled connect or the end of the session
     kills the whole group, never just the direct child. Raises ``TimeoutError``."""
-    from ziro.core.proctree import kill_tree, track, untrack
+    from ziro.core.proctree import kill_tree, spawning, track, untrack
 
-    proc = await asyncio.create_subprocess_exec(
-        *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL, start_new_session=os.name != "nt")
-    track(proc)
+    with spawning():
+        proc = await asyncio.create_subprocess_exec(
+            *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, start_new_session=os.name != "nt")
+        track(proc)
 
     async def run() -> tuple[int, str]:
         assert proc.stdout is not None
