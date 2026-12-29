@@ -153,15 +153,9 @@ def _layer_section(name: str, *, skip_untrusted: bool = False) -> dict:
 
 
 def _merged_resources_dict(*, skip_untrusted: bool = False) -> dict:
-    """The ``resources:`` section across the layers — the raw source of truth
-    behind both :func:`load_resources_config` and :func:`resource_override`."""
+    """The ``resources:`` section across the layers: the raw source of truth
+    behind :func:`resource_override`."""
     return _layer_section("resources", skip_untrusted=skip_untrusted)
-
-
-def load_resources_config() -> ResourcesConfig:
-    """The merged ``resources:`` config; missing files/section fall through to
-    model defaults."""
-    return ResourcesConfig(**_merged_resources_dict())
 
 
 def resource_override(*path: str, skip_untrusted: bool = False):

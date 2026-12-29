@@ -148,12 +148,11 @@ def test_load_resources_merges_project_over_user(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "ziro.core.resources.resolve_config_layers", lambda: [proj, user, bundled]
     )
-    from ziro.core.resources import load_resources_config
+    from ziro.core.resources import resource_override
 
-    r = load_resources_config()
-    assert r.subagents.max_parallel == 2  # from user layer
-    assert r.subagents.max_background == 6  # from project layer
-    assert r.jobs.workers == 8  # from project layer
+    assert resource_override("subagents", "max_parallel") == 2  # from user layer
+    assert resource_override("subagents", "max_background") == 6  # from project layer
+    assert resource_override("jobs", "workers") == 8  # from project layer
 
 
 # --- trust surface ----------------------------------------------------------
