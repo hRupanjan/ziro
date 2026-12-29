@@ -17,7 +17,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointMetadata, C
 
 from ziro.graph.state import MONITOR_WAKE, is_turn_boundary_human
 from ziro.state.snapshot import latest_values, thread_config
-from ziro.state.threads_index import fork_ancestors, fork_entry, fork_lineage, title_from_content
+from ziro.state.threads_index import fork_ancestors, fork_entry, fork_lineage, load_index, title_from_content
 
 NOTHING_TO_FORK = "Nothing to fork yet: this thread has no agent reply."
 OUT_OF_RANGE = "No agent reply {n}: pick 1-{k}."
@@ -158,6 +158,7 @@ async def fork_thread(
     to a new thread and return its id. Raises ``ForkRefused``; writes nothing then."""
     if "::sub::" in thread_id:  # a child's private run, never indexed as a conversation
         raise ForkRefused(SUBAGENT_THREAD.format(thread_id=thread_id))
+    indexed = thread_id in load_index()  # read first: a delete drops the checkpoint, then the entry
     values = await latest_values(checkpointer, thread_id)
     if values is None:
         raise ForkRefused(UNKNOWN_THREAD.format(thread_id=thread_id))
@@ -188,9 +189,12 @@ async def fork_thread(
     # every channel version, so split-blob savers (Postgres) write every channel
     await checkpointer.aput(thread_config(new_id), cp, cast("CheckpointMetadata", meta), dict(cp["channel_versions"]))
     try:
-        fork_entry(thread_id, new_id, title=name, message_id=target, lineage=_lineage(thread_id, messages, target))
-    except Exception:
+        fork_entry(thread_id, new_id, title=name, message_id=target, lineage=_lineage(thread_id, messages, target),
+                   require_source=indexed)
+    except Exception as exc:
         await checkpointer.adelete_thread(new_id)  # leave no unlisted copy of the conversation behind
+        if isinstance(exc, KeyError):
+            raise ForkRefused(UNKNOWN_THREAD.format(thread_id=thread_id)) from None
         raise
     return new_id
 
