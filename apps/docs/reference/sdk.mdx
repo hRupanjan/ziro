@@ -95,7 +95,9 @@ A `TurnResult` has these fields:
 | `raw` | The graph's final state |
 
 `stream` gives you dicts. `{"type": "token", "chunk": (message, metadata)}` has a piece of the answer, and
-`{"type": "state", "values": ...}` has the graph's state:
+`{"type": "state", "values": ...}` has the graph's state. An agent that calls tools
+[from code](/guides/tools-from-code) also sends `{"type": "custom", "data": ...}` when a script or one of its calls starts
+or ends, so skip the types you do not know:
 
 ```python
 for event in agent.stream("Explain this repo", user="alice"):

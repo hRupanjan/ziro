@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Literal
 
 from harbor.agents.installed.base import BaseInstalledAgent, with_prompt_template
 from harbor.agents.options import InstalledAgentOptions
@@ -40,6 +41,7 @@ def _build_wheels() -> Path:
 
 class ZiroOptions(InstalledAgentOptions):
     subagents: bool = True  # false: the coder runs with subagents disabled
+    code: Literal["off", "mixed", "only"] = "off"  # the coder's `code.mode`: tools called from Python (F60)
     python: str = "3.12"  # uv-managed interpreter ziro runs on in the container
     # true: skip the closed-network check, for a benchmark whose tasks need the network
     # (some Terminal-Bench tasks install packages). Never for SWE-bench.
@@ -73,7 +75,8 @@ class ZiroAgent(BaseInstalledAgent):
         names = sorted(p.name for p in wheels.glob("*.whl"))
         for name in names:
             await self._upload_agent_owned_file(environment, wheels / name, f"{ziro_run.WHEELS}/{name}")
-        await self.exec_as_agent(environment, command=ziro_run.install_command(names, self._opts.python))
+        await self.exec_as_agent(environment, command=ziro_run.install_command(
+            names, self._opts.python, self._opts.code))
         uploads = ziro_run.model_uploads(ziro_run.host_hub_cache(os.environ))
         dirs = " ".join(shlex.quote(d) for d in sorted({t.rsplit("/", 1)[0] for _, t in uploads}))
         await self.exec_as_root(environment, command=f"mkdir -p {dirs}")
@@ -104,4 +107,5 @@ class ZiroAgent(BaseInstalledAgent):
         env["ZIRO_INSTRUCTION"] = ziro_run.task_text(
             instruction, network_closed=not self._opts.open_network, workflow=self._opts.workflow
         )
-        await self.exec_as_agent(environment, command=ziro_run.run_command(self._opts.subagents), env=env)
+        await self.exec_as_agent(environment, command=ziro_run.run_command(
+            self._opts.subagents, self._opts.code), env=env)

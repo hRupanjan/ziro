@@ -80,6 +80,7 @@ _DENY_KEY = os.getenv("ZIRO_EVAL_DENY_KEY", "Escape")
 # the default agent's ask-gated fs_write, which is present in every flavour.
 _FLAVOUR = os.getenv("ZIRO_EVAL_FLAVOUR", "chat")
 _AGENT = "default"
+_CODE = os.getenv("ZIRO_EVAL_CODE", "off")  # `code.mode` of that agent: off, mixed or only (F60)
 
 
 def _child_env() -> dict[str, str]:
@@ -282,6 +283,14 @@ def _drive_turn(turn: dict, tid: str) -> dict:
 
 
 def _launch(g: dict, tid: str, user: str, home: str) -> None:
+    if _CODE != "off":
+        from ziro.code.runtime import unavailable_reason
+
+        if reason := unavailable_reason():  # ziro would go on without it, and the arm would measure nothing
+            raise RuntimeError(reason)
+        settings = Path(home, "agents", _AGENT, "settings.yaml")
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(f"code:\n  mode: {_CODE}\n", encoding="utf-8")
     # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
     # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
     _tuitest(

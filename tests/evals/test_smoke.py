@@ -56,3 +56,10 @@ def test_tier2_reports_an_agent_suite_failure(calls):
     assert smoke.main(["tier2"]) == 1
     assert [c[1] for c in calls.seen[1:]] == ["tests/evals/test_ziro_agent.py",
                                               "tests/evals/test_ziro_chat.py"]
+
+
+def test_the_code_arm_reaches_the_tui_driver_and_nothing_else(calls):
+    assert smoke.main(["harness", "--code", "only"]) == 0
+    assert smoke.os.environ["ZIRO_EVAL_CODE"] == "only"
+    with pytest.raises(SystemExit):  # tier1 runs on the person's own settings, so the arm would measure nothing
+        smoke.main(["tier1", "--code", "only"])

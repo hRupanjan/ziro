@@ -1,0 +1,95 @@
+---
+title: "Tools from code"
+description: "The agent can write a short Python script that calls its tools, so long results do not fill the chat."
+icon: "/icons/tools.svg"
+keywords: ["run_code", "code", "programmatic tool calling", "mixed", "only", "approvals", "script", "pydantic-monty"]
+---
+
+Instead of calling tools one by one, the agent can write a script that calls them. It runs in a closed interpreter,
+and only its result goes back to the model.
+
+**It is off by default**, and new. No real model has been measured with it yet, so we cannot say what it saves.
+
+| System | State |
+| --- | --- |
+| Linux | Tested |
+| macOS | Not tested |
+| Windows | Off for now |
+
+## Turn it on
+
+1. Install the extra it needs:
+
+   ```bash
+   pip install "ziro[code]"
+   ```
+
+   If it is missing, Ziro says so once in the chat, with the right command for your installation. The agent then keeps
+   its normal tools.
+
+2. Add this to `~/.ziro/agents/<id>/settings.yaml`:
+
+   ```yaml
+   code:
+     mode: mixed
+   ```
+
+3. Start a new session.
+
+| `mode` | What the agent gets |
+| --- | --- |
+| `off` | Its tools, as always |
+| `mixed` | Its tools, and `run_code` beside them. Start with this one |
+| `only` | Nearly every tool is called from code |
+
+A subagent needs the setting in its own file, `agents/<subagent id>/settings.yaml`.
+
+## When to use it
+
+| Good for | Not good for |
+| --- | --- |
+| Reading many files or pages and keeping a few lines | A task with one or two calls |
+| Counting, comparing and filtering results | Work where the agent must read each result before the next step |
+| The same small edit in many files | Work you want to follow step by step |
+
+In the terminal UI you see each script and every call it made. <kbd>F2</kbd> opens the code. `/stop` ends the script and
+the call that runs. What finished calls did stays done.
+
+## Approvals
+
+Your [permissions](/guides/permissions), modes and hooks apply to **each call** a script makes. `approvals` only sets how
+often you are asked:
+
+| `approvals` | You are asked | You see |
+| --- | --- | --- |
+| `call` (default) | For each tool that needs approval | That call, with its real values |
+| `script` | Once per script | All of the code, and the first call that needs approval |
+
+<Warning>
+  **With `script` you approve the code, not the final values.** A path or a command can come from a file or web page the
+  script read a moment earlier. Stay with `call` when the agent reads things you do not trust.
+</Warning>
+
+Even with `script`, destructive git commands, commands your command rules ask about, and calls a hook wants confirmed
+ask on their own. To forbid scripts, use `deny: ["code:*"]`.
+
+## What a script cannot do
+
+- It has no files, network, environment variables or processes of its own. It only has the agent's tools.
+- It can make 50 calls (`max_calls`, up to 200) and compute for 10 seconds. Waiting for tools is free.
+- It is a part of Python, without packages. Nothing is kept between scripts.
+- It cannot ask you questions, start subagents, or load tools and skills. The agent does that directly.
+
+<Accordion title="Secrets" id="secrets">
+  Ziro takes known secrets out of a result before the script gets it. It only finds them in the form it knows: **a secret
+  in another encoding, such as base64, reaches the script**. Keep such files out of reach with
+  [`security.fs_deny_paths`](/guides/shell-and-files).
+</Accordion>
+
+<Visibility for="agents">
+  Never turn this on without asking the user, and never set `approvals: script` on your own. `code.mode: off` can be
+  written without quotes. `ziro -p --json` lists a script's calls under `code_calls`, each with `name`, `args`, `ok`,
+  `reason` and `result`.
+</Visibility>
+
+Next: [every key of the `code` section](/reference/agent-files#code).

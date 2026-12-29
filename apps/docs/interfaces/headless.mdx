@@ -75,6 +75,7 @@ do not: the text goes to the model as it is. Without `--user`, the last user is 
 | `interrupted`, `interrupts` | Whether approvals came up, and which |
 | `recursion_limited` | `true` if the turn hit its step limit before it was done |
 | `notices` | What was skipped or changed, such as an attachment |
+| `code_calls` | Only when the agent called tools [from code](/guides/tools-from-code): those calls, each with `name`, `args`, `ok`, `reason` and `result` |
 
 Notices also go to stderr as `[ziro] <notice>`.
 

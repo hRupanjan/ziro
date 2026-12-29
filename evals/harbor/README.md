@@ -96,19 +96,38 @@ Run from the repo root (`PYTHONPATH=.` makes `evals.harbor` importable). `-m` ta
 `<P>_API_KEY` must be in the environment or the `--env-file`.
 
 Agent options (`--ak`): `subagents=false` writes a user-layer
-`agents/coder/settings.yaml` with `subagents.enabled: false`; `python=3.12` picks the
+`agents/coder/settings.yaml` with `subagents.enabled: false`; `code=mixed` or `code=only`
+writes `code.mode` there and installs the `code` extra (`off` is the default); `python=3.12` picks the
 interpreter ziro runs on; `open_network=true` skips the closed-network check, for a
 benchmark whose tasks need the network (some Terminal-Bench tasks install packages),
 never for SWE-bench. `workflow=true` (needs subagents on) appends a note telling the agent
 to plan with the `planner` subagent when the task is unclear (it may skip that), implement,
 have `reviewer` check the diff, and fix what it finds; compare it against a plain `subagents=true` arm.
 
+### Tools called from code (F60)
+
+```bash
+for arm in off mixed only; do
+  PYTHONPATH=. $H run -p $D -i '<glob>' \
+    -a evals.harbor.ziro_agent:ZiroAgent -m anthropic/<model> \
+    --ak code=$arm --ak time_budget=2700 -k 3 -n 1 --env-file .env \
+    -o jobs --job-name code-$arm -y
+done
+uv run python evals/harbor/report.py jobs/code-off jobs/code-mixed jobs/code-only
+```
+
+**These arms have not been run yet.** Run them on at least three models. The bar for proposing a new default:
+`mean_reward` does not drop and billed tokens fall by at least 15%. `scripted_trials` must not be 0 in the `mixed` and
+`only` arms, or they measured nothing. Subagents have a `code` setting of their own, which stays `off`, so compare
+with `--ak subagents=false` to see the coder alone.
+
 ## Report
 
 `report.py` prints one row per trial (reward, exit code, agent seconds, spawn calls,
-subagent runs and how each ended, parent, child and total tokens) and a summary per
+subagent runs and how each ended, parent, child and total tokens, and of the parent the
+tokens read from the provider's cache, model turns and `run_code` scripts) and a summary per
 job: mean reward, pass@k and pass^k over the trials of each task, step-limit hits,
-errors, mean tokens and spawns, and how many trials delegated at all.
+errors, mean tokens, model turns, seconds and spawns, and how many trials delegated or ran a script at all.
 
 Child threads are deleted when a child finishes, so a child's tokens come from the
 `tokens` field ziro saves in its `spawn_record` result first. A run on a ziro build

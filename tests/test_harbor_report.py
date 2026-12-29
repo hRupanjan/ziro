@@ -46,3 +46,18 @@ def test_child_runs_come_from_spawn_record(tmp_path):
     # the depth-0 root turn is not a child
     assert sorted(report.child_runs(db), key=str) == [("done", None), ("error", 900)]
     assert report.child_runs(tmp_path / "missing.db") == []
+
+
+def test_turns_cached_tokens_and_scripts_are_counted():
+    cached = _ai("run_code", tokens=9)
+    assert cached.usage_metadata is not None
+    cached.usage_metadata["input_token_details"] = {"cache_read": 4}
+    msgs = [HumanMessage("fix it"), cached, ToolMessage("ok", tool_call_id="c0"), _ai("grep"), AIMessage(content="no usage")]
+    assert report.turn_stats(msgs) == (2, 4, 1)
+
+
+def test_an_arm_that_never_ran_a_script_is_visible_in_the_summary():
+    row = {"task": "t", "reward": 1.0, "exit": "0", "error": None, "tokens": 1, "spawns": 0}
+    s = report.summarize([{**row, "scripts": 0, "model_turns": 4, "agent_s": None},
+                          {**row, "scripts": 2, "model_turns": 2, "agent_s": 30.0}])
+    assert (s["scripted_trials"], s["mean_model_turns"], s["mean_agent_s"]) == (1, 3.0, 30.0)

@@ -146,3 +146,21 @@ def test_a_missing_model_is_refused_before_the_container_runs(tmp_path):
 
 def test_container_points_ziro_at_the_copied_models():
     assert zr.ziro_env("openrouter/x/y", {"OPENROUTER_API_KEY": "k"})["HF_HOME"] == zr.HF_HOME
+
+
+@pytest.mark.parametrize("code", ["mixed", "only"])
+def test_the_code_arm_sets_the_mode_and_installs_the_interpreter(code):
+    import yaml
+
+    assert yaml.safe_load(zr.settings_overlay(True, code)) == {"code": {"mode": code}}
+    assert yaml.safe_load(zr.settings_overlay(False, code)) == {"subagents": {"enabled": False}, "code": {"mode": code}}
+    assert f"mode: {code}" in zr.run_command(True, code)
+    wheels = ["ziro-1.0-py3-none-any.whl", "ziro_core-1.0-py3-none-any.whl"]
+    assert f"'{zr.WHEELS}/ziro-1.0-py3-none-any.whl[code]' --with " in zr.install_command(wheels, "3.12", code)
+
+
+def test_without_the_code_arm_nothing_about_code_is_sent():
+    wheels = ["ziro-1.0-py3-none-any.whl", "ziro_core-1.0-py3-none-any.whl"]
+    assert zr.settings_overlay(True, "off") == ""
+    assert "[code]" not in zr.install_command(wheels, "3.12", "off")
+    assert zr.run_command(True, "off") == zr.run_command(True)
