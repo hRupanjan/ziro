@@ -767,7 +767,7 @@ Modules: `models.py`, `policy.py` (`evaluate`), `gate.py` (`check_permission`/
 `ziro/graph/interrupts.py`: `InterruptKind`, `raise_interrupt()`, `InterruptRequest`/`InterruptResponse`,
 `render_interactive()`. Used by `request_permission` (F06), `request_handoff` (F07, `ziro/handoff/`),
 `request_ask_user_question` (`ziro/clarify/`). TUI dispatches `ApprovalModal` vs `QuestionModal` by kind.
-Riding fix: `make_dynamic_tool_node` re-raises `GraphBubbleUp` before its bare `except` so in-tool
+Riding fix: `graph/tool_call.py::execute` re-raises `GraphBubbleUp` before its bare `except` so in-tool
 `interrupt()` actually pauses.
 
 ## Capability plane (F21, `ziro/capabilities/`)
@@ -1325,6 +1325,7 @@ list plus the files whose location surprises people.
 | `ziro/runtime/runner.py` | `TurnRunner` — the ONE turn core behind TUI, `-p`, and `chat_once` |
 | `ziro/graph/graph.py` | Builds the LangGraph state machine; nodes + conditional routing |
 | `ziro/graph/nodes.py` | `make_agent_node`/`make_dynamic_tool_node`/`make_memory_tools`; `_cap_tool_text`; `compose_soul` |
+| `ziro/graph/tool_call.py` | `judge` (every check and prompt) and `execute` (the run) for ONE tool call; the tool node loops over both |
 | `ziro/graph/state.py` | `AgentState` TypedDict; `ReplaceActiveTools` LRU; `extract_text()` |
 | `ziro/core/config.py` | `.env`; LLM factories (thin wrappers → `build_adapter`); embeddings; Langfuse; config loaders |
 | `ziro/core/agent_profiles.py` | `AgentProfile` + selection; subagent + flavour resolution |

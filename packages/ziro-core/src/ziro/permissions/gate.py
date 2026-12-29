@@ -1,6 +1,6 @@
 """Standalone permission gate used inline by ``dynamic_tool_node``.
 
-The dispatch loop in ``ziro/graph/nodes.py`` resolves each tool call to its
+``judge`` in ``ziro/graph/tool_call.py`` resolves each tool call to its
 canonical qualified name and asks :func:`check_permission` for a verdict before
 ``await tool.ainvoke``. The verdict is a plain :class:`PermissionDecision`:
 

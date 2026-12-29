@@ -8,7 +8,7 @@ NOTE on the ``ask`` path: the F01 ``HookRunner`` *degrades* an ``interrupt`` ver
 to a deny-notice (it cannot itself call LangGraph ``interrupt()`` — that must
 happen from inside the node, on the resumable code path). So for the real
 HITL-approval flow, ``dynamic_tool_node`` runs the gate **inline** (see
-``ziro/graph/nodes.py``) and raises the shared F02 interrupt directly. This hook is
+``ziro/graph/tool_call.py``) and raises the shared F02 interrupt directly. This hook is
 provided for callers that register permission purely as a deny/allow ``pre_tool``
 hook (Phase 3 parity) where the interrupt is acceptably degraded.
 
@@ -44,7 +44,7 @@ def make_permission_pre_tool_hook(policy, store):
 
         # The pre_tool hook has no modes_config handle → passthrough unless the node
         # gate already applied the overlay (the node is the authoritative overlay
-        # site — see ziro/graph/nodes.py). This hook keeps deny/allow parity for
+        # site — see ziro/graph/tool_call.py). This hook keeps deny/allow parity for
         # callers that use it standalone (Phase 3 parity, see module docstring).
         # WARNING: this hook is currently unregistered (dead). If you ever wire it
         # as a real pre_tool hook, thread modes_config through here first — a
