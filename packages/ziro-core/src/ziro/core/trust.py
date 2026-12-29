@@ -199,7 +199,7 @@ def _update(change: Callable[[dict], bool | None]) -> bool:
             return False
         _save(data)
         if (running := _PASS.get()) is not None:
-            running.verdicts.clear()
+            running.proofs.clear()
         return True
 
 
@@ -210,7 +210,7 @@ def _key(project_dir: Path) -> str:
 @dataclass
 class _TrustPass:
     open: bool = True
-    verdicts: dict[tuple[str, str], bool] = field(default_factory=dict)
+    proofs: dict[tuple[str, str], str] = field(default_factory=dict)  # see _proof
 
 
 _PASS: ContextVar[_TrustPass | None] = ContextVar("ziro_trust_pass", default=None)
@@ -292,15 +292,31 @@ def is_recorded_current(project_dir: Path) -> bool:
     """True when the user's recorded decision covers the config as it is now. Unlike
     :func:`is_trusted` no override counts, so it can guard a new record. Never true for
     the user root: ``trusted.json`` is part of it, so writing a record changed the hash it named."""
+    return bool(_proof(project_dir))
+
+
+def _proof(project_dir: Path) -> str:
+    """The config hash the user's record covers, while it is still current; else ""."""
     running = _PASS.get()
     key = (_key(project_dir), str(_trust_path()))
-    if running is not None and running.open and key in running.verdicts:
-        return running.verdicts[key]
+    if running is not None and running.open and key in running.proofs:
+        return running.proofs[key]
     entry = _load()["trusted"].get(key[0])
-    verdict = isinstance(entry, dict) and not is_user_root(project_dir) and entry.get("hash") == config_hash(project_dir)
+    proof = ""
+    if isinstance(entry, dict) and not is_user_root(project_dir):
+        current = config_hash(project_dir)
+        proof = current if entry.get("hash") == current else ""
     if running is not None and running.open:
-        running.verdicts[key] = verdict
-    return verdict
+        running.proofs[key] = proof
+    return proof
+
+
+@one_trust_pass()
+def trusted_hash(project_dir: Path) -> str:
+    """The config hash while :func:`is_trusted`, else "", hashing the folder once (#228)."""
+    if not is_trusted(project_dir):
+        return ""
+    return _proof(project_dir) or config_hash(project_dir)  # trusted by an override: no current record
 
 
 def is_recorded(project_dir: Path | None) -> bool:
