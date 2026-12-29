@@ -65,7 +65,8 @@ voice-local = [
     "piper-tts>=1.4.2,<1.9.0",
     "sounddevice~=0.5.5",
 ]
-all = ["ziro-core[guardrails-local,voice-local]"]
+code = ["pydantic-monty~=1.7"]  # F60: the interpreter behind run_code (ziro.code.runtime)
+all = ["ziro-core[guardrails-local,voice-local,code]"]
 
 [project.urls]
 Homepage = "https://ziro-agent.com"

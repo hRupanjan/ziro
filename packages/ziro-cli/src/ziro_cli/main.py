@@ -917,6 +917,10 @@ async def chat(
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
                 await session.end_session()  # D104: teardown SessionEnd (reason other), bounded
+                from ziro.code.runtime import close_pool
+
+                with contextlib.suppress(Exception):
+                    await close_pool()  # F60: no script's process outlives the loop
                 _cancel_children()
                 print("\nGoodbye.")
 

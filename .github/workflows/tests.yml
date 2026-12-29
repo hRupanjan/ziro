@@ -60,11 +60,13 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --all-packages   # dev + guardrails-local + voice-local (default-groups)
+        run: uv sync --all-packages --extra code   # dev + guardrails-local + voice-local (default-groups) + the F60 interpreter
 
       # The hermetic PTY layer (marker e2e_hermetic) has its own job below: it is slow and sensitive to runner load.
       # -n logical: one xdist worker per vCPU (auto counts physical cores, 1 on the 2-vCPU runner).
       - name: Run tests with coverage
+        env:
+          ZIRO_REQUIRE_CODE_EXTRA: "1"   # fail, not skip, when the `code` extra is missing
         run: |
           uv run pytest \
             -m "not e2e_hermetic" \

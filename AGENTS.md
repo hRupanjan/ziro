@@ -1332,6 +1332,7 @@ list plus the files whose location surprises people.
 | `ziro/core/paths.py` | `PROJECT_ROOT`+dirs; `workspace_key`/`resolve_project_dir`/`memory_layers`/`resolve_scratch_dir` |
 | `ziro/tools/registry.py` | `ToolRegistry` — source of truth; `expand()` (ns→qualified); `view(allowed)` facade |
 | `ziro/sandbox/` | OS sandbox: `SandboxConfig` (`sandbox:` section), `policy.build_policy`/`render_srt_settings`, `select` (the one backend choice), `backends/{srt,template}`; fail-closed `ready` before each spawn |
+| `ziro/code/` | F60 scripts that call tools (`code` extra, `uv sync --extra code`; off on Windows): `runtime.run_script` is the only importer of `pydantic_monty`, always through its `<ZIRO_HOME>/code/` wrapper; `stubs` = tool signatures |
 | `ziro/spec.py` / `ziro/agent.py` | Frozen `AgentSpec` tree / the `create_agent` code-first entry |
 | `ziro/state/` | `env_store` (env layers), `threads_index`, `projects_index`, `users` |
 | `ziro/secrets.py` | F57 `SecretStore` protocol; `get_secret(name, store)` is the one way to read an API key (the CLI's file store is `ziro_cli/secrets_store.py`) |
