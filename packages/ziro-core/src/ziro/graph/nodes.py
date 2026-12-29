@@ -220,6 +220,15 @@ def code_only_wording(prompt: str) -> str:
     return "\n".join(out)
 
 
+def _turn_excluded(registry: ToolRegistry, configurable: dict) -> set[str]:
+    """Qualified names of the tools this turn may not use (D87)."""
+    names = list(configurable.get("turn_exclude_tools") or [])
+    if not names:
+        return set()
+    own = {RUN_CODE_QNAME} if {"code", "code:*"} & set(names) else set()  # not in the registry, which expands the rest
+    return set(registry.expand(names)) | own
+
+
 def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
     """Flavour shared persona (Phase B): decide whose voice leads the system prompt.
 
@@ -676,7 +685,7 @@ def make_agent_node(
         # D87: a `#` run's disallowed-tools stay in the list, so the cached prefix holds (#209); the tool
         # node refuses them, and a tail note names them. Matched on the qualified name it gates on, never
         # a bare name another tool shares.
-        excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
+        excluded = _turn_excluded(registry, cfg)
         tools = [t if name == t.name else t.model_copy(update={"name": name})
                  for name, (q, t) in offered.items()]
         callable_now = offered if code_mode != "only" else bound_tools(
@@ -1560,7 +1569,7 @@ def make_dynamic_tool_node(
         cfg = config["configurable"]
         from ziro.graph.approvals import ASK_HUMAN_KEY
         queue_path = ASK_HUMAN_KEY in cfg
-        excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
+        excluded = _turn_excluded(registry, cfg)
         perm_user = cfg.get("user_id", "default")
         perm_agent = cfg.get("agent_id", "default")
         durable_grants: set[str] = set()

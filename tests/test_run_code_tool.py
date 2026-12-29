@@ -487,7 +487,7 @@ async def test_run_code_is_allowed_under_ask_everything_and_nested_calls_still_a
     assert "fs:read_file" in denied.text() and "not permitted" in denied.text() and ran == ["a"]
 
 
-@pytest.mark.parametrize("rule", ["code:*", "code:run_code"])
+@pytest.mark.parametrize("rule", ["code:*", "code:run_code", "*:run_code", "code*", "?ode:*"])
 async def test_deny_rule_naming_code_blocks_it(rule):
     ran: list[str] = []
     run = await _play(_code("await read_file(path='a')"), tools={"fs:read_file": _reader(ran)}, policy=PermissionPolicy(deny=[rule]))
@@ -520,6 +520,15 @@ async def test_excluded_tools_are_refused_inside_a_script():
                       conf={"turn_exclude_tools": ["fs:read_file"]})
     assert "disallowed for this turn" in run.text()
     assert "Not available this turn: read_file" in str(run.model.requests[0][-1].content)
+
+
+@pytest.mark.parametrize("name", ["code", "code:*", "code:run_code"])
+async def test_a_skill_can_exclude_run_code(name):
+    ran: list[str] = []
+    run = await _play(_code("await read_file(path='a')"), tools={"fs:read_file": _reader(ran)},
+                      conf={"turn_exclude_tools": [name]})
+    assert "disallowed for this turn" in run.text() and ran == []
+    assert "Not available this turn: run_code" in str(run.model.requests[0][-1].content)
 
 
 # --- the system prompt -------------------------------------------------------------------------------------

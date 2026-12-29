@@ -124,7 +124,6 @@ class RoundContext:
     code_calls: Callable[[], list[CallRecord]] | None = None  # the script's calls so far, for hooks
 
 
-
 CURRENT_ROUND: ContextVar[RoundContext | None] = ContextVar("ziro_current_round", default=None)
 """The round of the tool that is running, for the one that runs others itself (``run_code``)."""
 
