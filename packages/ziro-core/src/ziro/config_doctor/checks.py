@@ -664,6 +664,27 @@ def check_data_location() -> list[Issue]:
                   f"{DATA_LOCATION_ENV}={value!r} is not one of: {', '.join(DATA_LOCATIONS)}", E.DATA_LOCATION)]
 
 
+def check_scratch_root() -> list[Issue]:
+    """The shared scratch root somebody else made first, or with open bits (#238). Read with ``lstat``:
+    ``scratch_root()`` would create folders, and another process cannot know the fallback in use."""
+    import os
+    import sys
+
+    from ziro.core.paths import default_scratch_root, is_private_dir
+
+    if sys.platform == "win32":  # %TEMP% is per user already
+        return []
+    root = default_scratch_root()
+    try:
+        st = os.lstat(root)
+    except OSError:  # not made yet
+        return []
+    if is_private_dir(st):
+        return []
+    return [Issue(str(root), None, "env", "warning", "",
+                  f"{root} is not a private folder you own", E.SCRATCH_FALLBACK)]
+
+
 def check_plugin_mcp() -> list[Issue]:
     """Installed plugins' MCP servers under a built-in tool namespace: the runtime
     refuses them (``tools/bootstrap.py``), and only the plugin's author can rename it."""

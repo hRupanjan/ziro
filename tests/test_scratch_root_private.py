@@ -129,3 +129,30 @@ def test_windows_keeps_the_per_user_temp_folder(temp, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     assert paths.scratch_root() == temp / "ziro"
     assert (temp / "ziro").is_dir()
+
+
+# --- the doctor names a squatted root (#238) --------------------------------------------------------
+
+
+def _doctor_root_issues(temp: Path) -> list:
+    from ziro.config_doctor import run_doctor
+
+    return [i for i in run_doctor().issues if i.file.startswith(str(temp))]
+
+
+@posix
+def test_doctor_reports_squatted_root(temp):
+    root = temp / f"ziro-{os.getuid()}"
+    root.mkdir()
+    root.chmod(0o755)
+    (issue,) = _doctor_root_issues(temp)
+    assert issue.file == str(root) and issue.severity == "warning"
+    assert "temporary private folder" in issue.effect
+    assert _mode(root) == 0o755 and list(temp.iterdir()) == [root]  # reported, never changed
+
+
+@posix
+def test_doctor_creates_nothing_and_accepts_a_private_root(temp):
+    assert _doctor_root_issues(temp) == [] and list(temp.iterdir()) == []
+    (temp / f"ziro-{os.getuid()}").mkdir(mode=0o700)
+    assert _doctor_root_issues(temp) == []
