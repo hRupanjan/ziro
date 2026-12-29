@@ -6,7 +6,7 @@ readme = "README.md"
 # The skills vendored from github.com/anthropics/skills are Apache-2.0; each carries its LICENSE.txt.
 license = "MIT AND Apache-2.0"
 license-files = ["LICENSE", "src/ziro/skills/*/LICENSE.txt"]
-authors = [{ name = "hRupanjan", email = "hrupanjan@gmail.com" }]
+authors = [{ name = "Rupanjan Hari", email = "hrupanjan@gmail.com" }]
 keywords = ["ai-agent", "agent-sdk", "llm", "mcp", "subagents", "langgraph", "rag", "memory"]
 classifiers = [
     "Development Status :: 4 - Beta",

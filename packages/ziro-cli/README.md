@@ -9,6 +9,19 @@
   <a href="https://pypi.org/project/ziro/"><img src="https://img.shields.io/pypi/v/ziro" alt="PyPI"></a>
   <a href="https://github.com/hRupanjan/ziro/blob/master/LICENSE"><img src="https://img.shields.io/pypi/l/ziro" alt="License"></a>
   <a href="https://pypi.org/project/ziro/"><img src="https://img.shields.io/pypi/pyversions/ziro" alt="Python versions"></a>
+  <a href="https://github.com/hRupanjan/ziro/actions/workflows/tests.yml?query=branch%3Amaster"><img src="https://github.com/hRupanjan/ziro/actions/workflows/tests.yml/badge.svg?branch=master&event=push" alt="Tests"></a>
+</p>
+
+Leave an AI agent alone and it can delete your work; make it ask about everything
+and you end up babysitting it, then explaining your project again the next morning.
+Ziro lets you set which actions run, which wait for your yes and which are refused,
+in settings files you can read and change, and it remembers your project between
+sessions.
+
+<p align="center">
+  <a href="https://ziro-agent.com/ziro-launch.mp4"><img src="https://ziro-agent.com/ziro-demo.gif" alt="Drawn clip from the Ziro launch film: an agent deletes your files while you are away. Then the same moment with Ziro, which asks before deleting the to-do list. You say no, and it stays." width="720"></a>
+  <br>
+  <a href="https://ziro-agent.com/ziro-launch.mp4">Watch the full film (68 seconds, with sound)</a>
 </p>
 
 Ziro is an open-source AI agent for coding and research in your terminal, with
@@ -19,6 +32,8 @@ OpenAI/Anthropic-compatible endpoint** you point it at.
 
 Two runtime modes, no config switch: SQLite + FAISS for local dev, PostgreSQL +
 pgvector when `DATABASE_URL` is set.
+
+Built by [Rupanjan Hari](https://www.hrupanjan.in).
 
 ## Install
 
