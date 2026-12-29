@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NoReturn
 
 import pytest
 
@@ -93,8 +94,8 @@ class _Spawned(Exception):
     pass
 
 
-def _guarded(seen: list[bool]) -> Callable[..., object]:
-    def spawn(*args: object, **kwargs: object) -> object:
+def _guarded(seen: list[bool]) -> Callable[..., NoReturn]:
+    def spawn(*args: object, **kwargs: object) -> NoReturn:
         seen.append(threading.get_ident() in proctree._SPAWNING)
         raise _Spawned
 

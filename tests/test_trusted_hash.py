@@ -1,6 +1,8 @@
 """#228: the subagent graph-cache key hashes the project's ``.ziro`` once, not twice."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from ziro.core import trust
@@ -22,7 +24,12 @@ def project(tmp_path, monkeypatch):
 def hashes(monkeypatch) -> list[object]:
     calls: list[object] = []
     real = trust.config_hash
-    monkeypatch.setattr(trust, "config_hash", lambda folder: (calls.append(folder), real(folder))[1])
+
+    def counted(folder: Path) -> str:
+        calls.append(folder)
+        return real(folder)
+
+    monkeypatch.setattr(trust, "config_hash", counted)
     return calls
 
 
