@@ -41,8 +41,8 @@ class FakeStore:
         bucket = self._data.get(namespace, {})
         return _Item(bucket[key]) if key in bucket else None
 
-    def search(self, namespace: tuple) -> list[_Item]:
-        return [_Item(v) for v in self._data.get(namespace, {}).values()]
+    def search(self, namespace: tuple, limit: int = 10, offset: int = 0) -> list[_Item]:
+        return [_Item(v) for v in self._data.get(namespace, {}).values()][offset:offset + limit]
 
 
 def _mk_job(job_id: str = "j1", user_id: str = "u1", status: JobStatus = JobStatus.QUEUED) -> QueuedJob:

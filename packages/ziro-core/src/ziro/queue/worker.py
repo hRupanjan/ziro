@@ -68,7 +68,7 @@ class JobRegistry:
             job.status = status
             if status is JobStatus.RUNNING:
                 job.started_at = _now()
-            if status in (JobStatus.DONE, JobStatus.ERROR):
+            if status in (JobStatus.DONE, JobStatus.ERROR, JobStatus.REJECTED):
                 job.finished_at = _now()
             for k, v in fields.items():
                 setattr(job, k, v)
@@ -88,7 +88,16 @@ class JobRegistry:
         return QueuedJob.from_item(item) if item else None
 
     def list(self, user_id: str) -> List[QueuedJob]:
-        return [QueuedJob.from_item(i) for i in self._store.search(self._ns(user_id))]
+        """Every job of the user, oldest first. Paged: the store's ``search`` stops at 10 by default, newest
+        first, so a restart missed queued jobs (#239)."""
+        jobs: dict[str, QueuedJob] = {}  # keyed: another process's write can shift a row into the next page
+        offset = 0
+        while page := self._store.search(self._ns(user_id), limit=100, offset=offset):
+            offset += len(page)
+            for item in page:
+                job = QueuedJob.from_item(item)
+                jobs[job.job_id] = job
+        return sorted(jobs.values(), key=lambda j: j.created_at)
 
     async def recover(self, cfg: QueueConfig, user_id: str) -> List[QueuedJob]:
         """After a (re)start: QUEUED → re-enqueue; RUNNING orphans → requeue or ERROR."""
@@ -387,14 +396,16 @@ class WorkerPool:
             finally:
                 self._queue.task_done()
 
-    async def start(self, user_id: str) -> None:
-        for job in await self._reg.recover(self._cfg, user_id):  # restart recovery
-            try:
-                self._queue.put_nowait(job)
-            except asyncio.QueueFull:
+    async def start(self, user_id: str, *, reserve: int = 0) -> None:
+        """Recover the user's unfinished jobs and start the workers. ``reserve`` queue slots stay free for
+        jobs the caller is about to submit: no worker has taken one yet when it does."""
+        for job in await self._reg.recover(self._cfg, user_id):  # restart recovery, oldest first
+            if 0 < self._queue.maxsize <= self._queue.qsize() + reserve:
                 await self._reg.mark(
                     job, JobStatus.REJECTED, error="queue full on recovery"
                 )
+            else:
+                self._queue.put_nowait(job)
         self._workers = [
             asyncio.create_task(self._worker()) for _ in range(job_setting(self._cfg, "workers"))
         ]

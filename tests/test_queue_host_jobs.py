@@ -248,7 +248,7 @@ async def test_agent_close_drops_pending_handles(monkeypatch):
     invoked_cfgs: list = []
     _pipeline(monkeypatch, built=built, invoked_cfgs=invoked_cfgs, real_registry=True)
 
-    async def _no_workers(self, user_id):
+    async def _no_workers(self, user_id, *, reserve=0):
         return None
 
     monkeypatch.setattr(WorkerPool, "start", _no_workers)
