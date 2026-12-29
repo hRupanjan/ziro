@@ -686,6 +686,9 @@ class TreeSignature(NamedTuple):
     reliable: bool
 
 
+# Two Windows stamps were rejected (#183), so there is none and "trusted" is hashed again:
+# NTFS ChangeTime can be set by the file's owner, so a forged tree could look unchanged.
+# The per-file USN does not move for repeated writes through a handle that stays open.
 def _change_stamp_ns(path: Path, st: os.stat_result) -> int | None:
     """A change stamp a writer cannot forge, or ``None`` when the platform has none.
 
