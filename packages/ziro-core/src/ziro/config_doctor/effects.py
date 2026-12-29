@@ -4,6 +4,7 @@ from __future__ import annotations
 
 IGNORED = "Ignored."
 DEFAULT_USED = "Ignored; the default is used."
+READ_AS_FALSE = "Read as false."
 FAILS = "This agent's config fails to load."
 PLUGINS_OFF = "Plugins are disabled for this agent."
 MODES_OFF = "Execution modes are disabled for this agent."
