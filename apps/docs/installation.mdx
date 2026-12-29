@@ -241,15 +241,16 @@ leaves the version you have as it was.
   | --- | --- |
   | `guardrails-local` | [Guardrails](/concepts/guardrails) without a cloud service: Presidio for personal data, Llama Guard for harmful content |
   | `voice-local` | [Voice](/guides/voice) without a cloud service: faster-whisper to listen, Piper to speak |
+  | `code` | [Tools from code](/guides/tools-from-code): the interpreter for scripts the agent writes. Not on Windows yet |
 
-  Add them in a chat:
+  Add the first two in a chat:
 
   ```text
   /capability add guardrails-local
   /capability add voice-local
   ```
 
-  The first also turns on the input and output guards of the agent you are talking to. With pipx,
+  The first also turns on the input and output guards of the agent you are talking to. For `code`, or with pipx,
   name the extra in the install command.
 
   If `/capability add` finds no installer after an upgrade, install
