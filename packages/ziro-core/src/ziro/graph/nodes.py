@@ -8,6 +8,7 @@ import random
 import threading
 import time
 import weakref
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
@@ -78,23 +79,47 @@ def core_qualified_names(registry: ToolRegistry, core_tools: list["BaseTool"]) -
             if d.name == c.name and any(t is c for t in registry.get([d.qualified_name]))}
 
 
+def offered_names(registry: ToolRegistry, core_tools: list["BaseTool"], meta_tools: list["BaseTool"],
+                  core_qnames: dict[str, str]) -> dict[str, str]:
+    """Qualified name -> the name each loadable tool is offered under. Worked out over the whole registry,
+    not the loaded tools, so loading or unloading one tool never renames another (#229).
+
+    Built-ins keep their bare name, and so does a tool nobody shares one with. The others get the
+    ``namespace_tool`` alias models already use, numbered when that is taken too."""
+    taken = {t.name for t in core_tools + meta_tools}
+    builtins = set(core_qnames.values())
+    rest = sorted((d for d in registry.all_descriptors() if d.qualified_name not in builtins),
+                  key=lambda d: d.qualified_name)
+    shared = Counter(d.name for d in rest)
+    names = {d.qualified_name: d.name for d in rest if shared[d.name] == 1 and d.name not in taken}
+    taken.update(names.values())
+    for d in rest:
+        if d.qualified_name in names:
+            continue
+        base = alias = d.qualified_name.replace(":", "_")
+        n = 1
+        while alias in taken:
+            n += 1
+            alias = f"{base}_{n}"
+        names[d.qualified_name] = alias
+        taken.add(alias)
+    return names
+
+
 def bound_tools(registry: ToolRegistry, core_tools: list["BaseTool"], meta_tools: list["BaseTool"],
                 core_qnames: dict[str, str], active_names: list[str]) -> dict[str, tuple[str | None, "BaseTool"]]:
     """Name each tool is bound under -> (its qualified name, None when unknown; the tool). The agent node
     binds these and the tool node runs and gates them, so both agree on every name (#223).
 
-    Built-ins keep their bare name. A loaded tool whose bare name another tool here has is bound as
-    ``namespace_tool`` instead, the alias models already use, so neither one silently wins."""
+    A loaded tool goes by its name in ``offered_names``, so neither of two tools that share one silently wins."""
     out: dict[str, tuple[str | None, BaseTool]] = {
         t.name: (core_qnames.get(t.name), t) for t in core_tools + meta_tools}
     builtins = [t for _, t in out.values()]
-    loaded = [(q, t) for q in dict.fromkeys(active_names) for t in registry.get([q])
-              if not any(t is b for b in builtins)]  # a loaded core tool is already bound
-    taken = set(out)
-    bare = [t.name for _, t in loaded]
-    for q, t in loaded:
-        clash = t.name in taken or bare.count(t.name) > 1
-        out.setdefault(q.replace(":", "_") if clash else t.name, (q, t))
+    names = offered_names(registry, core_tools, meta_tools, core_qnames)
+    for q in dict.fromkeys(active_names):
+        for t in registry.get([q]):
+            if not any(t is b for b in builtins):  # a loaded core tool is already bound
+                out.setdefault(names.get(q, t.name), (q, t))
     return out
 
 
@@ -1397,16 +1422,20 @@ def make_dynamic_tool_node(
         # name after load_tools(), while the underlying LangChain tool keeps
         # its raw MCP name. Accept qualified (colon), underscore-normalized, and
         # raw names — all invoke the same underlying tool.
-        for qname in active_names:
-            tools_for_name = registry.get([qname])
-            if not tools_for_name:
-                continue
-            tool_obj = tools_for_name[0]
+        active_tools = {q: t for q in active_names for t in registry.get([q])}
+        active_bare = Counter(t.name for t in active_tools.values())
+        owner = {n: q for q, n in offered_names(registry, core_tools, meta_tools, _core_qnames).items()}
+        for qname, tool_obj in active_tools.items():
             # Models sometimes normalize "namespace:tool" -> "namespace_tool" when
             # colons aren't valid in the provider's tool-name regex. Register both;
             # a name already taken keeps its tool, so the gate and the call agree.
-            for alias in (qname, qname.replace(":", "_")):
-                if alias not in tool_map:
+            aliases = [qname, qname.replace(":", "_")]
+            if active_bare[tool_obj.name] == 1:
+                # History may hold calls from before a server with a same-named tool connected (#229).
+                aliases.append(tool_obj.name)
+            for alias in aliases:
+                # Never a name another tool is offered under, loaded or not.
+                if alias not in tool_map and owner.get(alias, qname) == qname:
                     tool_map[alias] = tool_obj
                     invoke_name_map[alias] = tool_obj.name
                     qualified_name_map[alias] = qname

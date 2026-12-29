@@ -152,11 +152,16 @@ class ToolRegistry:
         d = self._descriptors.get(qualified_name)
         return d.source if d else "local"
 
+    def matches(self, name: str) -> list[str]:
+        """Every qualified name a raw or qualified input can mean; a plugin tool (``plug:srv:search``)
+        is found by its bare name too. Not narrowed by a view: check each against the policy."""
+        if name in self._tools:
+            return [name]
+        return [qn for qn, t in self._tools.items() if name in (t.name, qn.split(":", 1)[1])]
+
     def resolve_qualified_name(self, name: str) -> str | None:
         """Qualified name for a raw or qualified input; None if ambiguous or missing."""
-        if name in self._tools:
-            return name
-        matches = [qn for qn in self._tools if qn.split(":", 1)[1] == name]
+        matches = self.matches(name)
         return matches[0] if len(matches) == 1 else None
 
     def search(self, query: str, k: int = 5, allow=None) -> list[ToolDescriptor]:

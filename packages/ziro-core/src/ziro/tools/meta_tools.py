@@ -13,6 +13,9 @@ from ziro.graph.state import ReplaceActiveTools
 from ziro.tools.registry import COMPANIONS, ToolDescriptor, ToolRegistry
 
 
+_AMBIGUOUS = "Ambiguous (use a qualified name): "
+
+
 def _render_catalog(hits: list[ToolDescriptor]) -> str:
     if not hits:
         return (
@@ -45,6 +48,12 @@ def make_meta_tools(
     # tool outside the child's intersected rights. None → allow everything (parent).
     _allow: Callable[[str], bool] = allow if allow is not None else (lambda q: True)
 
+    def _ambiguous(name: str) -> str:
+        """``name -> a:name, b:name`` when several tools fit it, naming only those the policy allows; else ""."""
+        found = registry.matches(name)
+        allowed = [q for q in found if q not in _denylist and _allow(q)]
+        return f"{name} -> {', '.join(allowed)}" if allowed and len(found) > 1 else ""
+
     @tool
     def search_tools(query: str) -> str:
         """Find available (deferred) tools by capability keyword.
@@ -52,7 +61,10 @@ def make_meta_tools(
         Then call load_tools([...]) to activate them before calling.
         Use list_tools() to browse all tools by namespace instead."""
         hits = registry.search(query, k=search_k, allow=_allow)
-        return _render_catalog(hits)
+        several = _ambiguous(query.strip())
+        if not several:
+            return _render_catalog(hits)
+        return f"{_AMBIGUOUS}{several}" + (f"\n{_render_catalog(hits)}" if hits else "")
 
     @tool
     def load_tools(
@@ -70,11 +82,14 @@ def make_meta_tools(
         rejected: list[str] = []
         denied: list[str] = []
         already_active: list[str] = []
+        ambiguous: list[str] = []
 
         for name in names:
             qname = registry.resolve_qualified_name(name)
-            if qname is None:
-                rejected.append(name)
+            if qname is None and (several := _ambiguous(name)):
+                ambiguous.append(several)
+            elif qname is None:
+                (denied if registry.matches(name) else rejected).append(name)
             elif qname in _denylist or not _allow(qname):
                 denied.append(name)
             elif qname not in current_set:
@@ -107,6 +122,8 @@ def make_meta_tools(
             parts.append(f"Already active (callable now): {', '.join(already_active)}")
         if denied:
             parts.append(f"Blocked by policy: {', '.join(denied)}")
+        if ambiguous:
+            parts.append(_AMBIGUOUS + "; ".join(ambiguous))
         if rejected:
             parts.append(f"Not found (check name with search_tools): {', '.join(rejected)}")
         if use_replace:
@@ -159,11 +176,14 @@ def make_meta_tools(
         current: list[str] = list(state.get("active_tools", []))
         to_remove: set[str] = set()
         not_active: list[str] = []
+        ambiguous: list[str] = []
 
         for name in names:
             qname = registry.resolve_qualified_name(name)
             if qname and qname in current:
                 to_remove.add(qname)
+            elif several := _ambiguous(name):
+                ambiguous.append(several)
             else:
                 not_active.append(name)
 
@@ -172,6 +192,8 @@ def make_meta_tools(
         parts: list[str] = []
         if to_remove:
             parts.append(f"Unloaded: {', '.join(sorted(to_remove))}")
+        if ambiguous:
+            parts.append(_AMBIGUOUS + "; ".join(ambiguous))
         if not_active:
             parts.append(f"Not active (skipped): {', '.join(not_active)}")
         if not parts:
