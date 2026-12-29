@@ -33,8 +33,6 @@ OpenAI/Anthropic-compatible endpoint** you point it at.
 Two runtime modes, no config switch: SQLite + FAISS for local dev, PostgreSQL +
 pgvector when `DATABASE_URL` is set.
 
-Built by [Rupanjan Hari](https://www.hrupanjan.in).
-
 ## Install
 
 The install script needs only Python 3.11.9 to 3.14 and creates an isolated
