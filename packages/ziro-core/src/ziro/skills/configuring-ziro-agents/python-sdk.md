@@ -41,6 +41,7 @@ All arguments are keyword arguments.
 | `skill_discovery`, `skill_catalog_limits` | `legacy`, `auto`, `catalog`, `search`, and the limits for `auto` |
 | `agents_md`, `context` | Project instructions, your own context |
 | `secret_store` | Where keys come from |
+| `on_usage` | A function that gets one event per finished model call |
 | `spec` | A ready `AgentSpec` with the same fields |
 
 **Your own tool**, and approval for it:
