@@ -173,7 +173,10 @@ def _query(path: Path, period: Period, since: datetime | None, thread_id: str | 
         where, params = "WHERE ts >= ?", (since.timestamp(),)
     uri = path.absolute().as_uri() + "?mode=ro" + ("&immutable=1" if immutable else "")
     with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
-        db.execute("BEGIN")  # Keep all three reads on the same snapshot during a turn.
+        db.execute("BEGIN")  # Keep all reads on the same snapshot during a turn.
+        # The first writer creates the file before it creates the table.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage'").fetchone():
+            return UsageReport(period, since, None, None, kinds, ())
         first = db.execute("SELECT MIN(ts) FROM usage").fetchone()[0]
         for kind, count in db.execute(f"SELECT kind, COUNT(*) FROM usage {where} GROUP BY kind", params):
             kinds[kind] = count
