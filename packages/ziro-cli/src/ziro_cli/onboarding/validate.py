@@ -3,21 +3,22 @@ from __future__ import annotations
 
 import httpx
 
+from ziro.llm.catalog import CATALOG
+
+
+def _bearer(key: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {key}"}
+
+
+def _x_api_key(key: str) -> dict[str, str]:
+    return {"x-api-key": key, "anthropic-version": "2023-06-01"}
+
+
 # provider → (url, header-builder). A 2xx = ok, any other HTTP status = invalid,
 # a transport failure = network (the caller offers save-anyway).
 _CHECK = {
-    "openrouter": (
-        "https://openrouter.ai/api/v1/key",
-        lambda key: {"Authorization": f"Bearer {key}"},
-    ),
-    "anthropic": (
-        "https://api.anthropic.com/v1/models",
-        lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
-    ),
-    "openai": (
-        "https://api.openai.com/v1/models",
-        lambda key: {"Authorization": f"Bearer {key}"},
-    ),
+    row.id: (row.check, _x_api_key if row.style == "anthropic" else _bearer)
+    for row in CATALOG if row.builtin
 }
 
 
