@@ -318,7 +318,7 @@ def test_nothing_reaches_stdout_or_stderr(tmp_path, monkeypatch, capfd):
             m.shutdown()
     finally:
         logger.remove(hid)
-        logger.add(sys.stderr)
+        logger.add(sys.__stderr__)  # never closed, unlike the stream pytest puts in sys.stderr
     out, err = capfd.readouterr()
     assert out == "" and err == ""
 
