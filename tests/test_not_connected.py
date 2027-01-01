@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -139,6 +140,49 @@ def test_no_provider_gets_the_openai_key_of_the_environment(provider: str, monke
     if provider != "openai":
         monkeypatch.setenv("OPENAI_API_KEY", OLD)
     assert isinstance(registry.build_adapter(provider, model="m"), NotConnectedAdapter)
+
+
+def _corp(headers: dict[str, str], style: str = "anthropic") -> None:
+    save_custom_provider("corp", style=style, base_url="https://llm.corp.example/v1", headers=headers, models=["m"])
+    sync_custom_provider("corp")
+
+
+@pytest.mark.parametrize("gateway_token", [False, True])
+@pytest.mark.parametrize("name", ["Authorization", "authorization", "x-api-key", "X-API-KEY"])
+@pytest.mark.parametrize("style", ["anthropic", "openai"])
+def test_an_own_entry_signs_in_with_its_own_header(
+    style: str, name: str, gateway_token: bool, server: Server, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for other in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY",
+                  *(["ANTHROPIC_AUTH_TOKEN"] if gateway_token else [])):
+        monkeypatch.setenv(other, OLD)
+    value = f"Bearer {NEW}" if name.lower() == "authorization" else NEW
+    _corp({name: value}, style)
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "corp")
+    assert connection_problem("corp", "m") is None and config.headless_problem() is None
+    adapter = registry.build_adapter("corp", model="m")
+    for call in (adapter.invoke, lambda text: asyncio.run(adapter.ainvoke(text))):
+        with contextlib.suppress(TypeError):  # the answer is anthropic's, the openai client cannot read it
+            call("hi")
+    assert len(server.chats) == 2
+    for request in server.chats:
+        assert request.url.host == "llm.corp.example" and request.headers.get_list(name) == [value]
+        assert OLD not in str(request.headers.raw)
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Org": "a"}, {"Authorization": " "}])
+def test_an_own_entry_without_a_login_is_not_connected(headers: dict[str, str]) -> None:
+    _corp(headers)
+    assert connection_problem("corp", "m")
+    assert isinstance(registry.build_adapter("corp", model="m"), NotConnectedAdapter)
+
+
+def test_a_header_is_no_login_for_a_provider_of_the_list() -> None:
+    save_custom_provider("deepseek", style="anthropic", base_url="https://api.deepseek.com/anthropic",
+                         headers={"Authorization": "Bearer x"}, models=["m"], catalog="deepseek")
+    sync_custom_provider("deepseek")
+    assert connection_problem("deepseek", "m")
+    assert isinstance(registry.build_adapter("deepseek", model="m"), NotConnectedAdapter)
 
 
 def test_connected_without_a_model_asks_for_one(server: Server) -> None:
@@ -303,6 +347,18 @@ def _save_elsewhere(name: str, value: str) -> None:
     from ziro_cli.secrets_store import default_store
 
     default_store().set(name, value)
+
+
+async def test_a_chat_with_a_header_login(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    _agent()
+    _corp({"authorization": f"Bearer {NEW}"})
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "corp")
+
+    async def body(runner: TurnRunner) -> None:
+        assert await runner.waits_for() is None and await _say(runner, "hi") == "ok"
+
+    await _in_chat(body)
+    assert {r.headers["authorization"] for r in server.chats} == {f"Bearer {NEW}"}
 
 
 async def test_a_login_elsewhere_does_not_move_an_open_chat(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:

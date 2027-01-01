@@ -174,8 +174,8 @@ def build_adapter(
     if (not conn.api_key and needs_login(spec)) or not model:
         from ziro.llm.not_connected import NotConnectedAdapter
 
-        # Never a client without a key: the vendor SDKs then take OPENAI_API_KEY from the
-        # environment and would send it to this provider's address.
+        # Never a client without a login: a vendor SDK's own error does not tell the user what to do,
+        # and what an SDK takes from the environment in place of a key is not this provider's.
         return NotConnectedAdapter(spec.name, model)
     adapter_cls = spec.adapter_loader()
     gate = spec.gate

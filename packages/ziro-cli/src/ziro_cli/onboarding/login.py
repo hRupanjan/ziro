@@ -22,9 +22,9 @@ from ziro.core.version import ziro_version
 from ziro.llm.catalog import CATALOG, CatalogEntry, catalog_entry
 from ziro.llm.catalog_models import ModelInfo, ollama_model, ollama_root
 from ziro.llm.custom import (
-    ProvidersFileError, custom_providers_file, key_name_conflict, linked_entry, load_custom_providers, provider_ready,
-    remove_custom_provider, save_custom_provider, shown_name as provider_name, sync_custom_provider, update_custom_providers,
-    validate_custom_provider,
+    ProvidersFileError, custom_providers_file, has_header_login, key_name_conflict, linked_entry, load_custom_providers,
+    provider_ready, remove_custom_provider, save_custom_provider, shown_name as provider_name, sync_custom_provider,
+    update_custom_providers, validate_custom_provider,
 )
 from ziro.secrets import SecretStoreError
 from ziro.state.env_store import DEFAULT_PROVIDER_ENV, PROVIDER_ENV, default_provider, persist_env, provider_env
@@ -41,6 +41,7 @@ GROUP_TITLES: dict[str, str] = {
     "connected": "Connected", "popular": "Popular", "local": "On this computer", "other": "Other",
 }
 
+_HEADER_LOGIN = "signs in with its own header in `custom_providers.json`."
 _REFUSED: set[str] = set()  # the key names a provider refused in this process
 
 
@@ -65,6 +66,8 @@ def _status(label: str) -> str:
     if key in _REFUSED:
         return "sign in again"
     found = credential_source(key)
+    if found is None and has_header_login(label):
+        return "signs in with its own header"
     return "signed in" if found is None or found.kind in ("stored", "home") else f"using {key}"
 
 
@@ -423,7 +426,8 @@ def plan_sign_out(label: str) -> SignOutPlan:
             refusal = f"This key comes from `{found.source}`. Remove it there."
         elif linked_entry(label) is None:  # no entry of ours to remove either
             if found is None:
-                refusal = f"{provider_name(label)} is not connected."
+                refusal = (f"{provider_name(label)} {_HEADER_LOGIN} Ziro has no key to remove."
+                           if has_header_login(label) else f"{provider_name(label)} is not connected.")
             elif found.kind in ("exported", "project"):
                 refusal = f"{provider_name(label)} uses {_uses(key_env, found)}. Ziro does not remove it."
     return SignOutPlan(label, key_env, labels, question, refusal)
@@ -455,6 +459,8 @@ def sign_out(plan: SignOutPlan, *, active: str | None = None) -> str:
     if still and (found := credential_source(plan.key_env)):
         text += f" Ziro now uses {_uses(plan.key_env, found)}"
         text += "." if len(still) == len(plan.labels) else f" for {_joined(still)}."
+    elif headers := [label for label in still if has_header_login(label)]:
+        text += f" {'It still' if len(plan.labels) == 1 else _joined(headers)} {_HEADER_LOGIN}"
     if active in plan.labels and active not in still:
         text += f" This chat waits. Run `/login {active}` to go on, or pick another model with `/model`."
     return text + (" To cancel the key itself, delete it on the provider's page." if deleted else "")

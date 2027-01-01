@@ -595,7 +595,9 @@ instant shell. `ziro setup` re-opens the wizard.
   the login; the CALLER saves the default pair, after the chat switched, so a refused switch changes nothing. The TUI
   answers these commands itself. No text, error or argparse message may repeat what the user typed.
   A signed-out provider: `llm/not_connected.py` (`NotConnectedAdapter`, and `SignOutGate`, which stops adapters that
-  were built before the sign-out); both front-ends ask `waits_for()` before each turn and keep the typed text.
+  were built before the sign-out); both front-ends ask `waits_for()` before each turn and keep the typed text. `keep_pair()` holds an open chat on its
+  provider when the defaults move; only a chat that never had a provider follows them.
+  An own entry whose `headers` hold `Authorization` or `x-api-key` needs no key (`custom.has_header_login`).
 - **Launch order** `compute_steps()`: `wizard` (missing key / forced) → `user` → `flavour` (≥2) → `thread`
   (if any) → `agent` (new thread + ≥2 enabled). Skip-when-trivial throughout. Headless
   (`-p`/`--json`/`chat_once`) never runs wizard/pickers — resolves `--user`/`last_user()`, fails fast.

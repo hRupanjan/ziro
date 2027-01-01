@@ -516,3 +516,17 @@ def test_sign_out_and_in_changes_the_live_adapter() -> None:
     assert "deepseek" not in _PROVIDERS and credentials_generation() > before
     save_sign_in(_row("deepseek"), key=MARKER)
     assert _PROVIDERS["deepseek"].connection.resolve().api_key == MARKER
+
+
+def test_an_own_entry_that_signs_in_with_a_header() -> None:
+    save_custom_provider("my-corp", style="anthropic", base_url="https://llm.corp.example/v1",
+                         headers={"authorization": f"Bearer {MARKER}"}, models=["m"])
+    row = next(r for r in login.provider_rows() if r.label == "my-corp")
+    assert (row.group, row.status) == ("connected", "signs in with its own header")
+    plan = login.plan_sign_out("my-corp")
+    assert plan.refusal == ("my-corp signs in with its own header in `custom_providers.json`. "
+                            "Ziro has no key to remove.")
+    login.save_own_key("my-corp", f"{MARKER}-2")
+    text = _out("my-corp", active="my-corp")
+    assert text == ("Signed out of my-corp. It still signs in with its own header in `custom_providers.json`." + CANCEL)
+    assert default_store().names() == [] and "my-corp" in load_custom_providers()

@@ -36,9 +36,10 @@ from ziro.state.env_store import persist_env, provider_env
 from ziro.state.fileio import atomic_write_text, file_lock, load_json, read_text_retry
 
 _CACHE_TTL_S = 24 * 3600
-# Sent for a keyless provider: the client library refuses an empty key, and with none at
-# all it reads OPENAI_API_KEY and would send that to the address.
+# Sent for a keyless provider: the OpenAI client refuses an empty key.
 NO_KEY = "no-key"
+# The headers that carry a login, as the client libraries spell them: they compare the exact case.
+_LOGIN_HEADERS = {"authorization": "Authorization", "x-api-key": "X-Api-Key"}
 
 if TYPE_CHECKING:
     # Annotation-only — keeps the adapter SDK import off this module's load
@@ -126,13 +127,26 @@ def linked_entry(label: str) -> CatalogEntry | None:
     return row if load_custom_providers().get(label, {}).get("catalog") == label else None
 
 
+def _holds_login(headers: object) -> bool:
+    return isinstance(headers, dict) and any(
+        str(name).lower() in _LOGIN_HEADERS and isinstance(value, str) and value.strip()
+        for name, value in headers.items())
+
+
+def has_header_login(label: str) -> bool:
+    """Whether ``label`` is the user's own entry and a header they wrote is its login, so it needs no key."""
+    return (label not in _BUILTIN_LABELS and linked_entry(label) is None
+            and _holds_login(load_custom_providers().get(label, {}).get("headers")))
+
+
 def provider_ready(label: str, store: SecretStore | None = None) -> bool:
-    """Whether ``label`` can be used now: a native provider with a key, or an entry in
-    this home's file with the key it needs. A key alone never connects a provider."""
+    """Whether ``label`` can be used now: a native provider with a key, or an entry in this home's
+    file with the key it needs or its own login header. A key alone never connects a provider."""
     if label not in _BUILTIN_LABELS and label not in load_custom_providers():
         return False
     row = linked_entry(label)
-    return (row is not None and row.sign_in == "none") or bool(get_secret(provider_env(label)["key"], store))
+    return ((row is not None and row.sign_in == "none") or has_header_login(label)
+            or bool(get_secret(provider_env(label)["key"], store)))
 
 
 def entry_model(label: str) -> str:
@@ -378,14 +392,18 @@ class CustomConnection:
     """Resolves ``<LABEL>_API_KEY`` from env at call time, mirroring every
     other provider's connection resolver. Header values may hold ``{thread_id}``
     (filled per request by the adapter); a user-set header always wins over a
-    gateway default. A provider with no key name gets ``NO_KEY``; no store is asked."""
+    gateway default. A provider with no key name gets ``NO_KEY``; no store is asked.
+    ``header_login``: the user's own entry whose headers hold its login, so it works without a key."""
 
-    def __init__(self, label: str, base_url: str, headers: dict[str, str]) -> None:
+    def __init__(self, label: str, base_url: str, headers: dict[str, str], style: str = "openai") -> None:
         self._key_env = provider_env(label)["key"]
+        self._style = style
+        self.header_login = linked_entry(label) is None and _holds_login(headers)
+        headers = {_LOGIN_HEADERS.get(name.lower(), name): value for name, value in (headers or {}).items()}
         self._base_url = base_url or None
-        written = {name.lower() for name in headers or {}}
+        written = {name.lower() for name in headers}
         defaults = {k: v for k, v in gateway_session_headers(base_url).items() if k.lower() not in written}
-        self._headers = {**defaults, **(headers or {})}
+        self._headers = {**defaults, **headers}
         self._row = None if "authorization" in written else linked_entry(label)
 
     def resolve(self, secret_store: "SecretStore | None" = None) -> Connection:
@@ -396,6 +414,12 @@ class CustomConnection:
         # the host. This provider's own key in its place keeps that token from leaving.
         if row and (row.bearer or (row.style == "anthropic" and os.environ.get("ANTHROPIC_AUTH_TOKEN"))):
             headers["Authorization"] = f"Bearer {key or NO_KEY}"
+        elif self.header_login:
+            own = key or headers.get("X-Api-Key") or NO_KEY
+            if self._style != "anthropic":
+                key = own
+            elif os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+                headers.setdefault("Authorization", f"Bearer {own}")
         return Connection(api_key=key, base_url=self._base_url, headers=headers)
 
 
@@ -438,7 +462,13 @@ def needs_login(spec: ProviderSpec) -> bool:
     """Whether ``spec`` cannot work without a key. A host's own provider may: its resolver decides."""
     if spec.name == "anthropic":  # its client also takes this one from the environment
         return not os.environ.get("ANTHROPIC_AUTH_TOKEN")
-    return spec.name in _BUILTIN_LABELS or isinstance(spec.connection, (CustomConnection, _NoLogin))
+    if isinstance(spec.connection, CustomConnection):
+        return not spec.connection.header_login
+    return spec.name in _BUILTIN_LABELS or isinstance(spec.connection, _NoLogin)
+
+
+def _connection_for(label: str, cfg: dict) -> CustomConnection:
+    return CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {}), cfg.get("style", "openai"))
 
 
 def current_connection(label: str, store: SecretStore | None = None) -> Connection | None:
@@ -449,7 +479,7 @@ def current_connection(label: str, store: SecretStore | None = None) -> Connecti
         cfg = load_custom_providers().get(label)
         if not isinstance(cfg, dict):
             return None
-        return CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})).resolve(store)
+        return _connection_for(label, cfg).resolve(store)
     return _PROVIDERS[label].connection.resolve(store)
 
 
@@ -483,7 +513,7 @@ def _spec_for(label: str, cfg: dict) -> ProviderSpec:
             name=label,
             adapter_loader=_loader_for(style),
             capabilities=source,
-            connection=CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})),
+            connection=_connection_for(label, cfg),
             gate=source,
         )
     return ProviderSpec(
@@ -497,7 +527,7 @@ def _spec_for(label: str, cfg: dict) -> ProviderSpec:
             models=cfg.get("models", []),
             input_modalities=cfg.get("input_modalities") or None,
         ),
-        connection=CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})),
+        connection=_connection_for(label, cfg),
         stub=False,
     )
 
