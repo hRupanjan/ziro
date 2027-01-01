@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import json
 import os
 import re
@@ -479,6 +480,93 @@ class CliSecretStore:
 
     def delete(self, name: str) -> bool:
         return default_store().delete(name)
+
+
+def sign_in_blocker(name: str, *, can_prompt: bool = True) -> str | None:
+    """Why a key saved here would not be the one ziro uses, or cannot be saved without a terminal
+    (``can_prompt=False``, the TUI). None when sign-in can go on."""
+    sources = source_names()
+    if "file" not in sources:
+        return (f"Ziro is set to read keys from `{', '.join(sources)}` only. Add `file` to `{STORES_ENV}`, "
+                "or put the key there.")
+    for source in sources[:sources.index("file")]:
+        try:
+            held = load_source(source).get(name)
+        except Exception as exc:  # noqa: BLE001, a source that gives nothing now blocks nothing
+            _warn_once(f"{source}/{name}", "secret {} unreadable from {}: {}", name, source, type(exc).__name__)
+            continue
+        if held:
+            return f"`{source}` already gives ziro this key. Change it there."
+    if not can_prompt and key_source() == "passphrase" and not (_passphrase or _env_key or os.environ.get(KEY_ENV)):
+        from ziro.llm.catalog import CATALOG
+
+        label = next((row.id for row in CATALOG if row.key_env == name), None) or next(
+            (label for label, _, key in _providers() if key == name), "<provider>")
+        return f"Run `ziro login {label}` in a terminal."
+    return None
+
+
+def drop_env_copy(name: str) -> bool:
+    """Remove ``name`` from the home's ``.env``, and from ``os.environ`` only when its value came from
+    there: an exported key is the user's own. True when the file had it."""
+    from ziro.state.env_store import env_origin, read_env_file, write_env_file
+
+    from_home = env_origin(name) == "home"  # asked before the file changes
+    found = name in read_env_file()
+    if found:
+        write_env_file({name: ""})
+    if from_home:
+        os.environ.pop(name, None)
+    return found
+
+
+def save_credential(name: str, value: str) -> Literal["store", "env"]:
+    """Save a login. Plaintext ``.env`` is used only on a machine with no credential store at all.
+    Any other failure raises ``SecretStoreError`` and nothing is written."""
+    from dotenv import dotenv_values
+    from ziro.llm.registry import note_credentials_changed
+    from ziro.state.env_store import env_origin, write_env_file
+
+    if blocker := sign_in_blocker(name):
+        raise SecretStoreError(blocker)
+    store = default_store()
+    where: Literal["store", "env"] = "store"
+    try:
+        if key_source() == "keyring" and not store_available() and not store.path.exists():
+            _check_name(name)
+            if not value or dotenv_values(stream=io.StringIO(f"{name}={value}\n")) != {name: value}:
+                raise SecretStoreError("this value cannot be saved in .env")
+            from_home = env_origin(name) == "home"
+            write_env_file({name: value})
+            if from_home:  # the old value; keys are read from the file itself
+                os.environ.pop(name, None)
+            where = "env"
+        else:
+            store.set(name, value)
+    except OSError as exc:
+        raise SecretStoreError(f"the key could not be saved in {store.home} ({type(exc).__name__})") from None
+    if where == "store":
+        try:
+            drop_env_copy(name)
+        except OSError as exc:  # the stored login wins over the copy, and the launch notice names it
+            logger.warning("{} could not be removed from .env ({})", name, type(exc).__name__)
+    note_credentials_changed()
+    return where
+
+
+def delete_credential(name: str) -> bool:
+    """Delete a login from the file store and the home's ``.env``. An exported key stays and is used
+    again. True when something was deleted."""
+    from ziro.llm.registry import note_credentials_changed
+
+    store = default_store()
+    try:
+        deleted = store.delete(name)
+        dropped = drop_env_copy(name)
+    except OSError as exc:
+        raise SecretStoreError(f"the key could not be deleted in {store.home} ({type(exc).__name__})") from None
+    note_credentials_changed()
+    return deleted or dropped
 
 
 PLUGIN_KEYRING_SERVICE = "ziro-plugins"
