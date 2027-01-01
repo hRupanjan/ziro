@@ -861,18 +861,21 @@ def secrets_lines() -> list[str]:
 def store_secret(name: str, value: str) -> str:
     """Write one secret to this home's store; the reply never contains the value."""
     from ziro.secrets import SecretStoreError
-    from ziro_cli.cli.secrets import _drop_plaintext, _record_names
-    from ziro_cli.secrets_store import default_store
+    from ziro.llm.registry import note_credentials_changed
+    from ziro_cli.cli.secrets import _record_names
+    from ziro_cli.secrets_store import default_store, drop_env_copy
 
     store = default_store()
     try:
         if value:
             store.set(name, value)
-        elif not store.delete(name):
-            return f"{name} is not stored."
+        changed = bool(value) or store.delete(name)
     except SecretStoreError as exc:
         return f"secrets: {exc}"
-    dropped = _drop_plaintext(name)
+    dropped = drop_env_copy(name)
+    if not (changed or dropped):
+        return f"{name} is not stored."
+    note_credentials_changed()
     _record_names(store)
     return f"{'Stored' if value else 'Deleted'} {name}" + (" (and removed its plaintext copy from .env)." if dropped else ".")
 
