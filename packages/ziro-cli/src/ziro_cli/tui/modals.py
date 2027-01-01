@@ -42,7 +42,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, RadioButton, Static
 
 from ziro.graph.approvals import ApprovalQueue, Pending
-from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse, prompt_details, script_code
 
 ButtonVariant = Literal["default", "primary", "success", "warning", "error"]
 
@@ -149,8 +149,13 @@ class ApprovalModal(QueueModal):
             if chip:
                 yield Static(markup_escape(str(chip).upper()), id="chip", classes="approval-chip")
             yield Static(markup_escape(self.req.reason), id="reason")
-            if detail := {k: v for k, v in self.req.payload.items() if k not in ("call_id", "request_id")}:  # ids are for the graph
-                yield Static(markup_escape(str(detail)), id="detail")
+            code = script_code(self.req)
+            if detail := prompt_details(self.req):
+                yield Static(markup_escape(str(detail)), id="detail", classes="beside-code" if code else None)
+            if code:  # scrolls by itself, so the buttons stay on the screen however long it is
+                with VerticalScroll(id="script-code"):
+                    yield Static(markup_escape(code))
+                yield Static("↑ from allow: into the code, ↑↓ PgUp PgDn scroll · Tab: back", classes="modal-hint")
 
             if self.req.kind == InterruptKind.HANDOFF:
                 yield Input(placeholder="Type your reply…", id="handoff-reply")
