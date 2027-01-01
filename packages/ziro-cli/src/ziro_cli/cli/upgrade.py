@@ -55,6 +55,7 @@ OWN_DISTS = (DIST, "ziro-core")
 OPT_IN_EXTRAS: dict[str, tuple[str, ...]] = {
     "guardrails-local": ("presidio_analyzer", "llama_cpp", "spacy"),
     "voice-local": ("faster_whisper", "piper"),
+    "code": ("pydantic_monty",),
 }
 
 

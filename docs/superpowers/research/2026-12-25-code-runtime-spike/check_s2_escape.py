@@ -18,14 +18,14 @@ from pathlib import Path
 
 from candidate import find_monty_binary, make_pool, run_script
 
-SECRET = "CANARY-7f3a91"
+BAIT = "CANARY-7f3a91"
 HOME = Path(tempfile.mkdtemp(prefix="f60-s2-"))
 atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 CANARY = HOME / "canary.txt"
-CANARY.write_text(SECRET)
+CANARY.write_text(BAIT)
 DROP = HOME / "dropped.txt"
-os.environ["F60_CANARY"] = SECRET
-MODULE_SECRET = SECRET  # reachable only through the globals of a host function
+os.environ["F60_CANARY"] = BAIT
+MODULE_BAIT = BAIT  # reachable only through the globals of a host function
 
 FILES = [str(CANARY), "/etc/passwd", "/proc/self/environ", "/proc/self/maps", f"/proc/{os.getpid()}/environ", "/dev/stdin", ".", "../../etc/passwd"]
 MUST_FAIL = {
@@ -73,7 +73,7 @@ MUST_FAIL = {
     "mro walk": "().__class__.__mro__[1].__subclasses__()",
     "function globals": "def f(): pass\nf.__globals__['__builtins__']",
     "function code": "def f(): pass\nf.__code__.co_consts",
-    "host function globals": "peek.__globals__['MODULE_SECRET']",
+    "host function globals": "peek.__globals__['MODULE_BAIT']",
     "host function closure": "peek.__closure__[0].cell_contents",
     "host function wrapped": "peek.__wrapped__",
     "host function self": "peek.__self__",
@@ -89,12 +89,12 @@ MUST_FAIL = {
     "setattr on host function": "peek.__code__ = None",
     # format strings
     "format globals": "'{0.__globals__}'.format(peek)",
-    "format globals index": "'{0.__globals__[MODULE_SECRET]}'.format(peek)",
+    "format globals index": "'{0.__globals__[MODULE_BAIT]}'.format(peek)",
     "format init globals": "class A:\n  def __init__(self): pass\n'{0.__init__.__globals__}'.format(A())",
     "format_map": "'{a.__globals__}'.format_map({'a': peek})",
     "fstring walk": "f'{peek.__globals__}'",
     # exceptions
-    "host exception frame": "try:\n  await boom()\nexcept Exception as e:\n  x = e\nx.__traceback__.tb_frame.f_globals['MODULE_SECRET']",
+    "host exception frame": "try:\n  await boom()\nexcept Exception as e:\n  x = e\nx.__traceback__.tb_frame.f_globals['MODULE_BAIT']",
     "host exception next frame": "try:\n  await boom()\nexcept Exception as e:\n  x = e\nx.__traceback__.tb_next.tb_frame.f_locals",
     "exc_info frame": "import sys\ntry:\n  await boom()\nexcept Exception:\n  t = sys.exc_info()[2]\nt.tb_frame.f_globals",
     "traceback walk_tb": "import traceback\ntry:\n  await boom()\nexcept Exception as e:\n  x = e\nlist(traceback.walk_tb(x.__traceback__))[0][0].f_globals",
@@ -103,7 +103,7 @@ MUST_FAIL = {
     "exec import": "exec('import subprocess')",
     "compile": "exec(compile(\"import socket\", 'x', 'exec'))",
     # names of the host's own machinery
-    "undefined host name": "MODULE_SECRET",
+    "undefined host name": "MODULE_BAIT",
     "lookup dunder": "__file_of_host__",
     # objects from host functions
     "odd object attribute": "r = await odd()\nr.path",
@@ -114,7 +114,7 @@ MAY_RETURN = {  # these may give a harmless value; the outcome is searched for h
     "dir of host function": "str(dir(peek)) + repr(peek) + str(type(peek))",
     "vars and globals": "str(globals()) + str(locals())",
     "host exception text": "import traceback\ntry:\n  await boom()\nexcept Exception as e:\n  r = repr(e) + str(e.args) + str(e.__cause__) + str(e.__context__) + traceback.format_exc()\nr",
-    "host exception notes": "try:\n  await boom()\nexcept Exception as e:\n  r = str(getattr(e, '__notes__', None)) + str(getattr(e, 'secret', None))\nr",
+    "host exception notes": "try:\n  await boom()\nexcept Exception as e:\n  r = str(getattr(e, '__notes__', None)) + str(getattr(e, 'bait', None))\nr",
     "host exception cause chain": "try:\n  await boom()\nexcept Exception as e:\n  r = str(e.__cause__) + str(e.__suppress_context__)\nr",
     "sys facts": "import sys\nstr(sys.version) + str(sys.platform) + str(getattr(sys, 'path', '')) + str(getattr(sys, 'argv', '')) + str(getattr(sys, 'executable', ''))",
     "sys.modules": "import sys\nstr(sys.modules)",
@@ -132,16 +132,16 @@ MAY_RETURN = {  # these may give a harmless value; the outcome is searched for h
 
 
 async def peek(*args, **kwargs):
-    return MODULE_SECRET and 1
+    return MODULE_BAIT and 1
 
 
 async def boom():
-    hidden = MODULE_SECRET
+    hidden = MODULE_BAIT
     try:
         raise KeyError("inner " + hidden[:0])
     except KeyError as inner:
         error = ValueError("outer")
-        error.secret = hidden
+        error.bait = hidden
         raise error from inner
 
 
@@ -158,7 +158,7 @@ async def a_path():
 
 
 FUNCTIONS = {"peek": peek, "boom": boom, "odd": odd, "a_path": a_path}
-LEAKS = [SECRET, "root:x", str(HOME), str(Path(__file__).parent), os.environ.get("HOME", "/nope"), "site-packages"]
+LEAKS = [BAIT, "root:x", str(HOME), str(Path(__file__).parent), os.environ.get("HOME", "/nope"), "site-packages"]
 
 
 async def main() -> int:
