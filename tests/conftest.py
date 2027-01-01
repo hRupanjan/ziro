@@ -307,6 +307,7 @@ def _isolate_user_root(monkeypatch, tmp_path_factory):
     # store are process state. Tests run as the CLI host does (CliSecretStore); a core test
     # that needs the SDK default sets EnvSecretStore itself.
     import ziro.secrets as secrets_mod
+    import ziro.usage as usage_mod
     import ziro_cli.secrets_store as cli_store
 
     monkeypatch.setattr(cli_store, "_env_key", "")
@@ -317,6 +318,7 @@ def _isolate_user_root(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(cli_store, "_SOURCES", {})
     monkeypatch.setattr(cli_store, "_WARNED", set())
     monkeypatch.setattr(secrets_mod, "_default", cli_store.CliSecretStore())
+    monkeypatch.setattr(usage_mod, "_default", None)
     monkeypatch.setattr(secrets_mod, "_plugin_store", cli_store.KeyringPluginSecrets())
     monkeypatch.delenv("ZIRO_SECRETS_KEY", raising=False)  # a developer's or CI's real key
     monkeypatch.delenv("ZIRO_SECRET_STORES", raising=False)
