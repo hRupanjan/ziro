@@ -443,6 +443,7 @@ class _ThinkSession:
         self.reasoning_effort = None
         self.pending_coro = None
         self.active_model = None
+        self.active_provider = "openrouter"
 
         class _P:
             model = "prof/model"

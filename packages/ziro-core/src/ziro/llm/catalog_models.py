@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Literal
 from loguru import logger
 
 from ziro.core.paths import resolve_user_data_dir
+from ziro.core.version import ziro_version
 from ziro.llm.catalog import CatalogEntry
 from ziro.secrets import get_secret
 from ziro.state.fileio import atomic_write_text, read_text_retry
@@ -139,8 +140,8 @@ def _client(timeout: float, transport: httpx.BaseTransport | None, key: str = ""
     import httpx
 
     # A redirect would carry the key to another address.
-    return httpx.Client(timeout=timeout, transport=transport, follow_redirects=False,
-                        headers={"Authorization": f"Bearer {key}"} if key else {})
+    headers = {"User-Agent": f"ziro/{ziro_version()}"} | ({"Authorization": f"Bearer {key}"} if key else {})
+    return httpx.Client(timeout=timeout, transport=transport, follow_redirects=False, headers=headers)
 
 
 def _json(response: httpx.Response) -> object:

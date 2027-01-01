@@ -21,7 +21,7 @@ from ziro.core.retry import RetryConfig, apply_retry
 from ziro.llm import cache
 from ziro.llm.adapter import LLMAdapter, session_headers, split_session_headers
 from ziro.llm.cache import CacheTtl
-from ziro.llm.models import Connection, GenParams
+from ziro.llm.models import CapabilitySource, Connection, GatedSource, GenParams
 from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
 
 _CAPS = AnthropicCapabilities()
@@ -53,6 +53,7 @@ class AnthropicAdapter(LLMAdapter):
         retry_cfg: RetryConfig | None = None,
         header_templates: dict[str, str] | None = None,
         cache_ttl: CacheTtl | None = None,
+        gate: GatedSource | None = None,
     ):
         self._chat_client = chat_client
         self._retry_cfg = retry_cfg or RetryConfig()
@@ -66,6 +67,7 @@ class AnthropicAdapter(LLMAdapter):
         self._marks = False
         self._uncallable = False
         self._cache_state = {"rejected": False}
+        self._limits: CapabilitySource = gate or _CAPS
 
     def _prepare(self, messages: LanguageModelInput) -> LanguageModelInput:
         """The marked copy to send, or ``messages`` itself when this call carries no marker."""
@@ -91,12 +93,12 @@ class AnthropicAdapter(LLMAdapter):
     @classmethod
     def build(
         cls, *, model: str, connection: Connection, params: GenParams,
-        retry_cfg: RetryConfig | None = None,
+        retry_cfg: RetryConfig | None = None, gate: GatedSource | None = None,
     ) -> "AnthropicAdapter":
         from langchain_anthropic import ChatAnthropic
 
         # Anthropic REQUIRES max_tokens.
-        max_tokens = params.max_tokens or _CAPS.max_completion_tokens(model) or 4096
+        max_tokens = params.max_tokens or (gate or _CAPS).max_completion_tokens(model) or 4096
         kwargs: dict = {}
         effort = (params.reasoning_effort or "").strip().lower()
         if effort in _THINKING_EFFORTS:
@@ -106,6 +108,8 @@ class AnthropicAdapter(LLMAdapter):
         elif params.temperature is not None:
             # temperature is disallowed together with thinking, so only when off.
             kwargs["temperature"] = params.temperature
+        if gate is not None and effort in ("off", "none") and gate.thinks_by_default(model):
+            kwargs["thinking"] = {"type": "disabled"}
         if connection.base_url:
             kwargs["base_url"] = connection.base_url
         static, templates = split_session_headers(connection.headers or {})
@@ -118,7 +122,7 @@ class AnthropicAdapter(LLMAdapter):
             max_tokens=max_tokens,
             **kwargs,
         )
-        return cls(chat_client, retry_cfg, templates, cache.cache_ttl())
+        return cls(chat_client, retry_cfg, templates, cache.cache_ttl(), gate)
 
     @property
     def model(self) -> str:
@@ -197,6 +201,7 @@ class AnthropicAdapter(LLMAdapter):
         new._fallback_session = self._fallback_session
         new._cache_ttl = self._cache_ttl
         new._cache_state = self._cache_state
+        new._limits = self._limits
         new._marks = bool(tools)  # without tools the prefix differs from every other call
         new._uncallable = False
         if hasattr(self, "_ziro_build"):
@@ -204,10 +209,10 @@ class AnthropicAdapter(LLMAdapter):
         return new
 
     def context_window(self) -> int | None:
-        return _CAPS.context_length(self.model)
+        return self._limits.context_length(self.model)
 
     def max_output_tokens(self) -> int | None:
-        return _CAPS.max_completion_tokens(self.model)
+        return self._limits.max_completion_tokens(self.model)
 
     def supports(self, parameter: str) -> bool | None:
-        return _CAPS.supports_parameter(self.model, parameter)
+        return self._limits.supports_parameter(self.model, parameter)

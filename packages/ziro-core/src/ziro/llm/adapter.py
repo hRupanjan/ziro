@@ -27,7 +27,7 @@ from langchain_core.tools import BaseTool
 from ziro.core.retry import RetryConfig
 
 if TYPE_CHECKING:
-    from ziro.llm.models import Connection, GenParams
+    from ziro.llm.models import Connection, GatedSource, GenParams
 
 
 _REPEATED = re.compile(r"^(.+?)\1+$")
@@ -51,13 +51,14 @@ def dedupe_stream_metadata(message: BaseMessage) -> BaseMessage:
     return message
 
 
-_SESSION_PLACEHOLDERS = ("{thread_id}", "{session_id}")
+_SESSION_PLACEHOLDERS = ("{thread_id}", "{session_id}", "{session_hash}")
 
 
 def split_session_headers(headers: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
     """Split connection headers into (static, per-request templates). A value
-    holding ``{thread_id}`` (alias ``{session_id}``) is a template, filled per
-    call by ``session_headers``; everything else is a plain default header."""
+    holding ``{thread_id}`` (alias ``{session_id}``) or ``{session_hash}`` is a
+    template, filled per call by ``session_headers``; everything else is a plain
+    default header."""
     static: dict[str, str] = {}
     templates: dict[str, str] = {}
     for key, value in headers.items():
@@ -72,11 +73,13 @@ def session_headers(
     """Fill header templates from the call's thread id. Calls made outside a
     graph turn (thread titles, compaction summaries) carry no thread id and get
     ``fallback_id``, one stable id per adapter, so a gateway that requires the
-    header never sees a request without it."""
+    header never sees a request without it. ``{session_hash}`` is the cache
+    routing key instead of the id, for a header the user did not write."""
     configurable = (config or {}).get("configurable") or {}
     sid = str(configurable.get("thread_id") or fallback_id)
+    hashed = cache_routing_key(config, fallback_id) if any("{session_hash}" in v for v in templates.values()) else ""
     return {
-        key: value.replace("{thread_id}", sid).replace("{session_id}", sid)
+        key: value.replace("{session_hash}", hashed).replace("{thread_id}", sid).replace("{session_id}", sid)
         for key, value in templates.items()
     }
 
@@ -215,5 +218,7 @@ class LLMAdapter(ABC):
         connection: "Connection",
         params: "GenParams",
         retry_cfg: RetryConfig | None = None,
+        gate: "GatedSource | None" = None,
     ) -> "LLMAdapter":
-        """Construct an adapter from a resolved Connection + GenParams."""
+        """Construct an adapter from a resolved Connection + GenParams. With a ``gate``
+        the provider in use decides what may be sent, not the adapter's native rules."""

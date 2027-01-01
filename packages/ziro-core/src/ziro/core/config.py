@@ -786,7 +786,7 @@ def get_reflection_llm(
 
     Must NOT be the agent's tool-bound LLM: a bound model can emit tool calls
     instead of JSON, and the reasoning-configured ``get_llm()`` adds latency the
-    pass doesn't need — so ``reasoning_effort`` is never passed here. Model
+    pass doesn't need — so reasoning is always off here. Model
     precedence: ``cfg.reflect_model`` → ``model`` (the agent's ``meta.yaml``
     model) → ``OPENROUTER_MODEL``.
     """
@@ -798,6 +798,7 @@ def get_reflection_llm(
         resolved_provider,
         model=compatible_model(cfg.reflect_model or model, resolved_provider),
         max_tokens=cfg.reflect_max_tokens,
+        reasoning_effort="off",  # some providers think unless told not to, and use up the cap
         temperature=0.0,
         retry_cfg=retry_cfg,
         secret_store=secret_store,
@@ -866,6 +867,7 @@ def get_summary_llm(
         resolved_provider,
         model=compatible_model(cfg.summary_model or model, resolved_provider),
         max_tokens=cfg.summary_max_tokens,
+        reasoning_effort="off",  # some providers think unless told not to, and use up the cap
         temperature=0.0,
         retry_cfg=retry_cfg,
         secret_store=secret_store,
