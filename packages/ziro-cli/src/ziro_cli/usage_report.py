@@ -18,6 +18,7 @@ from ziro.usage import UsageKind
 from ziro_cli.usage_store import usage_path
 
 Period = Literal["chat", "today", "7d", "30d", "all"]
+PERIODS: tuple[Period, ...] = ("chat", "today", "7d", "30d", "all")
 USAGE_LINE = "Usage: /usage [today|7d|30d|all]"
 
 
@@ -28,9 +29,7 @@ class UsageReadError(Exception):
 def parse_period(word: str) -> Period | None:
     if not word:
         return "chat"
-    if word in ("today", "7d", "30d", "all"):
-        return word
-    return None
+    return next((period for period in PERIODS[1:] if period == word), None)
 
 
 def period_start(period: Period, now: datetime) -> datetime | None:

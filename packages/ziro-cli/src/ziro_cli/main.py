@@ -609,6 +609,12 @@ async def chat(
                         stop.set()
                         break
                     if line:
+                        command, _, argument = line.partition(" ")
+                        if turn_running and command.lower() == "/usage":
+                            from ziro_cli.commands.builtins import print_usage
+
+                            await print_usage(session.thread_id, argument.strip(), console)
+                            continue
                         # /stop must take effect mid-turn, so intercept it here (the
                         # consumer only drains between turns — too late to interrupt).
                         # F58: /steer and /queue are the session queue's own commands,
