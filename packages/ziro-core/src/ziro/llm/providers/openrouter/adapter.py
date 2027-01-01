@@ -26,7 +26,7 @@ from ziro.llm.adapter import (
     split_session_headers,
 )
 from ziro.llm.cache import CacheTtl
-from ziro.llm.models import Connection, GenParams
+from ziro.llm.models import Connection, GatedSource, GenParams
 
 
 def provider_routing() -> dict | None:
@@ -108,6 +108,7 @@ class OpenrouterAdapter(LLMAdapter):
         connection: Connection,
         params: GenParams,
         retry_cfg: RetryConfig | None = None,
+        gate: GatedSource | None = None,
     ) -> "OpenrouterAdapter":
         """Construct the underlying ``ChatOpenAI`` with OpenRouter-catalog-gated
         kwargs, then wrap it. ``max_tokens``/``reasoning`` are sent only when the

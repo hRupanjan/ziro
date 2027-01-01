@@ -198,6 +198,7 @@ def test_every_store_less_key_read_is_reviewed() -> None:
         ("voice/backends.py", "self._cfg.stt_api_key_env"),
         ("voice/backends.py", "self._cfg.tts_api_key_env"),
         ("llm/custom.py", "self._key_env"),
+        ("llm/catalog_models.py", "self._key_env"),
         ("llm/providers/openai/catalog.py", '"OPENAI_API_KEY"'),
         ("llm/providers/anthropic/catalog.py", '"ANTHROPIC_API_KEY"'),
         # F57 grants: MCP servers and run_shell are built per process, not per agent

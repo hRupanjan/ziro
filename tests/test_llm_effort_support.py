@@ -133,7 +133,7 @@ def test_think_accepts_xhigh_and_max(monkeypatch):
     monkeypatch.setattr("ziro.llm.providers.openrouter.catalog.supports_parameter", lambda m, p: True)
 
     out: list[str] = []
-    s = SimpleNamespace(reasoning_effort=None, active_model="anthropic/claude-x", profile=SimpleNamespace(model=None),
+    s = SimpleNamespace(reasoning_effort=None, active_model="anthropic/claude-x", active_provider="openrouter", profile=SimpleNamespace(model=None),
                         pending_coro=None, rebuild_for_effort=lambda e: e)
     _think(s, "max", SimpleNamespace(print=lambda *a, **k: out.append(str(a[0]))))  # type: ignore[arg-type]
     assert s.pending_coro == "max" and not any("Unknown effort" in line for line in out)

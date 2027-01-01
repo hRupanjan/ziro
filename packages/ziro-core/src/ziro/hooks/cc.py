@@ -1133,7 +1133,8 @@ def _prompt_llm(
     from ziro.llm.registry import build_adapter
 
     return build_adapter(provider, model=resolve_tier_model("fast_execution", provider),
-                         max_tokens=512, temperature=0, secret_store=secret_store, on_usage=on_usage)
+                         max_tokens=512, reasoning_effort="off", temperature=0,
+                         secret_store=secret_store, on_usage=on_usage)
 
 
 def _first_object(text: str) -> dict[str, object] | None:

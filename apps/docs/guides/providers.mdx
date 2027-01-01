@@ -188,6 +188,8 @@ Then use `my-corp` wherever a provider name goes.
   <Visibility for="agents">
     A header value with `{thread_id}` (or `{session_id}`) is filled per request with the raw thread id,
     not a hash, so it can carry local names such as `job::<user>::...` or a subagent's agent id.
+    Requests to `opencode.ai` get `x-opencode-session` with a hash of the thread id, and
+    `User-Agent: ziro/<version>`. A header of the same name in `headers` replaces them.
     Without `image` in `input_modalities`, the model gets a line of text that names an attached image.
     Ziro reads the live model list (`/models` for openai style, `/v1/models` for anthropic style),
     keeps it for 24 hours, and uses `models` when it cannot be reached or no key is set. Other

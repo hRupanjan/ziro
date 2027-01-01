@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal
 from loguru import logger
 
 from ziro.core import proctree, winjob
+from ziro.core.version import ziro_version
 from ziro.lsp.config import LspServerSpec, spawn_env, verify_spec_at_spawn
 from ziro.lsp.jsonrpc import (
     HEADER_CAP,
@@ -135,15 +136,6 @@ def _slim_diagnostic(raw: object) -> dict[str, object] | None:
     return out
 
 
-def _client_version() -> str:
-    try:
-        from ziro._version import __version__
-
-        return __version__
-    except ImportError:
-        return "0"
-
-
 def initialize_params(spec: LspServerSpec) -> object:
     from lsprotocol import types
     from lsprotocol.converters import get_converter
@@ -151,7 +143,7 @@ def initialize_params(spec: LspServerSpec) -> object:
     ws = path_to_uri(spec.workspace)
     params = types.InitializeParams(
         process_id=os.getpid(),
-        client_info=types.ClientInfo(name="ziro", version=_client_version()),
+        client_info=types.ClientInfo(name="ziro", version=ziro_version()),
         root_uri=ws,
         root_path=str(spec.workspace),
         workspace_folders=[types.WorkspaceFolder(uri=ws, name=spec.workspace.name or str(spec.workspace))],

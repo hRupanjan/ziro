@@ -9,6 +9,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from ziro.core.version import ziro_version
 from ziro.llm.adapter import session_headers, split_session_headers
 from ziro.llm.custom import CustomConnection, gateway_session_headers
 from ziro.llm.models import Connection, GenParams
@@ -29,11 +30,14 @@ def test_session_headers_fill_thread_id_or_fallback():
     assert session_headers(t, None, "fb") == {"x-opencode-session": "fb"}
 
 
+_OPENCODE = {"x-opencode-session": "{session_hash}", "User-Agent": f"ziro/{ziro_version()}"}
+
+
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("https://opencode.ai/zen/go/v1", {"x-opencode-session": "{thread_id}"}),
-        ("https://api.opencode.ai/v1", {"x-opencode-session": "{thread_id}"}),
+        ("https://opencode.ai/zen/go/v1", _OPENCODE),
+        ("https://api.opencode.ai/v1", _OPENCODE),
         ("https://notopencode.ai/v1", {}),
         ("https://api.acme/v1", {}),
         ("", {}),
@@ -46,9 +50,9 @@ def test_gateway_defaults(url, expected):
 def test_user_header_overrides_gateway_default(monkeypatch):
     monkeypatch.setenv("OPENCODE_API_KEY", "k")
     conn = CustomConnection(
-        "OpenCode", "https://opencode.ai/zen/go/v1", {"x-opencode-session": "fixed"}
+        "OpenCode", "https://opencode.ai/zen/go/v1", {"X-OpenCode-Session": "fixed", "user-agent": "mine"}
     ).resolve()
-    assert conn.headers == {"x-opencode-session": "fixed"}
+    assert conn.headers == {"X-OpenCode-Session": "fixed", "user-agent": "mine"}
 
 
 def _capture() -> tuple[list[dict], httpx.MockTransport]:

@@ -711,10 +711,12 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
         )
         return CommandResult()
     # Graceful degrade: warn (don't block) when the live model can't reason.
-    from ziro.llm.providers.openrouter.catalog import supports_parameter
+    from ziro.core.config import get_default_provider
+    from ziro.llm.capabilities import supports_parameter
 
+    provider = session.active_provider or session.profile.provider or get_default_provider()
     model = session.active_model or session.profile.model
-    if effort != "off" and supports_parameter(model, "reasoning") is False:
+    if effort != "off" and supports_parameter(model, "reasoning", provider) is False:
         console.print(
             f"[yellow]Model '{model}' does not support reasoning; "
             f"/think {effort} will have no effect on this model.[/yellow]"
