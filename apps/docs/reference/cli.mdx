@@ -26,6 +26,7 @@ ziro -p "summarize today's notes"   # answer and exit
 | `ziro secrets delete <NAME>` | Delete a key |
 | `ziro secrets migrate` | Move provider keys out of an older `.env` |
 | `ziro secrets keygen` | Print a new key for a machine without a credential store. See [Key storage](/reference/environment#key-storage) |
+| `ziro usage [today\|7d\|30d\|all] [--json]` | Show [token and cost stats](/interfaces/commands#token-and-cost-stats) for this home. Defaults to 30 days |
 | `ziro homes` | List the Ziro homes on this machine, and the names of the keys in each |
 | `ziro init` | Create a `.ziro/` folder in this project, with one agent, and trust it. Options: `--agent <id>` (default `assistant`), `--flavour <name>` to start from a flavour, `--force` to overwrite |
 | `ziro config doctor` | Check every settings file and list each problem with its line. Changes nothing. Options: `--project <dir>`, `--json`. See [Validating config](/guides/config-validation) |
@@ -33,6 +34,15 @@ ziro -p "summarize today's notes"   # answer and exit
 | `ziro migrate-config` | Put an agent's older split files into one `settings.yaml`. Options: `--path <dir>`, `--dry-run`, `--delete`. See [Configuration](/guides/configuration#migrating-split-files) |
 | `ziro schema` | Write the JSON schemas of the settings files. Needs one option: `--out <dir>`, or `--write` or `--check` in a source checkout |
 | `ziro upgrade` | Install the newest version, keeping installed opt-in extras. Options: `--version <v>`, `--testpypi`, `--list`, `--rollback`, `--without-extras`. All but `--testpypi` need an install made by the [install script](/installation#upgrade) |
+
+To read the last seven days in a script, run the following command.
+
+```bash
+ziro usage 7d --json
+```
+
+The JSON field `input_tokens` already includes `cached_tokens`. A `null` cost means no call
+reported a cost. Check `calls_without_cost` and `calls_without_counts` for missing data.
 
 `ziro setup` and `ziro flavour` also take the flags below, for example `ziro setup --theme nord`.
 
