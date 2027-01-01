@@ -681,6 +681,37 @@ def check_data_location() -> list[Issue]:
                   f"{DATA_LOCATION_ENV}={value!r} is not one of: {', '.join(DATA_LOCATIONS)}", E.DATA_LOCATION)]
 
 
+def check_custom_providers() -> list[Issue]:
+    """This home's ``custom_providers.json``: its loader skips what it cannot read in silence."""
+    import json
+
+    from ziro.llm.custom import custom_providers_file, linked_entry
+    from ziro.state.fileio import read_text_retry
+
+    path = custom_providers_file()
+
+    def issue(severity: Severity, label: str, message: str, effect: str, line: int | None = None) -> Issue:
+        return Issue(str(path), line, "user", severity, label, message, effect)
+
+    try:
+        data = json.loads(read_text_retry(path))
+    except FileNotFoundError:
+        return []
+    except json.JSONDecodeError as exc:
+        return [issue("error", "", f"not valid JSON: {exc.msg}", E.PROVIDERS_UNREAD, exc.lineno)]
+    except (OSError, ValueError) as exc:
+        return [issue("error", "", f"cannot read the file ({type(exc).__name__})", E.PROVIDERS_UNREAD)]
+    if not isinstance(data, dict):
+        return [issue("error", "", "expected a JSON object", E.PROVIDERS_UNREAD)]
+    out: list[Issue] = []
+    for label, cfg in data.items():
+        if not isinstance(cfg, dict):
+            out.append(issue("warning", label, "expected an object", E.PROVIDER_SKIPPED))
+        elif (row := linked_entry(label)) and not row.ask_address and cfg.get("base_url") != row.base_url:
+            out.append(issue("warning", label, "the address differs from ziro's list", E.PROVIDER_ADDRESS))
+    return out
+
+
 def check_scratch_root() -> list[Issue]:
     """The shared scratch root somebody else made first, or with open bits (#238). Read with ``lstat``:
     ``scratch_root()`` would create folders, and another process cannot know the fallback in use."""
