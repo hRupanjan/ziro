@@ -96,7 +96,8 @@ command, a file or the chat. A script may pipe it in from a password manager.
   `ZIRO_SECRETS_PASSPHRASE`. The passphrase alone is ignored.
 - **Scope is the home folder**, so one store serves all projects. To keep the keys of one client apart, use a
   separate home: `ziro --home clientA secrets set GITHUB_TOKEN`, then `ziro --home clientA`. `ziro homes` lists them.
-- A variable in the real environment beats the store.
+- A provider key in the store beats the same key in the environment, in headless runs too. For any other name, such as
+  `GITHUB_TOKEN`, the environment beats the store. `ziro config doctor` lists the exported keys that are not used.
 - `ZIRO_SECRET_STORES=file,vault` adds another source: `vault` is a Python package's entry point in the group
   `ziro.secret_stores`, a function that takes the home folder and returns a store.
 - Nothing gets a secret by itself: an MCP server lists it in `secrets`, a shell in `shell.secrets`.

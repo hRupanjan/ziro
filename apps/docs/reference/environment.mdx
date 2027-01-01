@@ -13,8 +13,15 @@ For each variable, the first place that has it wins:
 2. The project's `.env`, if you [trust the project](/guides/configuration#trust-gate)
 3. `~/.ziro/.env`, or the `.env` of the home you chose with `ziro --home`
 
-Provider API keys are in an [encrypted file](/guides/configuration#api-keys), not in `.env`. A key in the
-environment or in a `.env` wins over the stored one: unset it to use the stored one.
+Provider API keys, such as `OPENROUTER_API_KEY`, have their own order, so that a login you saved in Ziro decides
+which account pays. This is the same in headless runs:
+
+1. The key [stored in this home](/guides/configuration#api-keys), from each place in `ZIRO_SECRET_STORES` in order
+2. The `.env` of this home
+3. The real environment, then the `.env` of a trusted project
+
+To use an exported key again, run `ziro secrets delete <NAME>`. To use another account for some of your work,
+start Ziro with `ziro --home <name>`. If Ziro cannot read the stored key, it uses the exported one and tells you.
 
 ## Names that no .env file can set
 
