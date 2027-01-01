@@ -316,6 +316,9 @@ def _isolate_user_root(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(cli_store, "_STORES", {})
     monkeypatch.setattr(cli_store, "_SOURCES", {})
     monkeypatch.setattr(cli_store, "_WARNED", set())
+    monkeypatch.setattr(cli_store, "_passphrase_asked", False)
+    monkeypatch.setattr(cli_store, "_FALLBACKS", {})
+    monkeypatch.setattr("ziro.state.env_store._ORIGINS", {})
     monkeypatch.setattr(secrets_mod, "_default", cli_store.CliSecretStore())
     monkeypatch.setattr(secrets_mod, "_plugin_store", cli_store.KeyringPluginSecrets())
     monkeypatch.delenv("ZIRO_SECRETS_KEY", raising=False)  # a developer's or CI's real key
