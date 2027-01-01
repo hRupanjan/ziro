@@ -223,8 +223,9 @@ ziro secrets migrate                  # move provider keys out of an existing ~/
 On a machine with no credential store (CI, containers, headless Linux), a key
 you save is written to `.env` in plaintext as before, and ziro warns at start
 with the fix: set `ZIRO_SECRETS_KEY` to the output of `ziro secrets keygen` in
-the environment ziro runs in, then run `ziro secrets migrate`. Keys exported as
-plain environment variables always take precedence. ziro never passes
+the environment ziro runs in, then run `ziro secrets migrate`. A provider key
+stored in this home is used before one exported as an environment variable;
+`ziro secrets delete <NAME>` goes back to the exported one. ziro never passes
 `ZIRO_SECRETS_KEY` on to child processes, and neither it nor
 `ZIRO_SECRET_STORES` can be set from a `.env` file.
 
@@ -232,8 +233,8 @@ Each home keeps its own secrets, plugin secrets included, so two homes
 (`ZIRO_HOME=~/.ziro-work` and the default) can hold different keys for the same
 provider or plugin.
 
-**Other secret managers.** `ZIRO_SECRET_STORES` lists where ziro looks after the
-process environment, in order (default `file`, the encrypted store). Any other
+**Other secret managers.** `ZIRO_SECRET_STORES` lists where ziro looks for
+stored keys, in order (default `file`, the encrypted store). Any other
 name is a Python package that registers a `ziro.secret_stores` entry point: a
 factory that takes the home directory and returns an object with
 `get(name) -> str | None` and `names() -> list[str]`. That is how an AWS

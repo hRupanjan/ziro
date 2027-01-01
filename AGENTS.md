@@ -539,13 +539,20 @@ instant shell. `ziro setup` re-opens the wizard.
   this. The CLI is a host: `ziro_cli/secrets_store.py` holds `EncryptedFileStore` (`<home>/secrets.enc`,
   AES-GCM, AAD = the id in `<home>/ziro-home.json`, data key in keyring service `ziro` account
   `data-key:<home-id>` or `ZIRO_SECRETS_KEY`), `ZIRO_SECRET_STORES` (default `file`; other names are
-  `ziro.secret_stores` entry points `(home) -> SecretStore`) and `CliSecretStore` (process env, then those
-  sources; writes go to the file). `install()` runs first in `main()`, `chat_once` and `run_scenarios`:
+  `ziro.secret_stores` entry points `(home) -> SecretStore`) and `CliSecretStore` (F61, a name in
+  `provider_key_names()`: those sources, then the home's `.env`, then the process env, so a stored login decides
+  which account pays; any other name: process env, then the sources; writes go to the file).
+  `env_store.env_origin(name)` says where a value in `os.environ` came from (`exported`/`home`/`project`): only a
+  `home` one may be removed when a key is saved or deleted. Sign-in writes with `save_credential` (a store error
+  is raised, `.env` only without any credential store) and `delete_credential`. When the stored login is unreadable
+  an exported key is used, logged, and queued for the TUI and REPL (`take_fallback_notices`), because keys are read
+  on the graph thread; for the same reason a read never asks for the passphrase there. `install()` runs first in `main()`, `chat_once` and `run_scenarios`:
   `capture_env_key()` moves the key out of `os.environ` and `CliSecretStore` becomes the process default.
   Tests: conftest resets the CLI module caches and installs a fresh `CliSecretStore`; a core test wanting
   the SDK default sets `EnvSecretStore`. A secret is a PROVIDER key (`env_store.provider_key_names()`);
   `persist_env` sends one to the default store when it is writable, else (or on `SecretStoreError`) to
-  `.env`, and the CLI shows `plaintext_key_notice()`. `load_env_layers` restores `ZIRO_PLUGIN_DIRS`,
+  `.env`, and the CLI shows `plaintext_key_notice()`. `key_override_notice()` tells once per home and
+  provider that a stored login replaced an exported key. `load_env_layers` restores `ZIRO_PLUGIN_DIRS`,
   `ZIRO_SECRET_STORES` and `ZIRO_SECRETS_KEY` after the file layers (process env only). Never copy a value
   into `os.environ`. Sensitive plugin `userConfig` values go through the process-wide
   `PluginSecretStore` (`set_plugin_secret_store`; names `<plugin_id>:<key>`, `available()` asked on each
@@ -558,7 +565,8 @@ instant shell. `ziro setup` re-opens the wizard.
   `<state dir>/ziro/homes.json` (names, never values; tests point `XDG_STATE_HOME` at a tmp dir).
   `ZIRO_SECRETS_KEY_SOURCE` picks keyring | passphrase (scrypt, `<home>/secrets.salt`) | env | a
   `ziro.key_sources` entry point. Redaction: `ziro/redact.py` `Redactor(store)` runs where a tool result
-  becomes a `ToolMessage` (before the cap), on loguru records (CLI patcher) and as the Langfuse `mask`.
+  becomes a `ToolMessage` (before the cap), on loguru records (CLI patcher) and as the Langfuse `mask`. For
+  provider and catalog key names it hides the winner, the value in `os.environ` and the one in the home's `.env`.
   Child grants: user stdio MCP servers get `allowed_env()` plus npm/venv vars plus `secrets: [NAME]`
   (`inherit_env: true` is the warned migration opt-out; `check_mcp_env` in the doctor flags both);
   `run_shell` gets `shell.secrets` (a DANGEROUS_KEY an untrusted project cannot set), named in the

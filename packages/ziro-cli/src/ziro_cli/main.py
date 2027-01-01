@@ -557,6 +557,7 @@ async def chat(
 
                 for line in await aoffer_migration():
                     console.print(line, style="dim", markup=False)
+            await _print_key_notices(console)
             # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
             # show its prior chat history so resuming isn't indistinguishable from
             # starting over. A no-op on an empty/unknown thread.
@@ -866,6 +867,7 @@ async def chat(
                         session.reset_langfuse()
                     finally:
                         session.current_turn = None
+                        _print_fallback_notices(console)
                         # F58: settle the turn's steers at every end (normal, failed,
                         # stopped): delivered ones are dropped, the rest wait again.
                         await _settle_repl_turn(queue, handle, session)
@@ -963,6 +965,25 @@ async def _await_monitors_gone(timeout_s: float = 5.0) -> None:
         await get_monitor_manager().wait_gone(timeout_s)
     except Exception:  # noqa: BLE001 - teardown must never raise
         pass
+
+
+async def _print_key_notices(console: Console) -> None:
+    """F61: a stored login used in place of an exported key (once per home and provider), and a stored
+    login that could not be read, so another key is used."""
+    from ziro.core.ui_prefs import mark_key_notices_shown
+    from ziro_cli.secrets_store import key_override_notice
+
+    if found := await asyncio.to_thread(key_override_notice):
+        console.print(found[0], style="yellow", markup=False)
+        await asyncio.to_thread(mark_key_notices_shown, found[1])
+    _print_fallback_notices(console)
+
+
+def _print_fallback_notices(console: Console) -> None:
+    from ziro_cli.secrets_store import take_fallback_notices
+
+    for text in take_fallback_notices():
+        console.print(text, style="yellow", markup=False)
 
 
 def _print_monitor_lines(console: Console, thread_id: str) -> None:
