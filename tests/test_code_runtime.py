@@ -218,7 +218,7 @@ def test_endless_loop_ends_and_the_event_loop_stays_responsive(monkeypatch: pyte
 @needs_extra
 def test_a_loop_inside_one_operation_ran_too_long(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runtime, "MAX_RUN_S", 1.0)
-    out = play("x = 7 ** (10**7)\nlen(str(x))")
+    out = play("x = 7 ** (3 * 10**7)\nlen(str(x))")  # must outlast the limit and its grace on a fast machine
     assert "ran too long" in (out.error or "")
 
 
