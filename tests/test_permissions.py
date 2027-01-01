@@ -264,6 +264,9 @@ class _Registry:
             return self._qname
         return None
 
+    def all_descriptors(self):
+        return []
+
     def source_of(self, qname):
         return self._source if qname == self._qname else "local"
 

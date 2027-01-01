@@ -159,7 +159,7 @@ hooks:
 | --- | --- | --- |
 | `name` | Required | A name that no other hook has |
 | `event` | Required | When it runs, see below |
-| `matcher` | `*` | For tool events: which tools, by name or group |
+| `matcher` | `*` | For tool events: which tools, by short name (`run_shell`), full name (`shell:run_shell`) or group (`shell:*`) |
 | `shell` or `python` | One is required | A command, or a function as `package.module:function` |
 | `timeout_s` | 10 | Seconds a command may take |
 | `on_error` | `allow` | What counts when the hook fails: `allow` or `deny` |

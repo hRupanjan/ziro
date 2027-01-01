@@ -33,12 +33,13 @@ class BuiltHook:
         self.spec = spec
         self._fn = build_callable(spec)
 
-    def matches(self, tool_name: str | None) -> bool:
+    def matches(self, tool_name: str | None, qualified_name: str | None = None, bare_name: str | None = None) -> bool:
+        """The matcher globs the called name, the qualified name and the tool's own bare name; any one is enough,
+        so a hook on ``search`` still fires for a tool offered as ``gh_search``."""
         if self.spec.event not in TOOL_EVENTS:
             return True  # non-tool events ignore the matcher
-        if tool_name is None:
-            return False
-        return fnmatch.fnmatch(tool_name, self.spec.matcher)
+        return any(n is not None and fnmatch.fnmatch(n, self.spec.matcher)
+                   for n in (tool_name, qualified_name, bare_name))
 
     def matches_ctx(self, ctx: HookContext) -> bool:
         """Does this hook apply to the event in ``ctx``? A native hook never sees a failed tool call."""
@@ -46,7 +47,7 @@ class BuiltHook:
             return cc_hook_matches(self.spec, ctx)
         if ctx.event is HookEvent.post_tool and ctx.tool_error:
             return False
-        return self.matches(ctx.tool_name)
+        return self.matches(ctx.tool_name, ctx.qualified_name, ctx.bare_name)
 
     def invoke(self, ctx: HookContext) -> HookDecision:
         if self.spec.plugin_id and not self._plugin_active(ctx):

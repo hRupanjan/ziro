@@ -8,6 +8,7 @@ post_turn once-per-turn, no-op regression).
 
 from __future__ import annotations
 
+import asyncio
 import shlex
 import sys
 import textwrap
@@ -171,6 +172,56 @@ def test_registry_tool_matcher_filters_by_glob():
     reg = HookRegistry.from_config(cfg)
     assert [h.spec.name for h in reg.for_event(HookEvent.pre_tool, "shell:run")] == ["sh"]
     assert reg.for_event(HookEvent.pre_tool, "search_rag") == []
+
+
+def _tool_ctx(called: str, qualified: str, bare: str) -> HookContext:
+    return HookContext(event=HookEvent.pre_tool, state={}, config={}, tool_name=called,
+                       qualified_name=qualified, bare_name=bare)
+
+
+def _fires(matcher: str, ctx: HookContext) -> bool:
+    return bool(HookRegistry.from_config(HooksConfig(hooks=[_spec("h", matcher=matcher)])).matching(ctx.event, ctx))
+
+
+def test_hooks_yaml_namespace_matcher_fires():
+    ctx = _tool_ctx("search", "gh:search", "search")
+    assert _fires("gh:*", ctx)
+    assert not _fires("jira:*", ctx)
+
+
+def test_hooks_yaml_bare_matcher_still_fires():
+    ctx = _tool_ctx("run_shell", "shell:run_shell", "run_shell")
+    assert _fires("run_shell", ctx) and _fires("*run_shell", ctx)
+
+
+def test_bare_deny_matcher_fires_on_aliased_tool():
+    """#229: a tool offered as gh_search is still the `search` a deny hook names, end to end."""
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.registry import ToolRegistry
+
+    ran: list[str] = []
+
+    def search(q: str = "") -> str:
+        ran.append(q)
+        return "ok"
+
+    reg = ToolRegistry()
+    for server in ("gh", "jira"):
+        ingest_mcp_tools(reg, {server: [StructuredTool.from_function(search, name="search", description="s")]})
+    seen: list[tuple[str | None, str | None]] = []
+
+    def deny(ctx: HookContext) -> HookDecision:
+        seen.append((ctx.tool_name, ctx.bare_name))
+        return HookDecision(verb="deny", reason="no")
+
+    hooks = HookRegistry.from_config(HooksConfig(hooks=[_spec("h", matcher="search")]))
+    hooks.for_event(HookEvent.pre_tool, "search")[0]._fn = deny
+    node = make_dynamic_tool_node([], [], reg, runner=HookRunner(hooks))
+    ai = AIMessage(content="", tool_calls=[{"name": "gh_search", "args": {"q": "x"}, "id": "1"}])
+    asyncio.run(node({"messages": [ai], "active_tools": ["gh:search"]}, {"configurable": {"thread_id": "t"}}))
+    assert seen == [("gh_search", "search")] and ran == []
+
 
 
 def test_registry_non_tool_event_ignores_matcher():
