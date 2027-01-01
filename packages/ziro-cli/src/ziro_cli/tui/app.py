@@ -2981,7 +2981,7 @@ class ZiroTUI(App):
 
                     async def _apply_key() -> None:
                         assert self.runner is not None
-                        await self.runner.switch_model(self.runner.active_model)
+                        await self.runner.switch_model(self.runner.active_model, self.runner.active_provider)
 
                     if self._defer_or_run(
                         f"[dim]{notice}: queued, applies when this turn "
@@ -3013,12 +3013,14 @@ class ZiroTUI(App):
                     from ziro.core.config import get_default_model
 
                     new_default = get_default_model(provider)  # SELECTED provider's model
-                    if new_default and new_default != self.runner.active_model:
+                    if new_default and (provider, new_default) != (
+                        self.runner.active_provider, self.runner.active_model,
+                    ):
                         notice = f"model → {new_default}"
 
                         async def _apply_model(m: str = new_default) -> None:
                             assert self.runner is not None
-                            await self.runner.switch_model(m)
+                            await self.runner.switch_model(m, provider)
 
                         if self._defer_or_run(
                             f"[dim]{notice}: queued, applies when this turn "

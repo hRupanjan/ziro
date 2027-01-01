@@ -221,8 +221,11 @@ class _FakeRunner:
         self.profile = _FakeProfile(agent_id=agent_id)
         self.thread_id = f"{agent_id}-thread"
 
-    async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
+    async def switch_model(
+        self, model: str, provider: str | None = None, *, source: str | None = None, approve: object = None,
+    ) -> None:
         self.switches.append(("model", model))
+        self.active_provider = provider or self.active_provider
         self.active_model = model
 
     async def switch_provider(self, provider: str, model: str | None = None) -> None:
@@ -2435,15 +2438,16 @@ async def test_settings_provider_edit_calls_switch_provider_with_compatible_mode
         assert not any(s[0] == "agent" for s in runner.switches)  # NOT the old switch_agent bug
 
 
+@pytest.mark.parametrize("current", ["anthropic/old-model", "anthropic/new-model"])
 async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_model(
-    monkeypatch,
+    monkeypatch, current,
 ):
     """A /settings → model edit must call ``runner.switch_model`` even when
     the active agent pins its own model — the old code gated this branch on
     ``profile.model is None`` and silently no-op'd (just a transcript note)
     for a pinned agent. That guard was deliberately removed: a thread's
-    chosen default model overrides the agent's pin. The only remaining guard
-    is that the new default actually differs from the active model. The model is
+    chosen default model overrides the agent's pin. Only a change to the
+    active provider or model needs a rebind. The model is
     resolved for the SELECTED provider (result.provider), NOT the global default —
     so a revert to the old ``get_default_model()`` (global) re-read is caught."""
 
@@ -2458,7 +2462,7 @@ async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_mod
 
     runner = _FakeRunner(
         profile=_FakeProfile(model="openrouter/pinned-model"),
-        active_model="anthropic/old-model",
+        active_model=current, active_provider="openrouter",
     )
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -2476,6 +2480,7 @@ async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_mod
         await pilot.pause()
 
         assert ("model", "anthropic/new-model") in runner.switches
+        assert runner.active_provider == "anthropic"
         # NOT the global-default model — proves scoping to result.provider.
         assert not any(s == ("model", "openrouter/wrong-default") for s in runner.switches)
 
@@ -2745,9 +2750,11 @@ async def test_deferred_action_drains_at_switch_end_without_a_turn(monkeypatch):
     release = asyncio.Event()
 
     class _SlowSwitchRunner(_FakeRunner):
-        async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
+        async def switch_model(
+            self, model: str, provider: str | None = None, *, source: str | None = None, approve: object = None,
+        ) -> None:
             await release.wait()  # hold the switch open until the test releases it
-            await super().switch_model(model)
+            await super().switch_model(model, provider)
 
     runner = _SlowSwitchRunner()
     app = ZiroTUI(runner)
@@ -4362,7 +4369,9 @@ async def test_model_switch_refusal_reason_is_shown_literally():
     from ziro.hooks.model_switch import ModelSwitchRefused
 
     class _RefusingRunner(_FakeRunner):
-        async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
+        async def switch_model(
+            self, model: str, provider: str | None = None, *, source: str | None = None, approve: object = None,
+        ) -> None:
             raise ModelSwitchRefused("no [/nope] [link=https://evil.example]x[/link] \x1b[31mred")
 
     runner = _RefusingRunner()

@@ -384,6 +384,21 @@ class ChatSession:
     # ---- shared build helpers (DRY tail for rebuild_for_agent/_model/_effort
     # and switch_thread's light restore-rebind) ----
 
+    def _thread_pair(self) -> tuple[str, str, bool]:
+        """Resolve the thread before building an adapter, including on REPL startup."""
+        from ziro.core.config import compatible_model, get_default_provider
+        from ziro.llm.capabilities import model_owner
+        from ziro.llm.model_tiers import resolve_model_token
+        from ziro.state.threads_index import thread_llm
+
+        stored_provider, stored_model = thread_llm(self.thread_id)
+        provider = stored_provider or self.profile.provider or get_default_provider()
+        if stored_model:
+            provider = stored_provider or model_owner(stored_model, provider)
+            return provider, resolve_model_token(stored_model, provider) or stored_model, True
+        model = compatible_model(self.profile.model, provider, self.profile.provider)
+        return provider, model, bool(stored_provider)
+
     def _build_override_llm(self, model: str, provider: str | None) -> None:
         """Build ``self.llm`` for an explicit (model, provider) pair: model-aware
         output budget + the CURRENT reasoning effort + the agent's retry policy.
@@ -449,7 +464,7 @@ class ChatSession:
         flavour already shares one memory and the new agent never cross-
         contaminates with (or loses) those memories."""
         from ziro.core.agent_profiles import get_agent_profile
-        from ziro.core.config import compatible_model, get_agent_llm, get_default_provider
+        from ziro.core.config import get_agent_llm
         from ziro.tools.bootstrap import build_local_registry
         from ziro.tools.mcp_manager import McpManager
 
@@ -467,9 +482,11 @@ class ChatSession:
             profile = get_agent_profile(safe_id)
         self.profile = profile
 
-        # F15: preserve the live effort across an agent swap; get_agent_llm falls
-        # back to the NEW agent's meta.yaml default when self.reasoning_effort is None.
-        self.llm = get_agent_llm(profile, reasoning_effort=self.reasoning_effort)
+        self.active_provider, self.active_model, overridden = self._thread_pair()
+        if overridden:
+            self._build_override_llm(self.active_model, self.active_provider)
+        else:
+            self.llm = get_agent_llm(profile, reasoning_effort=self.reasoning_effort)
         self.attach_cfg = profile.load_attachment_config()
         # plugin-config: re-resolve for the NEW profile — a different agent has a
         # different plugin_config.yaml; keeping the old gate around would leak the
@@ -481,12 +498,6 @@ class ChatSession:
         # none) — reload it and reset the thread's stored mode if the new agent
         # doesn't define it (mirrors the plugin_gate re-resolve directly above).
         self._refresh_mode()
-        # F: provider↔model coupling — resolve the SAME pair get_agent_llm just
-        # built the llm from (provider = the agent's pin or the global default;
-        # model = the agent's pin if compatible with that provider, else the
-        # provider's default), so the displayed active_* always matches self.llm.
-        self.active_provider = profile.provider or get_default_provider()
-        self.active_model = compatible_model(profile.model, self.active_provider)
 
         self.fs_cfg = profile.load_fs_config()
         self.tool_registry = build_local_registry(self.store, profile=profile)
@@ -542,27 +553,23 @@ class ChatSession:
             return []
 
     async def rebuild_for_model(
-        self, model: str, *, source: Literal["command", "picker"] | None = None,
+        self, model: str, provider: str | None = None, *, source: Literal["command", "picker"] | None = None,
         approve: Callable[[InterruptRequest], Awaitable[InterruptResponse]] | None = None,
     ) -> None:
         """/model <id>: change the model -> rebuild the llm (and the graph that binds
         it). Tool-registry is unchanged; only the bound model + provider differ.
 
-        F: provider↔model coupling (REPL parity with TurnRunner) — an explicit
-        model choice carries its OWN provider (inferred from the id), overriding
-        the agent's pin/default, and persists to the thread so a later /thread
-        switch or resume restores it (mirrors TurnRunner._resolve_provider_model /
-        switch_model).
+        The thread keeps the chosen provider and model across agent changes and resumes.
 
         ``source`` marks a switch the user asked for (D78, mirrors TurnRunner.switch_model):
         PreModelSwitch may refuse it (``ModelSwitchRefused``) or ask the human via ``approve``,
         PostModelSwitch follows. ``None`` is an internal rebind and fires nothing."""
         from ziro.core.config import get_default_provider
-        from ziro.llm.capabilities import provider_of_model
+        from ziro.llm.capabilities import model_owner
+        from ziro.llm.model_tiers import resolve_model_token
 
-        provider = (
-            provider_of_model(model) or self.active_provider
-            or self.profile.provider or get_default_provider()
+        provider = provider or model_owner(
+            model, self.active_provider or self.profile.provider or get_default_provider(),
         )
         prev, data = self.active_model or "", None
         if source is not None and self._hook_runner is not None:
@@ -572,6 +579,7 @@ class ChatSession:
             await gate_model_switch(self._hook_runner, self.config, data, approve)
         # F15: _build_override_llm threads the CURRENT effort so a /model swap
         # preserves the chosen effort.
+        model = resolve_model_token(model, provider) or model
         self._build_override_llm(model, provider)
         self.active_model = model
         self.active_provider = provider
@@ -596,7 +604,7 @@ class ChatSession:
         from ziro.core.config import get_default_model
 
         self.reasoning_effort = effort
-        model = self.active_model or self.profile.model or get_default_model()
+        model = self.active_model or self.profile.model or get_default_model(self.active_provider)
         self._build_override_llm(model, self.active_provider)
         self.active_model = model
         self._bind_graph()
@@ -647,7 +655,7 @@ class ChatSession:
             if effort:
                 self.reasoning_effort = str(effort)
             if rebuilt:
-                current = self.active_model or self.profile.model or get_default_model()
+                current = self.active_model or self.profile.model or get_default_model(self.active_provider)
                 target = (resolve_model_token(str(model), self.active_provider) if model and self.active_provider else None) or current
                 self._build_override_llm(target, self.active_provider)
                 self.active_model = target
@@ -672,10 +680,6 @@ class ChatSession:
         ``pending_coro`` (thread-scoped plugins) — the live McpManager is
         reconciled to the resumed thread's active plugin set at the next
         turn-end boundary."""
-        from ziro.core.config import compatible_model, get_default_provider
-        from ziro.llm.capabilities import provider_of_model
-        from ziro.state.threads_index import thread_llm
-
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()
         old_thread = getattr(self, "thread_id", "")
@@ -688,14 +692,7 @@ class ChatSession:
         # The plugin monitors are session level: their lines follow the thread
         # that is now active (the model of that thread reads them).
         _move_monitors(old_thread, thread_id)
-        stored_provider, stored_model = thread_llm(thread_id)
-        if stored_model:
-            provider = (stored_provider or provider_of_model(stored_model)
-                        or self.profile.provider or get_default_provider())
-            model = stored_model
-        else:
-            provider = self.profile.provider or get_default_provider()
-            model = compatible_model(self.profile.model, provider)
+        provider, model, _ = self._thread_pair()
         self.active_provider, self.active_model = provider, model
         # Modes (Spec B): same agent, but a DIFFERENT thread has its own stored
         # mode — reload + reconcile it against this (unchanged) agent's config.
