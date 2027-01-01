@@ -966,6 +966,12 @@ class TurnRunner:
                     close_all_subagent_bg()
                 except Exception:  # noqa: BLE001 — never raise during teardown
                     pass
+                try:
+                    from ziro.code.runtime import close_pool
+
+                    await close_pool()  # F60: after the subagents, whose scripts it holds
+                except Exception:  # noqa: BLE001 — never raise during teardown
+                    pass
                 await self._cancel_mcp_task()  # F25: stop a bg connect first
                 if self.mcp_manager is not None:
                     await self.mcp_manager.aclose()

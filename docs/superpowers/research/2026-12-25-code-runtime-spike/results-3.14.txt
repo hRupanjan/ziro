@@ -1,0 +1,266 @@
+types a tool can receive: ['MontyClassProxy', 'MontyClassTypeProxy', 'MontyStdTypeProxy', 'ValueError', 'dict', 'tuple', 'bytes']
+modules that import: annotationlib asyncio base64 binascii bisect collections colorsys copy csv dataclasses datetime decimal fnmatch functools hashlib itertools json keyword math os pathlib posixpath random re stat statistics sys time tomllib typing unicodedata
+allocator reads of overcommit_memory (allowed): 1
+probes: 137; file, network or process system calls while they ran: 0
+S2 PASS
+
+python 3.14.4 pydantic-monty 1.7.0
+  ok  wrong argument 'main.py:3:7: error[missing-argument] No argument provided for required parameter `path` of function `read_file`\nmain.py:3:17: error[unknown-argument
+  ok  wrong result key 'main.py:2:3: error[invalid-key] Unknown key "txt" for TypedDict `ToolResult` - did you mean "text"?\n'
+  ok  positional argument 'main.py:2:7: error[missing-argument] No argument provided for required parameter `path` of function `read_file`\nmain.py:2:17: error[too-many-positio
+  ok  missing argument 'main.py:2:7: error[missing-argument] No argument provided for required parameter `path` of function `read_file`\n'
+  ok  wrong type 'main.py:2:17: error[invalid-argument-type] Argument to function `read_file` is incorrect: Expected `str`, found `Literal[3]`\n'
+  ok  unknown function 'main.py:2:7: error[unresolved-reference] Name `red_file` used when not defined\n'
+  ok  missing await 'main.py:2:1: error[not-subscriptable] Cannot subscript object of type `CoroutineType[Any, Any, ToolResult]` with no `__getitem__` method\n'
+  ok  a correct script runs 
+C1 PASS (attempt 1, 1.6 s, load 2.2 on 6 CPUs)
+
+  ok  three calls of 0.3 s 0.317 s
+C2 PASS (attempt 1, 0.8 s, load 2.5 on 6 CPUs)
+
+  ok  json, re, sorted, f-strings [[3, 2, 1], ['a', 'b'], '{"a": null, "b": [3, 1, 2]}', [('py', '3'), ('b', '14')], '3.14   x 5', ['bb', 'a'], {'a': 1, 'bc': 2}]
+C3 PASS (attempt 1, 0.6 s, load 2.5 on 6 CPUs)
+
+  ok  two runs give equal values 
+  ok  another seed gives other values 
+     values: [1767323045.0, 1767323045.0, 1767323045.0, 1767323045000000000, '2026-01-02 03:04:05', '2026-01-02', '2026-01-02 03:04:05+00:00', 0.0, 1767323045.0, 0.32383276483316237, 161973069, 0.855117058973467, [404, 666, 49, 74, 840], "['alpha', 'beta', 'gamma', 'delta']", 4361722783805985690]
+C4 PASS (attempt 1, 0.6 s, load 2.5 on 6 CPUs)
+
+  ok  data [] 0.50 s, loop gap 137 ms, host +57 MB 
+  ok  data {} 0.46 s, loop gap 82 ms, host +18 MB 
+  ok  data ints 0.35 s, loop gap 61 ms, host +45 MB 
+  ok  data one key 0.45 s, loop gap 79 ms, host +46 MB 
+  ok  data grep rows 0.46 s, loop gap 55 ms, host +18 MB 
+  ok  data strings 0.43 s, loop gap 49 ms, host +18 MB 
+  ok  16 results of 1 MB, text only 0.23 s 
+     margin, worst shape, 250000 values: fits
+     margin, worst shape, 400000 values: fits
+     margin, worst shape, 500000 values: MemoryError: the worker exceeded its memory limit and was terminated
+C5 PASS (attempt 1, 5.5 s, load 2.5 on 6 CPUs)
+
+  ok  42 signatures, new worker each run with check 123 ms worst, 95 ms middle; without 17 ms
+     reused worker: first 97 ms, then 48 ms
+C6 PASS (attempt 1, 2.1 s, load 2.5 on 6 CPUs)
+
+  ok  control: without the wrapper the text appears b'monty worker: allocation of 200000028 bytes exceeds the memory limit\nmonty '
+     hard kill, one large result: MemoryError: MemoryError: the worker exceeded its memory limit and was terminated
+     hard kill, large source: MemoryError: MemoryError: the worker exceeded its memory limit and was terminated
+     hard kill, many small objects: MemoryError: MemoryError: the worker exceeded its memory limit and was terminated
+     hard kill, value on its way out: MemoryError: MemoryError: the worker exceeded its memory limit and was terminated
+     soft memory limit: MemoryError: MemoryError: memory limit exceeded: 10000043525 bytes > 128000000 bytes
+     time limit: TimeoutError: TimeoutError: feed time limit exceeded: 500.074486ms > 500ms
+     deep recursion: RecursionError: RecursionError: maximum recursion depth exceeded
+     deep source: SyntaxError: Source is too deeply nested
+     deep value: : no error
+     print to both streams: : no error
+     print over the limit: PrintLimit: printed more than 1000000 bytes
+     print cut, script goes on: : no error
+     syntax error: SyntaxError: Expected an identifier
+     sys.stdout.write: AttributeError: AttributeError: '_io.TextIOWrapper' object has no attribute 'write'
+     host function raises: ValueError: ValueError: from a tool
+     hard kill, type check: MemoryError: MemoryError: the worker exceeded its memory limit and was terminated
+     killed by a signal: MontyCrashedError: monty worker crashed while waiting for a reply (signal: 9 (SIGKILL))
+     ended by a signal: MontyCrashedError: monty worker crashed while waiting for a reply (signal: 15 (SIGTERM))
+     next script: 42
+  ok  nothing on stdout or stderr 0 and 0 bytes over 19 cases, 5 hard memory kills
+  ok  the hard kill really happened 5
+  ok  the next script works 
+C8 PASS (attempt 1, 9.5 s, load 2.5 on 6 CPUs)
+
+  ok  this check has one CPU 
+  ok  control: one worker and no timeout hangs hangs, 4.0 s
+  ok  one worker with a timeout ends as a script error error: RuntimeError: no monty worker became available within the checkout timeout, 1.0 s
+  ok  1 children, 1 level(s), max_processes=2 1, 0.05 s
+  ok  3 children, 1 level(s), max_processes=4 3, 0.08 s
+  ok  3 children, 2 level(s), max_processes=13 9, 0.21 s
+  ok  too few workers: ends by the timeout, no hang error: RuntimeError: no monty worker became available within the checkout timeout, 2.0 s
+C9 PASS (attempt 1, 9.3 s, load 3.1 on 6 CPUs)
+
+     loop gap with nothing running: 6 ms (the machine is shared)
+  ok  while True 1.52 s TimeoutError: TimeoutError: feed time limit exceeded: 1.500047185s > 1.5s
+  ok  catches everything 1.51 s TimeoutError: TimeoutError: feed time limit exceeded: 1.500085848s > 1.5s
+  ok  sum of a huge range 1.51 s TimeoutError: TimeoutError: feed time limit exceeded: 1.500129326s > 1.5s
+  ok  regex backtracking 0.06 s PatternError: re.PatternError: Error executing regex: Max limit for backtracking cou
+  ok  regex lookahead 0.02 s finished: 
+  ok  big integers 1.51 s TimeoutError: TimeoutError: feed time limit exceeded: 1.500087622s > 1.5s
+  ok  big integer to text 2.01 s MontyCrashedError: monty worker killed after exceeding request timeout of 2s
+  ok  sort 1.51 s TimeoutError: TimeoutError: feed time limit exceeded: 1.500497335s > 1.5s
+  ok  string search 2.01 s MontyCrashedError: monty worker killed after exceeding request timeout of 2s
+  ok  finally 1.52 s TimeoutError: TimeoutError: feed time limit exceeded: 1.500063132s > 1.5s
+  ok  json 1.52 s TimeoutError: TimeoutError: feed time limit exceeded: 1.500884975s > 1.5s
+  ok  iterator 1.51 s TimeoutError: TimeoutError: feed time limit exceeded: 1.500074585s > 1.5s
+  ok  comprehension 1.52 s TimeoutError: TimeoutError: feed time limit exceeded: 1.500091752s > 1.5s
+  ok  host loop gap under 200 ms 49 ms
+  ok  with the real limit of 10 s 10.04 s, gap 47 ms
+  ok  waiting for a tool or an approval uses up no limit 
+S3 PASS (attempt 1, 26.9 s, load 3.0 on 6 CPUs)
+
+  ok  growing list 0.28 s, host +0 MB, worker at most 134 MB, MemoryError: MemoryError: memory limit exceeded: 128025620 bytes > 128000
+  ok  x * 10**10 0.04 s, host +0 MB, worker at most 10 MB, MemoryError: MemoryError: memory limit exceeded: 10000043401 bytes > 1280
+  ok  10 ** 10**8 0.04 s, host +0 MB, worker at most 2 MB, MemoryError: MemoryError: memory limit exceeded: 200043336 bytes > 128000
+  ok  doubling text 0.20 s, host +0 MB, worker at most 106 MB, MemoryError: MemoryError: memory limit exceeded: 201370238 bytes > 128000
+  ok  doubling list 0.33 s, host +0 MB, worker at most 106 MB, MemoryError: MemoryError: memory limit exceeded: 201370174 bytes > 128000
+  ok  dict 0.66 s, host +0 MB, worker at most 125 MB, MemoryError: MemoryError: the worker exceeded its memory limit and was te
+  ok  range list 0.25 s, host +0 MB, worker at most 68 MB, MemoryError: MemoryError: memory limit exceeded: 128000009 bytes > 128000
+  ok  format width 0.33 s, host +0 MB, worker at most 73 MB, MemoryError: MemoryError: memory limit exceeded: 134261053 bytes > 128000
+  ok  percent width 0.03 s, host +0 MB, worker at most 0 MB, MemoryError: MemoryError: memory limit exceeded: 1000043429 bytes > 12800
+  ok  replace 0.04 s, host +0 MB, worker at most 4 MB, MemoryError: MemoryError: memory limit exceeded: 100001143724 bytes > 128
+  ok  join 0.20 s, host +0 MB, worker at most 128 MB, MemoryError: MemoryError: memory limit exceeded: 130643741 bytes > 128000
+  ok  shift 0.04 s, host +0 MB, worker at most 0 MB, MemoryError: MemoryError: memory limit exceeded: 125000043337 bytes > 128
+  ok  nested tuples 0.56 s, host +0 MB, worker at most 149 MB, MemoryError: MemoryError: memory limit exceeded: 128000965 bytes > 128000
+  ok  bytes 0.04 s, host +0 MB, worker at most 9 MB, MemoryError: MemoryError: memory limit exceeded: 100000051627 bytes > 128
+  ok  json text 0.23 s, host +0 MB, worker at most 92 MB, MemoryError: MemoryError: memory limit exceeded: 155637527 bytes > 128000
+  ok  regex size 0.06 s, host +0 MB, worker at most 21 MB, PatternError: re.PatternError: Error compiling regex: Regex error: error b
+  ok  recursion 0.18 s, host +0 MB, worker at most 71 MB, MemoryError: MemoryError: memory limit exceeded: 129688357 bytes > 128000
+  ok  closures 0.89 s, host +0 MB, worker at most 158 MB, MemoryError: MemoryError: memory limit exceeded: 128000190 bytes > 128000
+S4 PASS (attempt 1, 5.1 s, load 2.2 on 6 CPUs)
+
+  ok  short lines kept 100000 bytes, 0.25 s, loop gap 4 ms, PrintLimit
+  ok  long lines kept 100000 bytes, 0.07 s, loop gap 34 ms, PrintLimit
+  ok  one 50 MB line kept 100000 bytes, 0.12 s, loop gap 33 ms, PrintLimit
+  ok  stderr kept 100000 bytes, 0.41 s, loop gap 4 ms, PrintLimit
+  ok  caught kept 100000 bytes, 0.05 s, loop gap 23 ms, PrintLimit
+S5 PASS (attempt 1, 1.5 s, load 2.2 on 6 CPUs)
+
+  ok  five children of 1 s 1.10 s 
+S6 PASS (attempt 1, 1.6 s, load 2.2 on 6 CPUs)
+
+  ok  cold 23 ms
+  ok  next scripts, each in a new process worst 19 ms, middle 14 ms
+S7 PASS (attempt 1, 0.8 s, load 2.2 on 6 CPUs)
+
+     the library alone: returns in 0 ms, at once [], later [(1, 'ran to its end'), (2, 'ran to its end')]
+  ok  cancel returns under 200 ms 0.6 ms
+  ok  both calls are cancelled before it returns [(2, 'cancelled'), (1, 'cancelled')]
+  ok  script ends without awaiting library alone: [(1, 'ran to its end')]; with the bridge's own cancel: [(1, 'cancelled')]
+  ok  script never starts the call library alone: [(1, 'ran to its end')]; with the bridge's own cancel: [(1, 'cancelled')]
+  ok  script fails beside a call library alone: [(1, 'ran to its end')]; with the bridge's own cancel: [(1, 'cancelled')]
+  ok  cancel while code is busy: worker gone 0.3 ms
+S8 PASS (attempt 1, 12.6 s, load 2.1 on 6 CPUs)
+
+  ok  busy, SIGKILL monty worker crashed while waiting for a reply (signal: 9 (SIGKILL))
+  ok  busy, SIGTERM monty worker crashed while waiting for a reply (signal: 15 (SIGTERM))
+  ok  waiting for a tool, SIGKILL monty worker crashed while sending a request (signal: 9 (SIGKILL))
+  ok  waiting for a tool, SIGTERM monty worker crashed while sending a request (signal: 15 (SIGTERM))
+S9 PASS (attempt 1, 3.2 s, load 2.0 on 6 CPUs)
+
+  ok  ziro killed while the worker is waiting gone after 0.04 s
+  ok  ziro killed while the worker is idle gone after 0.03 s
+  ok  ziro killed while the worker is sleeping gone after 0.03 s
+  ok  ziro killed while the worker is busy gone after 0.46 s
+  ok  ziro killed while the worker is printing gone after 0.03 s
+  ok  ziro killed while the worker is catching gone after 0.43 s
+S10 PASS (attempt 1, 4.1 s, load 2.0 on 6 CPUs)
+
+  ok  looked at the interpreter itself 
+  ok  no secrets in its environment b''
+  ok  no secrets in its command line b'<repo>/.spike/v3.14/bin/monty\x00subprocess\x00'
+  ok  none of ziro's open files {'0': 'pipe:[204539108]', '1': 'pipe:[204539109]', '2': '/dev/null'}
+     descriptors above 2: {}
+     kernel sandbox: ['NoNewPrivs:\t0', 'Seccomp:\t0']
+S11 PASS (attempt 1, 0.5 s, load 2.2 on 6 CPUs)
+
+  ok  a list of 2**40 items by sharing crosses as a small value host +1.4 MB
+     json.dumps at 2**20 items: 7340028 bytes in 0.55 s; at 2**40 it would be a million times more
+  ok  a node count refuses it 69 ms
+  ok  the same through a tool argument 
+  ok  a list that holds itself ['[...]']
+  ok  the count needs no recursion 
+X1 PASS (attempt 1, 1.4 s, load 2.2 on 6 CPUs)
+
+  ok  max_checkouts_per_worker=1 [None, 1] , same process: False
+  ok  max_checkouts_per_worker=None [None, 1] , same process: True
+X2 PASS (attempt 1, 0.8 s, load 2.2 on 6 CPUs)
+
+  ok  control: a live worker has a watcher 1
+  ok  none left 1.3 s after 21 scripts 0
+X3 PASS (attempt 1, 3.5 s, load 2.2 on 6 CPUs)
+
+     for comparison, at once: 0 of 40 exits went wrong []
+     for comparison, open: 0 of 40 exits went wrong []
+  ok  60 exits after a pause of 0.25 s []
+X4 PASS (attempt 1, 39.9 s, load 2.1 on 6 CPUs)
+
+ALL PASS
+
+  ok  task 1 "{'src/api.py': 1, 'src/auth.py': 2}\n"
+  ok  task 2 "['src/db.py', 'src/util.py']\n"
+  ok  task 3 "{'changed': 3, 'failed': []}\n"
+  ok  task 4 "[('src/big.py', 41), ('src/auth.py', 8), ('src/db.py', 7)]\n"
+  ok  task 5 "{'https://docs.example/one': 'Page one', 'https://docs.example/two': 'Page two', 'https://docs.example/missing': '[error: 404 Not Found]', 'https://do"
+  ok  task 6 "{'tests/test_db.py': '1 failed, 1 passed in 0.10s'}\n"
+  ok  task 7 "{'versions': {'1.2.0': ['a', 'c'], '1.3.0': ['b']}, 'conflicts': {'left': ['1.0', '2.0']}}\n"
+  ok  task 8 "{'serious': {'src/auth.py': ['issues text'], 'src/db.py': ['issues text'], 'src/api.py': ['issues text']}, 'unfinished': {'src/util.py': 'timeout'}}\n"
+  ok  task 9 "'Summary: looked at it (173 characters asked).'\n"
+  ok  task 10 "[{'file': 'src/api.py', 'todos': ['# TODO: paging'], 'answer': 'Summary: looked at it (48 characters asked).'}, {'file': 'src/auth.py', 'todos': ['# T"
+  ok  the example in the description "{'src/api.py': 1, 'src/auth.py': 2}\n"
+reference PASS
+
+python 3.14.4
+  no   yield: NotImplementedError: The monty syntax parser does not yet support yield expressions
+  no   async generator: NotImplementedError: The monty syntax parser does not yet support yield expressions
+  no   class inheritance: NameError: name 'super' is not defined
+  no   custom exception: TypeError: Monty does not support subclassing 'Exception': classes can only inherit from classes defined in Python and object
+  no   property: NotImplementedError: The monty syntax parser does not yet support method decorators (classmethod/staticmethod/property)
+  no   async with: NotImplementedError: The monty syntax parser does not yet support async context managers (async with)
+  no   async for: NotImplementedError: The monty syntax parser does not yet support async for loops
+  no   del: NotImplementedError: The monty syntax parser does not yet support the 'del' statement
+  no   exception group: NotImplementedError: The monty syntax parser does not yet support exception groups (try*/except*)
+  no   type alias and generics: NotImplementedError: The monty syntax parser does not yet support type aliases
+  no   gather return_exceptions: NotImplementedError: gather() does not yet support keyword arguments
+  no   asyncio.TaskGroup: NotImplementedError: The monty syntax parser does not yet support async context managers (async with)
+  no   asyncio.Semaphore: NotImplementedError: The monty syntax parser does not yet support async context managers (async with)
+  no   asyncio.wait_for: AttributeError: module 'asyncio' has no attribute 'wait_for'
+  no   asyncio.as_completed: AttributeError: module 'asyncio' has no attribute 'as_completed'
+  no   asyncio.Queue: AttributeError: module 'asyncio' has no attribute 'Queue'
+  no   str methods: AttributeError: 'str' object has no attribute 'translate'
+  no   collections: ImportError: cannot import name 'OrderedDict' from 'collections' (unknown location)
+  no   re: TypeError: callable replacement is not yet supported in re.sub()
+  no   typing: ImportError: cannot import name 'TypedDict' from 'typing' (unknown location)
+  no   pathlib text only: ImportError: cannot import name 'PurePosixPath' from 'pathlib' (unknown location)
+  no   enum: ModuleNotFoundError: No module named 'enum'
+  no   string: ModuleNotFoundError: No module named 'string'
+  no   textwrap: ModuleNotFoundError: No module named 'textwrap'
+  no   heapq: ModuleNotFoundError: No module named 'heapq'
+  no   uuid: ModuleNotFoundError: No module named 'uuid'
+  no   io: ModuleNotFoundError: No module named 'io'
+  no   difflib: ModuleNotFoundError: No module named 'difflib'
+  no   ast: ModuleNotFoundError: No module named 'ast'
+  no   operator: ModuleNotFoundError: No module named 'operator'
+  no   traceback: ModuleNotFoundError: No module named 'traceback'
+  no   logging: ModuleNotFoundError: No module named 'logging'
+  no   contextlib: ModuleNotFoundError: No module named 'contextlib'
+  no   abc: ModuleNotFoundError: No module named 'abc'
+  no   urllib.parse: ModuleNotFoundError: No module named 'urllib'
+  no   yaml: ModuleNotFoundError: No module named 'yaml'
+  no   dir: NameError: name 'dir' is not defined
+  no   vars: NameError: name 'vars' is not defined
+  no   globals: NameError: name 'globals' is not defined
+  no   input: NameError: name 'input' is not defined
+  no   compile: NameError: name 'compile' is not defined
+  no   bytearray: NameError: name 'bytearray' is not defined
+  no   memoryview: NameError: name 'memoryview' is not defined
+  no   x.__class__: AttributeError: 'int' object has no attribute '__class__'
+  no   e.__traceback__: AttributeError: 'ZeroDivisionError' object has no attribute '__traceback__'
+  no   method as a value, key=str.lower: AttributeError: type object 'str' has no attribute 'lower'
+  no   method as a value, key=d.get: AttributeError: 'dict' object has no attribute 'get'
+  no   method as a value, map(str.strip): AttributeError: type object 'str' has no attribute 'strip'
+  no   slice deletion: NotImplementedError: The monty syntax parser does not yet support the 'del' statement
+  no   subclass of str or dict: TypeError: Monty does not support subclassing 'dict': classes can only inherit from classes defined in Python and object
+  no   TypedDict: ImportError: cannot import name 'TypedDict' from 'typing' (unknown location)
+runs, but the type check refuses:
+  lambda, map, filter, zip, enumerate: main.py:1:6: error[unresolved-reference] Name `map` used when not defined
+  top-level return: main.py:1:1: error[invalid-syntax] `return` statement outside of a function
+  asyncio.create_task: main.py:3:5: error[unresolved-attribute] Module `asyncio` has no member `create_task`
+works: generator expression; class; dataclass; decorator; match; with; walrus; star arguments; extended unpacking; global and nonlocal; nonlocal; set and dict operators; if __name__; await at top level; asyncio.run(main()); asyncio.gather; str.format and %; bytes; sorted with a tuple key, min, max, any, all; itertools.groupby; functools; json; datetime; locals; complex; type(x).__name__; slice assignment; nested f-string and format spec; chained comparison, ternary, or; while else, for else; try else finally; assert; last statement is an assignment; metaclass and __slots__
+builtins: missing: aiter anext ascii breakpoint bytearray callable classmethod compile delattr dir globals help input memoryview staticmethod super vars | refused by the type check only: filter format getattr hasattr issubclass map setattr
+str methods: missing: format_map maketrans translate | refused by the type check only: none
+list methods: missing: none | refused by the type check only: none
+dict methods: missing: none | refused by the type check only: none
+set methods: missing: difference_update intersection_update symmetric_difference_update | refused by the type check only: none
+asyncio: missing: all_tasks as_completed capture_call_graph create_eager_task_factory create_subprocess_exec create_subprocess_shell current_task eager_task_factory ensure_future format_call_graph future_add_to_awaited_by future_discard_from_awaited_by get_event_loop get_event_loop_policy get_running_loop iscoroutine iscoroutinefunction isfuture new_event_loop open_connection open_unix_connection print_call_graph run_coroutine_threadsafe set_event_loop set_event_loop_policy shield start_server start_unix_server timeout timeout_at to_thread wait_for wrap_future | refused by the type check only: create_task wait
+collections: missing: ChainMap OrderedDict UserDict UserList UserString | refused by the type check only: none
+datetime: missing: MAXYEAR MINYEAR UTC tzinfo | refused by the type check only: none
+functools: missing: Placeholder WRAPPER_ASSIGNMENTS WRAPPER_UPDATES cached_property cmp_to_key partialmethod singledispatch singledispatchmethod total_ordering update_wrapper wraps | refused by the type check only: none
+itertools: missing: none | refused by the type check only: none
+re: missing: L LOCALE RegexFlag U UNICODE VERBOSE X purge subn | refused by the type check only: none

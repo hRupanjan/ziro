@@ -42,6 +42,7 @@ dependencies = [
 [project.optional-dependencies]
 guardrails-local = ["ziro-core[guardrails-local]"]
 voice-local = ["ziro-core[voice-local]"]
+code = ["ziro-core[code]"]
 all = ["ziro-core[all]"]
 
 [project.urls]

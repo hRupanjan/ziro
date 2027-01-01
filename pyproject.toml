@@ -114,6 +114,11 @@ module = ["onnxruntime", "onnxruntime.*", "tokenizers", "tokenizers.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+# the `code` extra (F60) is optional: mypy passes with and without it.
+module = ["pydantic_monty"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # keyring's type information varies by release; the plugin user-config store uses it.
 module = ["keyring", "keyring.*"]
 ignore_missing_imports = true
