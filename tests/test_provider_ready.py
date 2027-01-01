@@ -7,9 +7,11 @@ import os
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 
 import ziro.core.config as config
+import ziro.llm.catalog_models as catalog_models
 import ziro.llm.custom as custom
 import ziro.llm.registry as registry
 from ziro.llm.catalog import CATALOG, catalog_key_names
@@ -31,6 +33,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     for name in list(os.environ):
         if name.endswith("_MODEL") or name in catalog_key_names():
             monkeypatch.delenv(name)
+    nothing = httpx.MockTransport(lambda _request: httpx.Response(503))
+    monkeypatch.setattr(catalog_models, "_client", lambda *_: httpx.Client(transport=nothing))
     before = dict(registry._PROVIDERS)
     yield tmp_path / "home"
     registry._PROVIDERS.clear()
@@ -105,21 +109,13 @@ def test_ollama_route_without_a_key() -> None:
 
 
 def test_openai_key_never_reaches_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
-    import httpx
+    sent: list[httpx.Request] = []
 
-    sent: list[str] = []
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"models": [{"name": "qwen3"}]})
 
-    class _Reply:
-        def raise_for_status(self) -> None: ...
-
-        def json(self) -> dict[str, list[dict[str, str]]]:
-            return {"data": [{"id": "qwen3"}]}
-
-    def fake_get(url: str, headers: dict[str, str], timeout: float) -> _Reply:
-        sent.extend(headers.values())
-        return _Reply()
-
-    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(catalog_models, "_client", lambda *_: httpx.Client(transport=httpx.MockTransport(answer)))
     monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
     monkeypatch.setenv("OLLAMA_API_KEY", "sk-ollama")
     _connect("ollama", "m")
@@ -127,7 +123,7 @@ def test_openai_key_never_reaches_ollama(monkeypatch: pytest.MonkeyPatch) -> Non
     assert str(client.root_client.base_url).rstrip("/") == _OLLAMA
     assert client.root_client.api_key == client.root_async_client.api_key == custom.NO_KEY == "no-key"
     assert registry.get_provider("ollama").capabilities.list_models() == ["qwen3"]
-    assert sent == ["Bearer no-key"]
+    assert sent and not any("authorization" in r.headers for r in sent)
     store = _Store(OPENAI_API_KEY="sk-openai")
     assert registry.get_provider("ollama").connection.resolve(store).api_key == "no-key"
     assert config.provider_api_key("ollama", store) == "" and store.asked == []
