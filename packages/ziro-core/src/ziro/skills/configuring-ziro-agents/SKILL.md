@@ -31,7 +31,7 @@ value wins.
 
 | Path in a layer | Holds |
 | --- | --- |
-| `agents/<id>/settings.yaml` | One agent: up to 24 optional sections |
+| `agents/<id>/settings.yaml` | One agent: up to 25 optional sections |
 | `agents/registry.yaml` | `default: <id>`, the agent used when none is named |
 | `.subagents/<id>.agent.md` | One subagent (beside `agents/`, not inside it) |
 | `flavours/<name>/flavour.yaml` | A named set of agents and overrides |

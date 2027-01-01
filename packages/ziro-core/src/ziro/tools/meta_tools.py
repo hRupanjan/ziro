@@ -41,7 +41,9 @@ def make_meta_tools(
     max_active: int = 20,
     denylist: list[str] | None = None,
     allow: Callable[[str], bool] | None = None,
+    load_reply: Callable[[list[str]], str] | None = None,
 ) -> list:
+    """``load_reply`` adds to what ``load_tools`` answers for these qualified names: how code calls them (F60)."""
     _denylist: set[str] = set(denylist or [])
     # F09 Subagents: a child graph passes the restricted view's allow predicate so
     # progressive discovery (search_tools/load_tools) cannot surface or activate a
@@ -132,6 +134,8 @@ def make_meta_tools(
         if not parts:
             parts.append("No names provided.")
         ack = ". ".join(parts)
+        if load_reply is not None:
+            ack += load_reply([q for q in valid + already_active if q in combined])
 
         update: dict = {"messages": [ToolMessage(ack, tool_call_id=tool_call_id)]}
         if use_replace:

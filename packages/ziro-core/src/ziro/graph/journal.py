@@ -33,7 +33,8 @@ INTERRUPTED = (
     "check the current state before retrying."
 )
 PROMPT_TOOLS = frozenset({"clarify:ask_user_question", "handoff:request_handoff", "mode:exit_plan_mode"})
-REATTACH_TOOLS = frozenset({"subagent:spawn_subagent", "subagent:dispatch_subagents"})
+# They run again and pick up what they had started. The calls of a script have journal rows of their own.
+REATTACH_TOOLS = frozenset({"subagent:spawn_subagent", "subagent:dispatch_subagents", "code:run_code"})
 
 
 class JournaledFailure(Exception):

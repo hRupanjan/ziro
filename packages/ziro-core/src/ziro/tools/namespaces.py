@@ -6,7 +6,7 @@
 # against every register call in the source.
 BUILTIN_NAMESPACES: frozenset[str] = frozenset(
     {"rag", "memory", "tasks", "fs", "fs_write", "handoff", "webfetch", "websearch",
-     "clarify", "mode", "shell", "subagent", "lsp", "system"}
+     "clarify", "mode", "shell", "subagent", "lsp", "system", "code"}
 )
 
 

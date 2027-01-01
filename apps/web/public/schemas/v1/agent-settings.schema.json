@@ -176,6 +176,39 @@
       "title": "ClarifyConfig",
       "type": "object"
     },
+    "CodeConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "approvals": {
+          "default": "call",
+          "enum": [
+            "call",
+            "script"
+          ],
+          "title": "Approvals",
+          "type": "string"
+        },
+        "max_calls": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Calls",
+          "type": "integer"
+        },
+        "mode": {
+          "default": "off",
+          "enum": [
+            "off",
+            "mixed",
+            "only"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "title": "CodeConfig",
+      "type": "object"
+    },
     "CommandCategories": {
       "additionalProperties": false,
       "properties": {
@@ -3924,6 +3957,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/ClarifyConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CodeConfig"
         },
         {
           "type": "null"

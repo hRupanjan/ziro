@@ -17,7 +17,7 @@ from ziro.plugins import discovery
 from ziro.schemas.settings import AgentSettings
 
 # Sections an untrusted project may still set (some per key, see ``strip_untrusted``/``narrow_untrusted``).
-STILL_LOADED = {"meta", "persona", "tools", "handoff", "subagents", "clarify", "shell"}
+STILL_LOADED = {"meta", "persona", "tools", "handoff", "subagents", "clarify", "shell", "code"}
 
 
 @pytest.fixture

@@ -16,6 +16,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
+from ziro.code.config import DIRECT_ONLY, RUN_CODE, RUN_CODE_QNAME, CodeMode, turn_mode
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
 from ziro.graph.journal import REATTACH_TOOLS, CallJournal  # noqa: F401  # tool_call reads REATTACH_TOOLS here, where tests patch it
 from ziro.graph.time_budget import time_left_note
@@ -29,6 +30,7 @@ from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
 if TYPE_CHECKING:
+    from ziro.code.tool import CodeTools
     from langchain_core.tools import BaseTool
 
     from ziro.guardrails.evaluator import GuardrailEvaluator
@@ -104,20 +106,28 @@ def offered_names(registry: ToolRegistry, core_tools: list["BaseTool"], meta_too
 
 
 def bound_tools(registry: ToolRegistry, core_tools: list["BaseTool"], meta_tools: list["BaseTool"],
-                core_qnames: dict[str, str], active_names: list[str]) -> dict[str, tuple[str | None, "BaseTool"]]:
+                core_qnames: dict[str, str], active_names: list[str],
+                code_mode: CodeMode = "off") -> dict[str, tuple[str | None, "BaseTool"]]:
     """Name each tool is bound under -> (its qualified name, None when unknown; the tool). The agent node
     binds these and the tool node runs and gates them, so both agree on every name (#223).
 
-    A loaded tool goes by its name in ``offered_names``, so neither of two tools that share one silently wins."""
+    A loaded tool goes by its name in ``offered_names``, so neither of two tools that share one silently wins.
+
+    ``code_mode`` (F60): ``run_code`` is among ``meta_tools`` when the agent has it. ``off`` leaves it out, and
+    ``only`` leaves out what is called from code."""
     out: dict[str, tuple[str | None, BaseTool]] = {
         t.name: (core_qnames.get(t.name), t) for t in core_tools + meta_tools}
+    if any(t.name == RUN_CODE for t in meta_tools):
+        out[RUN_CODE] = (RUN_CODE_QNAME, out[RUN_CODE][1])
+        if code_mode == "off":
+            del out[RUN_CODE]
     builtins = [t for _, t in out.values()]
     names = offered_names(registry, core_tools, meta_tools, core_qnames)
     for q in dict.fromkeys(active_names):
         for t in registry.get([q]):
             if not any(t is b for b in builtins):  # a loaded core tool is already bound
                 out.setdefault(names.get(q, t.name), (q, t))
-    return out
+    return {n: (q, t) for n, (q, t) in out.items() if (q or n) in DIRECT_ONLY} if code_mode == "only" else out
 
 
 # Generic fallback identity. Agents override it via `intro:` in agent_config.yaml;
@@ -187,6 +197,36 @@ def skill_discovery_wording(prompt: str, discovery: str) -> str:
         if line.startswith("- search_skills:"):
             out.append(LOAD_SKILL_CORE_LINE)
     return "\n".join(out)
+
+
+_CODE_ONLY_LINES = {
+    "- load_tools:": "- load_tools: Activate tools by name so you can call them from code",
+    "Discovery loop:": 'Discovery loop: search_tools("<keyword>") → pick names → load_tools([...]) → call the functions from run_code.',
+}
+_CODE_ONLY = (
+    "Calling tools: you call most tools from code. run_code takes a Python script in which they are async functions, "
+    "for example `await read_file(path=\"a.py\")`; its description lists them. Only the tools in your tool list are "
+    "called directly. Wherever these instructions name another tool, call it from run_code.\n"
+)
+
+
+def code_only_wording(prompt: str) -> str:
+    """The system prompt for ``code.mode: only`` (F60), where most tools are functions in ``run_code``."""
+    out: list[str] = []
+    for line in prompt.split("\n"):
+        if line.startswith("Core tools (always available):"):
+            out.append(_CODE_ONLY)
+        out.append(next((new for start, new in _CODE_ONLY_LINES.items() if line.startswith(start)), line))
+    return "\n".join(out)
+
+
+def _turn_excluded(registry: ToolRegistry, configurable: dict) -> set[str]:
+    """Qualified names of the tools this turn may not use (D87)."""
+    names = list(configurable.get("turn_exclude_tools") or [])
+    if not names:
+        return set()
+    own = {RUN_CODE_QNAME} if {"code", "code:*"} & set(names) else set()  # not in the registry, which expands the rest
+    return set(registry.expand(names)) | own
 
 
 def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
@@ -424,6 +464,7 @@ def render_system_prompt(
     registry: ToolRegistry,
     configurable: Mapping[str, object],
     state: Mapping[str, object],
+    code_mode: CodeMode = "off",
 ) -> str:
     """The agent node's system prompt for this turn. Shared with ``/side`` (F44) so its
     request prefix is byte-identical to the turn's and hits the provider's prompt cache."""
@@ -448,6 +489,8 @@ def render_system_prompt(
         ),
         getattr(profile, "skill_discovery", "legacy"),
     )
+    if code_mode == "only":
+        prompt = code_only_wording(prompt)
     custom = agent_cfg.system_prompt
     if custom:
         prompt = prompt + "\n\n## Additional Instructions\n" + custom
@@ -536,7 +579,11 @@ def make_agent_node(
     model: str | None = None,
     provider: str | None = None,
     input_guard: "GuardrailEvaluator | None" = None,
+    code: "CodeTools | None" = None,
+    code_off: str = "",
 ):
+    """``code``: this graph's ``run_code`` (F60). ``code_off``: why it has none although the setting asks for it;
+    the user is told once."""
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
         from ziro.core.agent_profiles import get_agent_profile
@@ -555,6 +602,7 @@ def make_agent_node(
 
     _llm_box = [llm]
     _core_qnames = core_qualified_names(registry, core_tools)
+    _code_untold = [True]
 
     # Compute once at build; registry is stable after graph construction.
     try:
@@ -627,15 +675,22 @@ def make_agent_node(
 
         active_names = state.get("active_tools", [])
         active = registry.get(active_names)
-        offered = bound_tools(registry, core_tools, meta_tools, _core_qnames, active_names)
+        code_mode = turn_mode(code.mode, cfg) if code is not None else "off"
+        why_off = code_off or (_NO_QUEUE.format(code.mode) if code is not None and code_mode == "off" else "")
+        if why_off and _code_untold:
+            _code_untold.clear()
+            steer_notices.append(why_off)
+        offered = bound_tools(registry, core_tools, meta_tools, _core_qnames, active_names, code_mode)
 
         # D87: a `#` run's disallowed-tools stay in the list, so the cached prefix holds (#209); the tool
         # node refuses them, and a tail note names them. Matched on the qualified name it gates on, never
         # a bare name another tool shares.
-        excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
+        excluded = _turn_excluded(registry, cfg)
         tools = [t if name == t.name else t.model_copy(update={"name": name})
                  for name, (q, t) in offered.items()]
-        barred = [name for name, (q, _) in offered.items()
+        callable_now = offered if code_mode != "only" else bound_tools(
+            registry, core_tools, meta_tools, _core_qnames, active_names, "mixed")  # also from code
+        barred = [name for name, (q, _) in callable_now.items()
                   if (q or registry.resolve_qualified_name(name) or name) in excluded]
 
         # Per-turn tool-round budget (tool_policy.yaml). Hard first: at/above the
@@ -706,7 +761,7 @@ def make_agent_node(
         # re-applies that same retry policy to the tool-bound runnable.
         llm_with_tools = bind(_llm_box[0])
 
-        prompt = render_system_prompt(profile, registry, cfg, state)
+        prompt = render_system_prompt(profile, registry, cfg, state, code_mode)
         system = SystemMessage(content=prompt)
 
         thread_id = (config.get("configurable") or {}).get("thread_id")
@@ -716,7 +771,9 @@ def make_agent_node(
         # Request-only, never persisted: last in the request so the cached prefix holds.
         barred_note = f"Not available this turn: {', '.join(barred)}" if barred else ""
         notes = [n for n in (_budget_note, barred_note, repeat_note(state["messages"]),
-                             time_left_note(window=cfg.get("time_window"))) if n]
+                             time_left_note(window=cfg.get("time_window")),
+                             code.lost_signatures(active_names, clean_messages) if code is not None and code_mode != "off" else "",
+                             ) if n]
         # The tag keeps a Claude cache marker off it (#208): its text changes on every call.
         tail: list[BaseMessage] = [HumanMessage("\n".join(notes), additional_kwargs={REQUEST_NOTE: True})] if notes else []
         media_notices: list[str] = []
@@ -1386,6 +1443,9 @@ _MISROUTED_TOOL = ("Tool '{}' stopped: the answer it received was for a differen
 _GIT_CHANGED = ("Tool '{}' was not run: the working tree changed after it was approved, earlier in this round. "
                 "Call it again to approve it against the current changes.")
 
+_NO_QUEUE = "code.mode: {} has no effect: running code needs an approval queue, and this host has none"
+_FROM_CODE = "Tool '{}' is called from code here: use run_code with `await {}(...)`. It did not run."
+
 _COMMAND_CHANGED = ("Tool '{}' was not run: what this command does changed after it was checked. "
                     "Call it again to get a fresh check.")
 
@@ -1401,6 +1461,7 @@ def make_dynamic_tool_node(
     modes_config=None,
     redactor: Callable[[str], str] | None = None,
     load_shell_config: "Callable[[], ShellConfig] | None" = None,
+    code: "CodeTools | None" = None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -1425,6 +1486,9 @@ def make_dynamic_tool_node(
     subagent / disabled config) and layered onto the F06 verdict via ``apply_mode``.
     ``None`` (or a disabled/subagent config) resolves to the passthrough spec, which
     is byte-equivalent to the old bare ``check_permission``/``evaluate`` call.
+
+    ``code`` (F60): this graph's ``run_code``. Under ``code.mode: only`` a direct call of a tool that is called from
+    code is refused with a hint; a script reaches it all the same.
     """
     from langchain_core.messages import AIMessage, ToolMessage
     from langgraph.types import Command
@@ -1453,8 +1517,11 @@ def make_dynamic_tool_node(
 
     async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
         active_names = state.get("active_tools", [])
-        # #223: the names the agent node bound, each to the tool it showed the model.
-        offered = bound_tools(registry, core_tools, meta_tools, _core_qnames, active_names)
+        code_mode = turn_mode(code.mode, config["configurable"]) if code is not None else "off"
+        # #223: the names the agent node bound, each to the tool it showed the model; and in `only` mode also those
+        # that code calls.
+        offered = bound_tools(registry, core_tools, meta_tools, _core_qnames, active_names,
+                              "mixed" if code_mode == "only" else code_mode)
         tool_map = {name: t for name, (_, t) in offered.items()}
         invoke_name_map = {name: t.name for name, (_, t) in offered.items()}
         # F06: every alias (raw / underscore / qualified) → the canonical
@@ -1502,7 +1569,7 @@ def make_dynamic_tool_node(
         cfg = config["configurable"]
         from ziro.graph.approvals import ASK_HUMAN_KEY
         queue_path = ASK_HUMAN_KEY in cfg
-        excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
+        excluded = _turn_excluded(registry, cfg)
         perm_user = cfg.get("user_id", "default")
         perm_agent = cfg.get("agent_id", "default")
         durable_grants: set[str] = set()
@@ -1560,6 +1627,13 @@ def make_dynamic_tool_node(
                 plans.append(submission_message(tc, fmt, prior))
                 continue
 
+            if code is not None and code_mode == "only" and name in tool_map and (
+                    qname := qualified_name_map.get(name, name)) not in DIRECT_ONLY and not (
+                    # it ran, or was cut off, before a restart changed the mode: its journal row has the answer
+                    ctx.journal is not None and ctx.journal.entry(ctx.journal.key(call_id, name)) is not None):
+                plans.append(ToolMessage(_FROM_CODE.format(name, code.function_of(qname)), tool_call_id=call_id, status="error"))
+                continue
+
             verdict = await judge(ctx, CallRequest(name, dict(tc.get("args", {})), call_id))
             plans.append(ToolMessage(verdict.message, tool_call_id=call_id, status="error") if isinstance(verdict, Refused)
                          else verdict)
@@ -1578,7 +1652,11 @@ def make_dynamic_tool_node(
                 data = _hook_data([outcome.hook_text], max_tool_message_tokens, outcome.text)
                 out_messages.append(ToolMessage(outcome.text + (f"\n\n{data}" if data else ""), tool_call_id=call_id, status="error"))
             elif isinstance(outcome.result, Command):
-                out_messages.extend((outcome.result.update or {}).get("messages", []))
+                for m in (outcome.result.update or {}).get("messages", []):
+                    if plan.qname == RUN_CODE_QNAME and isinstance(m, ToolMessage) and isinstance(m.artifact, list):
+                        media_artifacts.extend(m.artifact)  # what its calls read, shown as after a direct one
+                        m = m.model_copy(update={"artifact": None})
+                    out_messages.append(m)
             else:
                 # ainvoke(tool_call) returns a ToolMessage; use its .content (the
                 # real result text/blocks). str(result) would bury that under a

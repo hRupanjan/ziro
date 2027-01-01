@@ -37,12 +37,14 @@ def _python_names(names: Iterable[str], taken: frozenset[str] = frozenset()) -> 
         py = re.sub(r"\W", "_", name, flags=re.ASCII) or "_"
         if py[0].isdigit():
             py = "_" + py
-        made[name] = py + "_" if keyword.iskeyword(py) or py in taken else py
+        while keyword.iskeyword(py) or py in taken:
+            py += "_"
+        made[name] = py
     kept = {name for name in ordered if made[name] == name}
     counts: dict[str, int] = {}
     for py in made.values():
         counts[py] = counts.get(py, 0) + 1
-    used = set(made.values())
+    used = set(made.values()) | taken
     for name in ordered:
         if name in kept or counts[made[name]] == 1:
             continue
@@ -55,9 +57,10 @@ def _python_names(names: Iterable[str], taken: frozenset[str] = frozenset()) -> 
     return made
 
 
-def function_names(offered: Iterable[str]) -> dict[str, str]:
-    """``{bound tool name: function name}``, sorted, so the text built from it is stable."""
-    return _python_names(offered, _TAKEN)
+def function_names(offered: Iterable[str], taken: Iterable[str] = ()) -> dict[str, str]:
+    """``{bound tool name: function name}``, sorted, so the text built from it is stable. ``taken`` are function
+    names that are given out already."""
+    return _python_names(offered, _TAKEN | frozenset(taken))
 
 
 def _schema(tool: BaseTool) -> dict[str, object]:

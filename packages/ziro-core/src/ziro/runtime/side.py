@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, cast
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 
+from ziro.code.config import usable_mode
 from ziro.graph.nodes import model_input, render_system_prompt
 from ziro.graph.state import extract_text
 from ziro.state.snapshot import latest_values
@@ -68,7 +69,8 @@ async def side_question(thread_id: str, question: str, *, prior: Sequence[tuple[
     messages = cast("list[BaseMessage]", (values or {}).get("messages") or [])
     if not values or not messages:
         raise ValueError(NOTHING_YET)
-    system = render_system_prompt(profile, registry, config.get("configurable") or {}, values)
+    # Sent by the front-ends only, whose turns all have the approval queue that code needs.
+    system = render_system_prompt(profile, registry, config.get("configurable") or {}, values, usable_mode(profile)[0])
     request = side_request(system, messages, prior, question, model=model, provider=provider, thread_id=thread_id)
     cfg = RunnableConfig({**config, "run_name": "ziro-side", "tags": [*(config.get("tags") or []), "side"]})
     # The checkpointer is bound to the graph loop; the blocking model call runs off it.

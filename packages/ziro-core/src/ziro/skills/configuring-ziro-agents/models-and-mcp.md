@@ -166,7 +166,7 @@ store.** Say so, prefer OAuth or a local server with `secrets`, and never write 
 - Tools are named `<server id>:<tool>` and ask for approval by default. After the person agreed, allow only the
   reading ones: `permissions.allow: ["tickets:search_tickets"]`, plus the entries that list already had.
 - The id must not be a built-in namespace: `rag`, `memory`, `tasks`, `fs`, `fs_write`, `handoff`, `webfetch`,
-  `websearch`, `clarify`, `mode`, `shell`, `subagent`, `lsp`, `system`. Such a server is not started.
+  `websearch`, `clarify`, `mode`, `shell`, `subagent`, `lsp`, `system`, `code`. Such a server is not started.
 - A stdio server runs outside the sandbox with the person's rights. Install only what they trust.
 - Paths in `args` must be absolute. `${PROJECT_ROOT}` is Ziro's own folder, not the person's project.
 

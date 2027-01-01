@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 
+from ziro.code.config import CodeMode, turn_mode
 from ziro.fs.models import FsConfig
 from ziro.graph.state import REF_EXPAND, REF_INLINE, AgentState, is_turn_boundary_human
 from ziro.io.attachments import AttachmentConfig
@@ -55,6 +56,7 @@ def make_expand_refs_node(
     fs_cfg: FsConfig,
     permission_policy: PermissionPolicy | None,
     attach_cfg: AttachmentConfig | None = None,
+    code_mode: CodeMode = "off",
 ) -> ExpandRefsNode:
     """``core_tools``: qualified names the agent node always binds. With the
     thread's ``active_tools`` they decide whether the model was given the tools
@@ -103,6 +105,8 @@ def make_expand_refs_node(
             res = await fs_tools[call["name"]].ainvoke(dict(call), config)
             results.append(str(res.content if isinstance(res, ToolMessage) else res))
         bound = core | set(state.get("active_tools") or [])
+        if turn_mode(code_mode, config["configurable"]) == "only":
+            bound = frozenset()  # fs tools are called from code there
         if calls and all(f"fs:{c['name']}" in bound for c in calls):
             out.append(AIMessage(content="", tool_calls=[dict(c) for c in calls],
                          additional_kwargs={REF_EXPAND: True}))

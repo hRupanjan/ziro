@@ -59,6 +59,7 @@ Ziro ask you.
 | `clarify` | [Asking you a question](#handoff-clarify-system_info-attachments-agents_md) | On |
 | `system_info` | [What the agent may know about the machine](#handoff-clarify-system_info-attachments-agents_md) | On, without your user name |
 | `queue` | [Background jobs](/guides/background-jobs) | **Off** |
+| `code` | [Calling tools from code](#code) | **Off** |
 | `voice` | [Voice](/guides/voice) | **Off** |
 | `attachments` | [Limits for `@` references and media](#handoff-clarify-system_info-attachments-agents_md) | On |
 | `agents_md` | [Reading `AGENTS.md`](#handoff-clarify-system_info-attachments-agents_md) | On |
@@ -89,6 +90,7 @@ Every section is optional. A folder with an empty `settings.yaml` is a valid age
   | `clarify` |  | `clarify_policy.yaml` |
   | `system_info` |  | `system_info_policy.yaml` |
   | `queue` | `researcher` | `queue_policy.yaml` |
+  | `code` |  | `code_policy.yaml` |
   | `voice` | `default`, `researcher` | `voice_policy.yaml` |
   | `attachments` | `default`, `researcher` | `attachment_policy.yaml` |
   | `agents_md` |  | `agents_md_policy.yaml` |
@@ -191,6 +193,24 @@ hooks:
   Next to the list, `hooks.enabled: false` turns all hooks off, and `hooks.max_context_chars_per_hook` (10000)
   limits what one hook can add. Longer text goes to a file.
 </Accordion>
+
+### code
+
+With this on, the agent can write Python that calls its tools, through a tool named `run_code`. That saves steps when a
+task needs many calls whose results can be filtered or counted.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `"off"` | `mixed`: `run_code` joins the other tools. `only`: the agent calls nearly every tool from code |
+| `approvals` | `call` | Each call asks as it always does. `script`: you approve a script once. Commands that must be approved every time still ask by themselves |
+| `max_calls` | `50` | How many tool calls one script may make, up to 200 |
+
+It needs the `code` extra: `pip install "ziro[code]"`. It is off on Windows for now, and not yet tested on macOS. If the
+setting asks for it and Ziro cannot run code, the tools stay as they are and Ziro tells you once.
+
+Your permissions, modes, hooks and limits apply to each call a script makes. `run_code` itself runs without asking, unless
+a rule names it, such as `deny: ["code:*"]`. A subagent does not inherit this section: set it in the subagent's own
+`agents/<id>/settings.yaml`.
 
 ### handoff, clarify, system_info, attachments, agents_md
 

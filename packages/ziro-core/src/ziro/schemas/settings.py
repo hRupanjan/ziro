@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ziro.agents_md import AgentsMdConfig
 from ziro.clarify.models import ClarifyConfig
+from ziro.code.config import CodeConfig
 from ziro.compaction.models import CompactionConfig
 from ziro.core.agent_models import MetaConfig, PersonaConfig, ToolPolicy
 from ziro.core.resources import DataConfig, ResourcesConfig, SecurityConfig, SkillsConfig
@@ -63,6 +64,7 @@ class AgentSettings(BaseModel):
     shell: ShellConfig | None = None
     voice: VoiceConfig | None = None
     queue: QueueConfig | None = None
+    code: CodeConfig | None = None
 
 
 class LayerSettings(BaseModel):

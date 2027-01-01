@@ -469,6 +469,9 @@ class WorkerPool:
         await self._queue.join()
         for w in self._workers:
             w.cancel()
+        from ziro.code.runtime import close_pool
+
+        await close_pool()  # F60: no script's process outlives the jobs
 
     async def stop(self) -> None:
         """Cancel every worker task and AWAIT the cancellations, so nothing is
@@ -478,3 +481,6 @@ class WorkerPool:
         for w in workers:
             w.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
+        from ziro.code.runtime import close_pool
+
+        await close_pool()
