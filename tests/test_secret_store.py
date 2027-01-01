@@ -157,10 +157,11 @@ def test_cli_set_list_delete_migrate(monkeypatch: pytest.MonkeyPatch, capsys: py
     assert len(base64.urlsafe_b64decode(capsys.readouterr().out.strip())) == 32
 
 
-def test_doctor_flags_plaintext_and_unreadable_store() -> None:
+def test_doctor_flags_plaintext_and_unreadable_store(monkeypatch: pytest.MonkeyPatch) -> None:
     from ziro_cli.secrets_store import check_secrets
     from ziro.state.env_store import user_env_path
 
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)  # conftest exports one, a second finding of its own
     p = user_env_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("OPENROUTER_API_KEY=sk\n")

@@ -495,6 +495,7 @@ class ZiroTUI(App):
         self.run_worker(self._check_for_update(), group="update-check")
         self.run_worker(self._plugin_startup_notices(), group="plugin-startup")
         self.run_worker(self._plaintext_key_notice(), group="secret-notice")
+        self.run_worker(self._key_notices(), group="key-notice")
 
     def _reapply_theme(self) -> None:
         """Re-apply the active palette after a plugin reload (D91).
@@ -523,6 +524,27 @@ class ZiroTUI(App):
             return
         if notice:
             self.notify(notice, severity="warning", timeout=20, markup=False)
+
+    async def _key_notices(self) -> None:
+        """F61: once per home and provider, a stored login that is used in place of an exported key."""
+        from ziro.core.ui_prefs import mark_key_notices_shown
+        from ziro_cli.secrets_store import key_override_notice
+
+        try:
+            found = await asyncio.to_thread(key_override_notice)
+        except Exception:  # noqa: BLE001 — a notice never breaks the session
+            return
+        if found:
+            self.notify(found[0], severity="warning", timeout=30, markup=False)
+            await asyncio.to_thread(mark_key_notices_shown, found[1])
+        self._show_fallback_notices()
+
+    def _show_fallback_notices(self) -> None:
+        """F61: stored logins that could not be read, so another key is used (kept in memory by the key reads)."""
+        from ziro_cli.secrets_store import take_fallback_notices
+
+        for text in take_fallback_notices():
+            self.notify(text, severity="warning", timeout=30, markup=False)
 
     async def _plugin_startup_notices(self) -> None:
         """The marketplace notices of a session start (the extra-marketplace prompt, a plugin
@@ -3937,6 +3959,7 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001
             pass
         self._stream = None
+        self._show_fallback_notices()
 
     def _report_stopped(self) -> None:
         """/stop or Ctrl+S cancelled the turn — keep any partial streamed work, then report.

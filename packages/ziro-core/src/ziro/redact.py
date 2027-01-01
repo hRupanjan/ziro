@@ -6,6 +6,7 @@ the agent's secret store; common key shapes are caught even when the value is no
 """
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -61,28 +62,35 @@ class Redactor:
         self._values: list[tuple[str, str]] = []
         self._at = -_TTL_S
         self._lock = threading.Lock()
+        self._loader: int | None = None  # the thread that is reading the values now
 
     def _known(self) -> list[tuple[str, str]]:
         now = time.monotonic()
-        if now - self._at < _TTL_S:
+        if now - self._at < _TTL_S or self._loader == threading.get_ident():
             return self._values
         # Non-blocking once loaded: a store read can log, and the log patcher redacts, so a refresh
         # re-enters here; a caller racing a refresh gets the previous values. The very first load
-        # blocks (with a timeout, so re-entry cannot deadlock), so nobody gets an empty list.
+        # blocks another thread, so nobody gets an empty list.
         if not self._lock.acquire(blocking=self._at < 0, timeout=5 if self._at < 0 else -1):
             return self._values
         try:
+            self._loader = threading.get_ident()
+            from ziro.llm.catalog import catalog_key_names
             from ziro.secrets import default_secret_store, get_secret
-            from ziro.state.env_store import provider_key_names
+            from ziro.state.env_store import home_env_value, provider_key_names
 
             store = self._store if self._store is not None else default_secret_store()
-            names = set(provider_key_names()) | _granted | set(_listed_names(store))
+            keys = provider_key_names() | catalog_key_names()
+            names = keys | _granted | set(_listed_names(store))
             pairs = [(get_secret(n, store), n) for n in names]
+            # a stored login can hide another key that a command can still print
+            pairs += [(value, n) for n in keys for value in (os.environ.get(n, ""), home_env_value(n))]
             # longest first, so a value that contains another is replaced whole
             self._values = sorted(((v, n) for v, n in pairs if len(v) >= _MIN_LEN), key=lambda p: -len(p[0]))
             self._at = now
             return self._values
         finally:
+            self._loader = None
             self._lock.release()
 
     def __call__(self, text: str) -> str:

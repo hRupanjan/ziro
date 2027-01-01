@@ -683,9 +683,49 @@ def plaintext_key_notice() -> str | None:
             "(your shell profile, for example), then run `ziro secrets migrate`.")
 
 
+def _overridden(origin: Literal["exported", "project"]) -> list[tuple[str, str, str, Credential]]:
+    """``(label, shown name, key name, winner)`` where the value in the environment came from
+    ``origin`` and a different stored or home key is used in its place."""
+    from ziro.state.env_store import env_origin
+
+    out = []
+    for label, shown, key in _providers():
+        value, used = _find(key)
+        if used is not None and used.kind in ("stored", "home") and env_origin(key) == origin \
+                and value != os.environ.get(key):
+            out.append((label, shown, key, used))
+    return out
+
+
+def _login_text(used: Credential) -> str:
+    return f"the key from `{used.source}`" if used.source not in ("", "file") else "the login stored in this home"
+
+
+def overridden_keys() -> list[tuple[str, str]]:
+    """``(label, key name)`` where a login in this home wins over a different exported key."""
+    return [(label, key) for label, _, key, _ in _overridden("exported")]
+
+
+def key_override_notice() -> tuple[str, list[str]] | None:
+    """The one-time text of the TUI and the REPL for the providers in ``overridden_keys`` that were
+    not shown yet, and their labels (``ui_prefs.mark_key_notices_shown`` once it is on screen)."""
+    from ziro.core.ui_prefs import key_notices_shown
+
+    shown = key_notices_shown()
+    lines, labels = [], []
+    for label, name, key, used in _overridden("exported"):
+        if label in shown:
+            continue
+        undo = "remove it there" if used.source not in ("", "file") else f"run `ziro secrets delete {key}`"
+        lines.append(f"{name}: ziro now uses {_login_text(used)}, not the exported `{key}`. "
+                     f"To use the exported key, {undo}.")
+        labels.append(label)
+    return ("\n".join(lines), labels) if lines else None
+
+
 def check_secrets() -> tuple[int, list[Issue]]:
     """F57 doctor check (``run_doctor(extra_checks=...)``): provider keys still in the home's
-    plaintext ``.env``, a source in ``ZIRO_SECRET_STORES`` that does not load, and a
+    plaintext ``.env``, a key in the environment that a stored login replaces (F61), a source in ``ZIRO_SECRET_STORES`` that does not load, and a
     ``secrets.enc`` that cannot be read."""
     from ziro.config_doctor import Issue
     from ziro.config_doctor import effects as E
@@ -699,6 +739,12 @@ def check_secrets() -> tuple[int, list[Issue]]:
     for name in sorted(provider_key_names() & plain):
         out.append(Issue(str(env_path), None, "user", "warning", name,
                          f"API key stored in plaintext; {fix}", E.SECRET_PLAINTEXT))
+    for file, where_from, overridden in (
+            ("environment", "the exported key", _overridden("exported")),
+            ("project .env", "the key in the project's .env", _overridden("project"))):
+        for _, shown, name, used in overridden:
+            out.append(Issue(file, None, "user", "warning", name,
+                             f"{shown}: {where_from} is not used, ziro uses {_login_text(used)}", E.KEY_OVERRIDDEN))
     for source in source_names():
         try:
             store = load_source(source)  # a third-party source only has to start: listing may need more rights
