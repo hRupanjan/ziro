@@ -187,6 +187,10 @@ ziro plugin untrust <id>
 
   Removing or disabling a plugin also stops its hooks and servers.
 
+  On Windows no file time shows for certain that nothing was edited, so Ziro hashes a trusted
+  plugin's files again each time it checks trust before using its code, not only after a change.
+  For an output style that is every model call. A large plugin makes this noticeable.
+
   <Visibility for="agents">
     The hash skips a `.git`, `node_modules` or `.mcpb-cache` folder at the root of the plugin.
     For an installed plugin Ziro removes shipped copies of the last two and rebuilds packages
@@ -342,6 +346,14 @@ ziro plugin untrust <id>
   npm package, an archive, or a command. If your Claude Code settings list marketplaces, add
   them with `ziro plugin marketplace accept`, or skip them with `decline`. Those in the settings
   of a project you do not trust are ignored.
+
+  **Allow and block lists.** Ziro honours `strictKnownMarketplaces` and `blockedMarketplaces` from
+  your Claude Code settings, and from a project's once you trust it. With the first, only a source
+  that matches an entry is allowed (the same address, `ref` and `path`, or a `hostPattern` or
+  `pathPattern`), and an empty list refuses every marketplace. The block list is checked first and
+  matches a repository in every written form of its address. An entry without `ref` or `path`
+  blocks every ref and path of that source; adding one narrows the block to it. This is stricter
+  than Claude Code. An incomplete entry, such as a `github` one with no `repo`, blocks every source.
 
   **Automatic updates** run in the background while you use Ziro. They are on for
   `claude-plugins-official` and off for others until you turn them on. They never give trust:

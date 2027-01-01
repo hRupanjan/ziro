@@ -871,14 +871,15 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
     Returns ``(exit code, stdout, stderr, timed_out)``. A timeout, or any failure after the spawn, kills the
     whole group; a grandchild holding the pipes never holds the turn longer than two seconds per stream.
     """
-    proc = subprocess.Popen(
-        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-        cwd=cwd if cwd and os.path.isdir(cwd) else None,
-        start_new_session=os.name != "nt", creationflags=0x00000200 if os.name == "nt" else 0)  # own group: killable
-    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-    from ziro.core.proctree import kill_tree, track, untrack
+    from ziro.core.proctree import kill_tree, spawning, track, untrack
 
-    track(proc)  # a hangup or a quit kills it with the rest of the session's children
+    with spawning():
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+            cwd=cwd if cwd and os.path.isdir(cwd) else None,
+            start_new_session=os.name != "nt", creationflags=0x00000200 if os.name == "nt" else 0)  # own group: killable
+        track(proc)  # a hangup or a quit kills it with the rest of the session's children
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
 
     out, err = bytearray(), bytearray()
     pairs = [(proc.stdin, threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True)),

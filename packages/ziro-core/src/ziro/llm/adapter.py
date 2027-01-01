@@ -124,7 +124,11 @@ def _install_salt() -> bytes:
                     text = secrets.token_hex(32)
                     atomic_write_text(path, text, secret=True)
             salt = bytes.fromhex(text)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:  # said once: the result is cached per home
+            from loguru import logger
+
+            logger.warning("cannot read or write {} ({}): prompt cache routing keys will not survive a restart",
+                           path, type(exc).__name__)
             salt = secrets.token_bytes(32)
         _SALTS[root] = salt
     return salt

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, List
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -31,6 +32,14 @@ from ziro.queue.models import JobStatus, QueueConfig, QueuedJob
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _days_since(stamp: str, now: datetime) -> float:
+    """Days since an ISO time. One that cannot be read counts as now: what it dates is kept."""
+    try:
+        return (now - datetime.fromisoformat(stamp)).total_seconds() / 86400
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _last_human_job(messages: list | None) -> str | None:
@@ -68,7 +77,7 @@ class JobRegistry:
             job.status = status
             if status is JobStatus.RUNNING:
                 job.started_at = _now()
-            if status in (JobStatus.DONE, JobStatus.ERROR):
+            if status in (JobStatus.DONE, JobStatus.ERROR, JobStatus.REJECTED):
                 job.finished_at = _now()
             for k, v in fields.items():
                 setattr(job, k, v)
@@ -88,7 +97,57 @@ class JobRegistry:
         return QueuedJob.from_item(item) if item else None
 
     def list(self, user_id: str) -> List[QueuedJob]:
-        return [QueuedJob.from_item(i) for i in self._store.search(self._ns(user_id))]
+        """Every job of the user, oldest first. Paged: the store's ``search`` stops at 10 by default, newest
+        first, so a restart missed queued jobs (#239)."""
+        jobs: dict[str, QueuedJob] = {}  # keyed: another process's write can shift a row into the next page
+        offset = 0
+        while page := self._store.search(self._ns(user_id), limit=100, offset=offset):
+            offset += len(page)
+            for item in page:
+                job = QueuedJob.from_item(item)
+                jobs[job.job_id] = job
+        return sorted(jobs.values(), key=lambda j: j.created_at)
+
+    async def reap(
+        self, cfg: QueueConfig, user_id: str, *, checkpointer: BaseCheckpointSaver, keep_thread: str | None = None,
+    ) -> int:
+        """Delete the user's finished jobs of this workspace that are older than ``result_ttl_days``, with the
+        chat and media of a job's own thread. Returns the number of rows removed. 0 or less, or a value that
+        is no number, keeps everything. ``keep_thread`` is one the caller is about to use."""
+        ttl = job_setting(cfg, "result_ttl_days")
+        if isinstance(ttl, bool) or not isinstance(ttl, int | float) or not ttl > 0:
+            return 0
+        from ziro.core.paths import resolve_workspace_root
+        from ziro.memory.checkpointer import delete_thread
+        from ziro.state.snapshot import thread_config
+
+        # checkpoints and media are per workspace: a row of another one (or of none) is left alone
+        workspace, now = resolve_workspace_root(), datetime.now(timezone.utc)
+        jobs = self.list(user_id)
+        old = [j for j in jobs
+               if j.status in (JobStatus.DONE, JobStatus.ERROR, JobStatus.REJECTED)
+               and j.workspace and Path(j.workspace).resolve() == workspace
+               and _days_since(j.finished_at or j.created_at, now) > ttl]
+        gone = {j.job_id for j in old}
+        kept = {j.thread_id for j in jobs if j.job_id not in gone}  # ``submit`` can reuse a job's thread
+        kept |= {keep_thread} if keep_thread else set()
+        removed = 0
+        for job in old:
+            try:
+                # only the thread made for this user's jobs: any other one is the caller's own
+                if job.thread_id.startswith(f"job::{user_id}::") and job.thread_id not in kept:
+                    last = await checkpointer.aget_tuple(thread_config(job.thread_id))
+                    ended = _days_since(job.finished_at or job.created_at, now)
+                    # saved after the job ended: the user went on in it, so it is their chat now and stays
+                    if last is None or _days_since(last.checkpoint["ts"], now) >= ended:
+                        await delete_thread(job.thread_id, checkpointer=checkpointer, store=self._store)
+                async with self._lock:
+                    self._store.delete(self._ns(user_id), job.job_id)
+                    self._cache.pop(job.job_id, None)
+                removed += 1
+            except Exception as exc:  # noqa: BLE001 - one bad row never stops the others
+                logger.warning("could not delete the finished job {}: {}", job.job_id, type(exc).__name__)
+        return removed
 
     async def recover(self, cfg: QueueConfig, user_id: str) -> List[QueuedJob]:
         """After a (re)start: QUEUED → re-enqueue; RUNNING orphans → requeue or ERROR."""
@@ -387,14 +446,21 @@ class WorkerPool:
             finally:
                 self._queue.task_done()
 
-    async def start(self, user_id: str) -> None:
-        for job in await self._reg.recover(self._cfg, user_id):  # restart recovery
-            try:
-                self._queue.put_nowait(job)
-            except asyncio.QueueFull:
+    async def start(self, user_id: str, *, reserve: int = 0, keep_thread: str | None = None) -> None:
+        """Recover the user's unfinished jobs, delete the old finished ones and start the workers. ``reserve``
+        queue slots stay free for jobs the caller is about to submit: no worker has taken one yet when it
+        does. ``keep_thread`` is the thread such a job continues, so it is not deleted first."""
+        for job in await self._reg.recover(self._cfg, user_id):  # restart recovery, oldest first
+            if 0 < self._queue.maxsize <= self._queue.qsize() + reserve:
                 await self._reg.mark(
                     job, JobStatus.REJECTED, error="queue full on recovery"
                 )
+            else:
+                self._queue.put_nowait(job)
+        try:
+            await self._reg.reap(self._cfg, user_id, checkpointer=self._cp, keep_thread=keep_thread)
+        except Exception as exc:  # noqa: BLE001 - cleanup never stops the pool from starting
+            logger.warning("finished jobs were not cleaned up: {}", type(exc).__name__)
         self._workers = [
             asyncio.create_task(self._worker()) for _ in range(job_setting(self._cfg, "workers"))
         ]

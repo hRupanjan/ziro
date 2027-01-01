@@ -9,6 +9,7 @@ is never swept (it may hold another user's files) and is left to the OS temp cle
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import time
@@ -80,13 +81,18 @@ def clear_thread_scratch(thread_id: str, workspace: Path | None = None) -> int:
 
 def gc_sweep(ttl_days: int) -> int:
     """Delete ``<scratch root>/*/*`` thread dirs whose mtime is older than
-    ``ttl_days``. Returns the number of dirs removed. Never raises. Pre-#223 raw-name dirs
+    ``ttl_days``, then each workspace dir older than that which is empty. Returns the number
+    of thread dirs removed. Never raises. Pre-#223 raw-name dirs
     age out here too; nothing else deletes them, as their name may belong to another thread."""
     cutoff = time.time() - ttl_days * 86400
     removed = 0
     try:
         for key_dir in scratch_root().iterdir():
             if not key_dir.is_dir():
+                continue
+            try:  # read before the sweep: removing a thread dir renews the time
+                stale = key_dir.stat().st_mtime < cutoff
+            except OSError:
                 continue
             for thread_dir in key_dir.iterdir():
                 if not thread_dir.is_dir():
@@ -97,6 +103,9 @@ def gc_sweep(ttl_days: int) -> int:
                         removed += 1
                 except OSError:
                     continue
+            if stale:  # not one another process just made, before its first thread dir
+                with contextlib.suppress(OSError):  # in use: not empty, so it stays
+                    key_dir.rmdir()
     except OSError as exc:
         logger.warning("scratch gc sweep failed: {}", exc)
     return removed

@@ -577,3 +577,63 @@ async def test_fork_refuses_a_subagent_thread():
                                           r"top-level conversation can be forked\.$"):
         await fork_thread(child, checkpointer=saver)
     assert await _all_checkpoints(saver) == count and load_index() == {}
+
+
+# --- a fork racing a delete (#234) ----------------------------------------------------------------
+
+
+async def test_fork_refused_when_source_deleted_midway(monkeypatch):
+    from ziro.memory.checkpointer import delete_thread
+
+    saver = MemorySaver()
+    record_turn("t", "u1", "default", "hi")
+    await _turn(_tiny_graph(saver), "t", "q", 1)
+    real = saver.aput
+    written: list[str] = []
+
+    async def aput(config, *args):
+        result = await real(config, *args)
+        written.append(config["configurable"]["thread_id"])
+        await delete_thread("t", checkpointer=saver)
+        return result
+
+    monkeypatch.setattr(saver, "aput", aput)
+    with pytest.raises(ForkRefused, match="No saved conversation"):
+        await fork_thread("t", checkpointer=saver)
+    assert load_index() == {}
+    assert written and await saver.aget_tuple(thread_config(written[0])) is None
+
+
+async def test_delete_keeps_media_when_fork_lands_first(monkeypatch):
+    from ziro.io import media_store
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state import threads_index
+
+    saver = MemorySaver()
+    record_turn("t", "u1", "default", "hi")
+    media_store.put(b"x", ".png", "t")
+    real = threads_index.delete_entry
+
+    def fork_lands_first(thread_id):
+        threads_index.fork_entry("t", "child", title=None, message_id="m", require_source=True)
+        return real(thread_id)
+
+    monkeypatch.setattr(threads_index, "delete_entry", fork_lands_first)
+    assert await delete_thread("t", checkpointer=saver)
+    assert list((media_store.media_root() / media_store.thread_dir("t")).iterdir())
+
+
+async def test_fork_of_unindexed_thread_still_works():
+    saver = MemorySaver()
+    await _turn(_tiny_graph(saver), "sdk", "q", 1)
+    new = await fork_thread("sdk", checkpointer=saver)
+    assert load_index()[new]["forked_from"]["thread"] == "sdk"
+
+
+async def test_delete_return_value_unchanged():
+    from ziro.memory.checkpointer import delete_thread
+
+    saver = MemorySaver()
+    record_turn("t", "u1", "default", "hi")
+    assert await delete_thread("t", checkpointer=saver) is True
+    assert await delete_thread("t", checkpointer=saver) is False

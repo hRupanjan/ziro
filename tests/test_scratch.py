@@ -75,3 +75,46 @@ def test_gc_sweep_keeps_fresh(tmp_path: Path):
     resolved.write_bytes(b"x")
     sc.gc_sweep(ttl_days=7)
     assert resolved.parent.exists()
+
+
+# --- empty workspace folders (#238) ---------------------------------------------------------------
+
+
+def _workspace_folder(tmp_path: Path, *, age_days: int, thread_age_days: int | None = None) -> Path:
+    from ziro.core.paths import scratch_root
+
+    folder = scratch_root() / "ws-key"
+    folder.mkdir()
+    if thread_age_days is not None:
+        thread = folder / "thread"
+        thread.mkdir()
+        then = time.time() - thread_age_days * 86400
+        os.utime(thread, (then, then))
+    then = time.time() - age_days * 86400
+    os.utime(folder, (then, then))
+    return folder
+
+
+def test_gc_removes_old_empty_workspace_folder(tmp_path: Path):
+    empty = _workspace_folder(tmp_path, age_days=10)
+    assert sc.gc_sweep(ttl_days=7) == 0  # the count is thread folders only
+    assert not empty.exists()
+
+
+def test_gc_removes_workspace_folder_the_sweep_emptied(tmp_path: Path):
+    folder = _workspace_folder(tmp_path, age_days=10, thread_age_days=10)
+    assert sc.gc_sweep(ttl_days=7) == 1
+    assert not folder.exists()
+
+
+def test_gc_keeps_recent_empty_workspace_folder(tmp_path: Path):
+    """Another process may have just made it, before its first thread folder."""
+    empty = _workspace_folder(tmp_path, age_days=0)
+    sc.gc_sweep(ttl_days=7)
+    assert empty.exists()
+
+
+def test_gc_keeps_folder_with_live_thread(tmp_path: Path):
+    folder = _workspace_folder(tmp_path, age_days=10, thread_age_days=0)
+    sc.gc_sweep(ttl_days=7)
+    assert (folder / "thread").exists()

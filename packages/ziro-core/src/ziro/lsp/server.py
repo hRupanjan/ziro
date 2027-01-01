@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Literal
 
 from loguru import logger
 
-from ziro.core import winjob
+from ziro.core import proctree, winjob
 from ziro.lsp.config import LspServerSpec, spawn_env, verify_spec_at_spawn
 from ziro.lsp.jsonrpc import (
     HEADER_CAP,
@@ -349,17 +349,21 @@ class LspServer:
             self._fail(f"not started: workspace folder not found: {_text(self.spec.workspace)}")
             return False
         try:
-            proc = await _spawn(self.spec.argv, self.spec.workspace, spawn_env(self.spec))
+            with proctree.spawning():  # until ``_proc`` is set, the signal handler's kill cannot see the child
+                proc = await _spawn(self.spec.argv, self.spec.workspace, spawn_env(self.spec))
+                orphan = self._stopping  # stop() ran during the spawn and found no process: this one is ours to end
+                if orphan:
+                    kill_server_now(proc)
+                else:
+                    self._proc, self.pid = proc, proc.pid
         except (OSError, ValueError) as exc:
             self._spent_restart(restart)
             self._crash(f"could not start: {_text(exc)}")
             return False
-        if self._stopping:  # stop() ran during the spawn and found no process: this one is ours to end
-            kill_server_now(proc)
+        if orphan:
             await kill_server(proc)
             return False
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-        self._proc, self.pid = proc, proc.pid
         conn = JsonRpcConnection(proc.stdout, proc.stdin, on_request=self._on_request,
                                  on_notification=self._on_notification, name=self.spec.label)
         self._conn = conn

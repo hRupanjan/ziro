@@ -822,7 +822,8 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   old bare name when exactly one active tool has it, gated on the qualified name.
 - **Track E (F11–F15)** — Command system `ziro_cli/commands/` (`registry`/`session ChatSession`/`builtins`;
   `/stop` aborts the in-flight turn, both stop paths call `reset_langfuse` to clear leaked spans). Chat
-  queue `ziro/queue/` (`SessionQueue` per-session steers/lines + `WorkerPool` F13 bg jobs, `queue_policy.yaml`).
+  queue `ziro/queue/` (`SessionQueue` per-session steers/lines + `WorkerPool` F13 bg jobs, `queue_policy.yaml`). `WorkerPool.start` DELETES the user's finished jobs of this workspace older than
+  `result_ttl_days`, with a job's own `job::<user>::` chat and media (`JobRegistry.reap`, #239); it never touches queued or running jobs, other users or workspaces, a caller's thread, a thread a kept row names, or a chat written in since.
   Voice `ziro/voice/` (all audio imports function-local; `voice_policy.yaml` default off; `voice-local`
   group). Turn core `ziro/runtime/runner.py` (`TurnRunner`; `TurnResult.to_json()` = the `chat_once` JSON
   contract; `ziro_cli/cli/runner.py` is a back-compat shim onto it). `/think <high|medium|low|off>` (F15)
@@ -1063,7 +1064,8 @@ explicitly trusted** — the security spine.
   timeout kills the tree (`core/proctree.py::kill_tree`, the one helper, shared with shell and CC hooks; it
   only signals a group the child leads and never our own). Every such child (npm/bun, git, command sources, CC hooks, monitors, the `headersHelper`) is also registered with
   `proctree.track`/`untrack`; SIGHUP/SIGTERM (`lsp/process.py`) and the front ends' teardown (`_cancel_children`) call `proctree.cancel_session()`, which kills them all and refuses new ones
-  (`track` kills a child started afterwards), and `stop_auto_update()` kills the auto-update thread's children by thread name. `install_node_deps`/`prepare_node_deps` hold a
+  (`track` kills a child started afterwards), and `stop_auto_update()` kills the auto-update thread's children by thread name. Wrap a spawn and its `track` in `proctree.spawning()`, and nothing else: a signal
+  in between is deferred and re-sent on the way out, so the child is never left behind (#177; `tests/test_proctree_spawning.py` lists the sites). `install_node_deps`/`prepare_node_deps` hold a
   cross-process per-slot lock (`locks/node-install-<hash>.lock`), so the sweep of `.node-install-*` never deletes a running install; `ensure_enabled_node_deps(stop)` ends between plugins.
   `state/fileio.file_lock` is ONE lock per lock file (a long bundle extraction blocks only its own path) and re-entrant per thread. `fetchers.download` has ONE policy: every hop goes through
   `policy_hop_refusal` (archives, url marketplaces and url bundles alike); behind `HTTPS_PROXY` it connects through the proxy by NAME after vetting the target (`NO_PROXY` is judged on the original host; a

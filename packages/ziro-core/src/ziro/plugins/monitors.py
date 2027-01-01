@@ -1719,6 +1719,7 @@ async def _spawn_monitor(
     In sandbox mode an unavailable backend raises ``SandboxUnavailable`` before
     anything starts (F53); the caller refuses the monitor."""
     from ziro.core.paths import resolve_scratch_dir, resolve_workspace_root
+    from ziro.core.proctree import spawning, track
     from ziro.tools.procinfo import proc_identity
     from ziro.tools.shell import BackgroundShell, spawn_with_config
     from ziro.tools.shell_models import ShellConfig
@@ -1743,15 +1744,22 @@ async def _spawn_monitor(
         # cancellation that lands during the await would otherwise close the
         # transport (killing the direct child only) before ``proc`` is ever
         # assigned. The task keeps going, and its result is killed as a TREE.
-        spawn = asyncio.ensure_future(spawn_with_config(
-            scfg, command,
-            root=Path(scfg.workdir) if scfg.workdir else cwd,
-            cwd=str(cwd), argv=argv or [], env=env, scratch=str(scratch),
-            # A monitor never reads from stdin: it would wait for input forever.
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=out_fh, stderr=err_fh,
-            own_job=True,  # Windows: the orphans of a monitor whose process died first still end with it
-        ))
+        async def tracked() -> "asyncio.subprocess.Process":
+            # spawn and track in ONE task: a signal between them must not leave the monitor behind (#177)
+            with spawning():
+                child = await spawn_with_config(
+                    scfg, command,
+                    root=Path(scfg.workdir) if scfg.workdir else cwd,
+                    cwd=str(cwd), argv=argv or [], env=env, scratch=str(scratch),
+                    # A monitor never reads from stdin: it would wait for input forever.
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=out_fh, stderr=err_fh,
+                    own_job=True,  # Windows: the orphans of a monitor whose process died first still end with it
+                )
+                track(child)  # a hangup or a quit (no teardown runs) still kills the monitor's process tree
+            return child
+
+        spawn = asyncio.ensure_future(tracked())
         try:
             proc = await asyncio.shield(spawn)
         except asyncio.CancelledError:
@@ -1768,9 +1776,6 @@ async def _spawn_monitor(
             except Exception:  # noqa: BLE001
                 pass
     assert proc is not None  # the awaited spawn returned it (a failure raised above)
-    from ziro.core.proctree import track
-
-    track(proc)  # a hangup or a quit (no teardown runs) still kills the monitor's process tree
     ident = proc_identity(proc.pid) or {}
     meta = {
         "handle": handle,

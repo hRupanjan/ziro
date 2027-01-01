@@ -1294,3 +1294,48 @@ def test_read_shell_wait_s_returns_when_the_command_finishes(tmp_path):
     assert "finished (exit_code=0)" in done and "DONE" in done
     assert waited < 10  # returned at exit, not after the 30 s wait
     assert "status: running" in short
+
+
+# --- WSL counts as bash only with a distro (#235) -------------------------------------------------
+
+
+def _windows_bash(monkeypatch, *, on_path: str | None, listing: bytes, code: int = 0):
+    from types import SimpleNamespace
+
+    from ziro.tools import shell
+
+    shell._wsl_has_distro.cache_clear()
+    monkeypatch.setattr(shell, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(shell, "_WIN_BASH_CANDIDATES", ())
+    monkeypatch.setattr(shell, "which_on_path", lambda name: on_path)
+    monkeypatch.setattr(shell.shutil, "which", lambda name, **kw: r"C:\Windows\System32\wsl.exe")
+    monkeypatch.setattr(shell.subprocess, "run",
+                        lambda argv, **kw: SimpleNamespace(returncode=code, stdout=listing))
+    try:
+        return shell._resolve_bash(ShellConfig())
+    finally:
+        shell._wsl_has_distro.cache_clear()
+
+
+def test_wsl_without_distro_is_not_bash(monkeypatch):
+    with pytest.raises(RuntimeError, match="no bash was found"):
+        _windows_bash(monkeypatch, on_path=None, listing="no distributions".encode("utf-16-le"), code=1)
+    with pytest.raises(RuntimeError, match="no bash was found"):
+        _windows_bash(monkeypatch, on_path=None, listing="\r\n".encode("utf-16-le"))
+
+
+def test_wsl_utf16_listing_parsed(monkeypatch):
+    assert _windows_bash(monkeypatch, on_path=None, listing="Ubuntu\r\n".encode("utf-16-le")) == ["wsl", "bash", "-lc"]
+
+
+@pytest.mark.parametrize("launcher", [r"C:\Windows\System32\bash.exe",
+                                      r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe"])
+def test_system32_bash_is_treated_as_wsl(monkeypatch, launcher):
+    with pytest.raises(RuntimeError):
+        _windows_bash(monkeypatch, on_path=launcher, listing=b"", code=1)
+    assert _windows_bash(monkeypatch, on_path=launcher, listing="Ubuntu".encode("utf-16-le")) == [launcher, "-lc"]
+
+
+def test_other_bash_on_path_needs_no_wsl_check(monkeypatch):
+    found = r"C:\msys64\usr\bin\bash.exe"
+    assert _windows_bash(monkeypatch, on_path=found, listing=b"", code=1) == [found, "-lc"]

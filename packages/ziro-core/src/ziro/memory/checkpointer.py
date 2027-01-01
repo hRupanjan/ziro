@@ -266,6 +266,9 @@ async def delete_thread(thread_id: str, *, checkpointer=None, store=None) -> boo
     from ziro.state.threads_index import delete_entry, fork_ancestors, fork_sources, load_index
 
     lineage = fork_ancestors(thread_id)  # read before the entry goes
+    # the entry goes BEFORE the forks are read: a fork then either landed first and is seen below, or finds
+    # the entry gone and is refused (#234)
+    existed = delete_entry(thread_id)
     if store is not None:
         from ziro.permissions.store import clear_session_grants
 
@@ -287,7 +290,6 @@ async def delete_thread(thread_id: str, *, checkpointer=None, store=None) -> boo
 
     reset_rejections(thread_id)
 
-    existed = delete_entry(thread_id)
     # a deleted ancestor's media waited for its last fork; free it once nothing points at it
     sources, known = fork_sources(), set(load_index())
     for anc in lineage:

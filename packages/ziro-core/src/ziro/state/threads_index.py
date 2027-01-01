@@ -278,6 +278,7 @@ def set_thread_llm(thread_id: str, provider: str | None, model: str | None) -> N
 
 def fork_entry(
     source: str, target: str, *, title: str | None, message_id: str, lineage: list[list[str]] | None = None,
+    require_source: bool = False,
 ) -> None:
     """Index a session fork (F44): ``target`` copies ``source``'s entry (user, flavour,
     provider/model, mode, plugin overrides) and records ``forked_from``. ``root`` is
@@ -290,6 +291,8 @@ def fork_entry(
         src = idx.get(source)
         if isinstance(src, dict):
             entry = copy.deepcopy(src)
+        elif require_source:  # deleted since the fork began: its media may be gone already (#234)
+            raise KeyError(source)
         else:
             entry = {"user": "", "agent": "", "title": "", "flavour": None}
         origin = entry.get("forked_from")

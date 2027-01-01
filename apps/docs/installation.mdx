@@ -209,6 +209,7 @@ ziro upgrade --version 0.4.0  # a certain one
 ziro upgrade --list           # what is installed
 ziro upgrade --rollback       # back to the previous version
 ziro upgrade --testpypi       # a test build, before its release
+ziro upgrade --without-extras # leave out opt-in extras
 ```
 
 The new version is built beside the old one and used only after it was checked. A failed upgrade
@@ -216,9 +217,12 @@ leaves the version you have as it was.
 
 <Accordion title="Upgrade details">
   - Ziro keeps the new version and the one before it, so going back needs no download.
-  - Your optional extras are not carried over. [Add them again](#optional-dependency-groups).
+  - Installed voice and local guardrail extras are carried into the new version. If an extra no
+    longer builds on your machine, retry with `--without-extras`. A spaCy language model already
+    installed with the guardrails is downloaded again; if that download fails, Ziro prints the
+    command to finish it after the upgrade.
   - With pipx, `uv tool` or a source checkout, `ziro upgrade` runs a plain pip upgrade in place, and
-    `--version`, `--list` and `--rollback` do not work.
+    `--version`, `--list`, `--rollback` and `--without-extras` do not work.
 
   <Visibility for="agents">
     Upgrades use uv, and download it into `~/.ziro/tools` when it is missing. uv links files from

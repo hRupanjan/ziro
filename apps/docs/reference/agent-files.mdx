@@ -237,7 +237,7 @@ Limits, all under `resources`:
 | `jobs.max_depth` | 32 | Jobs that may wait |
 | `jobs.inflight_max_depth` | 16 | Messages that may wait while a turn runs |
 | `jobs.job_recursion_limit` | 50 | Steps one job may take |
-| `jobs.result_ttl_days` | 7 | Days before a finished job is deleted |
+| `jobs.result_ttl_days` | 7 | Days before a finished job, its chat and its media are deleted. 0 keeps them |
 | `scratch.ttl_days` | 7 | Days before old temporary files are deleted |
 | `scratch.clear_on_resume` | `false` | Empty a chat's temporary files when you go back to it |
 | `scratch.max_scratch_bytes` | 256 MB | Limit per chat |

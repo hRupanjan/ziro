@@ -49,6 +49,7 @@ def run_doctor(*, extra_checks: Iterable[Callable[[], tuple[int, list[Issue]]]] 
         check_plugin_mcp,
         check_registry_default,
         check_sandbox,
+        check_scratch_root,
         dedupe,
     )
     from ziro.config_doctor.discover import discover
@@ -65,6 +66,7 @@ def run_doctor(*, extra_checks: Iterable[Callable[[], tuple[int, list[Issue]]]] 
         report.issues += check_plugin_mcp()
         report.issues += check_mcp_env()
         report.issues += check_data_location()
+        report.issues += check_scratch_root()
         report.issues += dedupe(check_sandbox(agents, files))
         for check in extra_checks:
             count, issues = check()

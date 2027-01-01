@@ -227,6 +227,19 @@ def thread_dirname(thread_id: str) -> str:
 _SCRATCH_FALLBACK: dict[str, Path] = {}  # temp dir -> this process's private fallback root
 
 
+def default_scratch_root() -> Path:
+    """``<temp>/ziro-<uid>`` (``<temp>/ziro`` on Windows), whether or not it exists or is usable."""
+    name = "ziro" if sys.platform == "win32" else f"ziro-{os.getuid()}"
+    return Path(tempfile.gettempdir()) / name
+
+
+def is_private_dir(st: os.stat_result) -> bool:
+    """A real dir (not a link) of this user with no group or other bits. POSIX only."""
+    if sys.platform == "win32":
+        return stat.S_ISDIR(st.st_mode)
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
+
+
 def scratch_root() -> Path:
     """This user's private scratch root, created on first use (#223).
 
@@ -237,20 +250,19 @@ def scratch_root() -> Path:
     Windows: ``%TEMP%`` is already per-user, so ``<temp>/ziro`` with its inherited ACL."""
     temp = tempfile.gettempdir()
     if sys.platform == "win32":
-        root = Path(temp) / "ziro"
+        root = default_scratch_root()
         root.mkdir(exist_ok=True)
         return root
     if temp in _SCRATCH_FALLBACK:
         return _SCRATCH_FALLBACK[temp]
     uid = os.getuid()
-    root = Path(temp) / f"ziro-{uid}"
+    root = default_scratch_root()
     try:
         os.mkdir(root, 0o700)
         os.chmod(root, 0o700)  # the umask may have dropped bits; never adds group/other
     except FileExistsError:
         pass
-    st = os.lstat(root)
-    if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077:
+    if is_private_dir(os.lstat(root)):
         return root
     from loguru import logger
 

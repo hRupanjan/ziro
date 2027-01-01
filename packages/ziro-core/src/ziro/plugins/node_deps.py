@@ -61,7 +61,7 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
-from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
+from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, spawning, track, untrack
 from ziro.core.rmtree import rmtree as force_rmtree
 from ziro.core.safepath import which_on_path
 from ziro.plugins.fetchers import NPM_DEFAULT_REGISTRY, npm_isolated_env
@@ -746,20 +746,21 @@ def _run_manager(
     The child runs in its own process group, so a timeout kills the whole
     tree: a bare kill would leave the grandchildren of a hung (or hostile)
     package manager running."""
-    proc = subprocess.Popen(
-        [exe, *args],
-        cwd=str(folder),
-        env=dict(env),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        start_new_session=os.name != "nt",
-        creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-    )
-    track(proc)  # a hangup or a quit kills it with the rest of the session's children
+    with spawning():
+        proc = subprocess.Popen(
+            [exe, *args],
+            cwd=str(folder),
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=os.name != "nt",
+            creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        )
+        track(proc)  # a hangup or a quit kills it with the rest of the session's children
     try:
         out, err = proc.communicate(timeout=NODE_INSTALL_TIMEOUT_S)
     except subprocess.TimeoutExpired:

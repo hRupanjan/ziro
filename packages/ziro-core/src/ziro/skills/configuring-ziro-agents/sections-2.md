@@ -162,7 +162,7 @@ Local voice needs `/capability add voice-local` once.
 | `workers`, `max_depth`, `inflight_max_depth` | `2`, `32`, `16` | Jobs at once, jobs waiting, typed lines waiting |
 | `job_recursion_limit` | `50` | Steps of one job |
 | `requeue_running_on_start` | `true` | Take up interrupted jobs again |
-| `result_ttl_days` | `7` | How long results are kept |
+| `result_ttl_days` | `7` | Finished jobs, their chat and images are deleted after this. The next `--submit` cleans up every agent's jobs, so to keep them set `resources.jobs.result_ttl_days: 0` |
 
 ## `system_info` (system_info_policy.yaml)
 

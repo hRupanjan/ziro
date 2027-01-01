@@ -57,7 +57,8 @@ def clear_thread(thread_id: str, others: Iterable[str] = ()) -> None:
 
     shortcut: unindexed threads (namespaced subagent/job ids) are not in ``others``; their legacy
     dir is only at risk if an indexed id sanitizes to the same name, or if it is named like a child of
-    ``thread_id`` (``<id>__sub__<agent>__<n>``). Drop once legacy dirs age out."""
+    ``thread_id`` (``<id>__sub__<agent>__<n>``). Drop once legacy dirs age out:
+    in the first release after 2027-03-01 (#239)."""
     root = media_root()
     shutil.rmtree(root / thread_dir(thread_id), ignore_errors=True)
     others = set(others)

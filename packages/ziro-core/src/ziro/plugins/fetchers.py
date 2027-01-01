@@ -65,7 +65,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 
 from ziro.core import winjob
 from ziro.core.cmdline import split_command
-from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
+from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, spawning, track, untrack
 from ziro.core.rmtree import rmtree as force_rmtree
 from ziro.core.safepath import UnsafePathError, check_rel_path, is_link, which_on_path
 from ziro.plugins.text import has_control, printable_ascii
@@ -345,27 +345,29 @@ def _run_bounded(
     message. The command text itself is the approved text, not a secret.
     """
     proc: subprocess.Popen[bytes] | None = None
-    try:
-        proc = subprocess.Popen(
-            argv,
-            cwd=str(cwd) if cwd is not None else None,
-            env=dict(env) if env is not None else _process_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            start_new_session=os.name != "nt",
-            # own group: killable. Windows: suspended, put in a job object, resumed, so that a child which outlives
-            # the command (and has no parent for taskkill /T to find) is still ended with it
-            creationflags=0x00000200 | winjob.CREATE_SUSPENDED if os.name == "nt" else 0,
-        )
-    except OSError:
-        proc = None
+    with spawning():
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(cwd) if cwd is not None else None,
+                env=dict(env) if env is not None else _process_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=os.name != "nt",
+                # own group: killable. Windows: suspended, put in a job object, resumed, so that a child which outlives
+                # the command (and has no parent for taskkill /T to find) is still ended with it
+                creationflags=0x00000200 | winjob.CREATE_SUSPENDED if os.name == "nt" else 0,
+            )
+        except OSError:
+            proc = None
+        if proc is not None:
+            winjob.adopt(proc.pid, resume=True, handle=winjob.process_handle(proc))  # no-op off Windows
+            track(proc)  # the session's teardown (a hangup, a quit) ends it with the rest of the children
     if proc is None:
         # Raised outside the except block: the original error never becomes
         # this exception's context.
         raise FetchError("the command could not be started")
-    winjob.adopt(proc.pid, resume=True, handle=winjob.process_handle(proc))  # no-op off Windows
-    track(proc)  # the session's teardown (a hangup, a quit) ends it with the rest of the children
     out = bytearray()
     stdout = proc.stdout
     assert stdout is not None
@@ -680,20 +682,21 @@ def run_git(
     for entry in (*GIT_PROTOCOL_CONFIG, *GIT_CONFIG_EXTRA):
         cmd += ["-c", entry]
     cmd += list(args)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=git_env(),
-        start_new_session=os.name != "nt",
-        creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-    )
-    track(proc)
+    with spawning():
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=git_env(),
+            start_new_session=os.name != "nt",
+            creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        )
+        track(proc)
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except BaseException:

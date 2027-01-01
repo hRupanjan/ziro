@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
 
 from ziro.context import env
 from ziro.core.config import load_system_info_config
@@ -199,3 +203,36 @@ def test_an_mcp_server_named_system_cannot_take_the_system_namespace():
     assert reg.source_of("system:system_info") == "local"
     assert reingest_mcp_server(reg, "system", []) == (0, 0)  # a disconnect cannot delete the built-in
     assert {d.source for d in reg.all_descriptors() if d.namespace == "system"} == {"local"}
+
+
+@pytest.mark.parametrize("version,shown", [("10.0.22631", "11"), ("10.0.19045", "10"), ("", "10")])
+def test_windows_11_reported_as_11_and_windows_10_unchanged(monkeypatch, version, shown):
+    """#235: Python 3.11 calls Windows 11 "10"; the build number tells them apart."""
+    import platform
+
+    from ziro.context import env
+    from ziro.tools import system_info
+
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "release", lambda: "10")
+    monkeypatch.setattr(platform, "version", lambda: version)
+    monkeypatch.setattr(platform, "machine", lambda: "AMD64")
+    assert system_info._os()["release"] == shown
+    assert env._platform_line() == f"windows (Windows {shown}, AMD64)"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
+def test_symlinked_home_shown_as_tilde(monkeypatch, tmp_path):
+    """#232: the shell path is under the home's real folder, HOME names a link to it."""
+    from ziro.context import env
+    from ziro.tools import system_info
+
+    (tmp_path / "real" / "bin").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    monkeypatch.setenv("HOME", str(tmp_path / "link"))
+    for shell_path in (tmp_path / "real" / "bin" / "bash", tmp_path / "link" / "bin" / "bash"):
+        monkeypatch.setattr(env, "resolve_shell", lambda cfg, p=shell_path: ("bash", str(p)))
+        assert system_info._shell(None, False) == {"interpreter": "bash", "path": str(Path("~") / "bin" / "bash")}
+    monkeypatch.setattr(env, "resolve_shell", lambda cfg: ("cmd", "cmd.exe"))  # not absolute: left as it is
+    monkeypatch.chdir(tmp_path / "real")
+    assert system_info._shell(None, False) == {"interpreter": "cmd", "path": "cmd.exe"}

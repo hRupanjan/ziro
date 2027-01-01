@@ -79,9 +79,19 @@ def resolve_shell(cfg: ShellConfig | None) -> tuple[str, str]:
         return _UNAVAILABLE
 
 
+def os_release() -> str:
+    """``platform.release()``, but Windows 11 (build 22000 and later) is ``11``: Python 3.11 says ``10``."""
+    release = platform.release()
+    if platform.system() == "Windows" and release == "10":  # a Server release is named differently
+        build = platform.version().split(".")
+        if len(build) > 2 and build[2].isdigit() and int(build[2]) >= 22000:
+            return "11"
+    return release
+
+
 def _platform_line() -> str:
     system = platform.system()
-    version = ".".join(re.findall(r"\d+", platform.release())[:2])
+    version = ".".join(re.findall(r"\d+", os_release())[:2])
     return f"{system.lower()} ({system} {version}, {platform.machine()})"
 
 

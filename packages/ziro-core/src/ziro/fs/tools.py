@@ -31,7 +31,7 @@ import pathspec
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
-from ziro.core.paths import WORKSPACE_ROOT
+from ziro.core.paths import WORKSPACE_ROOT, resolve_user_root
 from ziro.fs.models import FsConfig
 from ziro.io.media import MEDIA_KINDS, classify, describe, format_size, skill_hint
 
@@ -187,7 +187,17 @@ def _denied_component(target: Path, cfg: FsConfig) -> str | None:
         for pat in deny:
             if fnmatch.fnmatchcase(part, pat):
                 return pat
-    return None
+    return "ZIRO_HOME" if _in_user_root(target) else None
+
+
+def _in_user_root(target: Path) -> bool:
+    """``target`` is Ziro's own home, and that home sits inside the workspace: keys, trust records and
+    settings are then under the project, whatever the folder is called (#230). The patterns above match one
+    name at a time, so they cannot say this. Case is ignored: a case-insensitive disk would let it through."""
+    home = Path(str(resolve_user_root().resolve()).casefold())
+    root = Path(str(WORKSPACE_ROOT.resolve()).casefold())
+    # a home that IS the workspace, or holds it, would close the whole project
+    return home != root and home.is_relative_to(root) and Path(str(target).casefold()).is_relative_to(home)
 
 
 def _resolve(
