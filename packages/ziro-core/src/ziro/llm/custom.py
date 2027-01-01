@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ziro.core.paths import resolve_user_data_dir, resolve_user_root
 from ziro.llm.catalog import CATALOG, CatalogEntry, catalog_entry
+from ziro.llm.catalog_models import CatalogCapabilities, catalog_cache_path
 from ziro.llm.models import Connection, ProviderSpec
 from ziro.secrets import SecretStore, get_secret
 from ziro.state.env_store import persist_env, provider_env
@@ -372,6 +373,21 @@ def _loader_for(style: str) -> Callable[[], "type[LLMAdapter]"]:
 
 def _spec_for(label: str, cfg: dict) -> ProviderSpec:
     style = cfg.get("style", "openai")
+    if row := linked_entry(label):
+        source = CatalogCapabilities(
+            row,
+            base_url=cfg.get("base_url", ""),
+            key_env=row.key_env,
+            models=cfg.get("models", []),
+            context_length=cfg.get("context_length"),
+        )
+        return ProviderSpec(
+            name=label,
+            adapter_loader=_loader_for(style),
+            capabilities=source,
+            connection=CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})),
+            gate=source,
+        )
     return ProviderSpec(
         name=label,
         adapter_loader=_loader_for(style),
@@ -413,8 +429,10 @@ def sync_custom_provider(label: str) -> None:
     from ziro.llm.registry import _PROVIDERS, note_credentials_changed
 
     if label not in _BUILTIN_LABELS:
-        with contextlib.suppress(OSError):  # Windows refuses while a reader has it open
-            _model_cache_path(label).unlink()
+        caches = [_model_cache_path(label)] + ([catalog_cache_path(label)] if catalog_entry(label) else [])
+        for cache in caches:
+            with contextlib.suppress(OSError):  # Windows refuses while a reader has it open
+                cache.unlink()
         try:
             _PROVIDERS[label] = _spec_for(label, load_custom_providers()[label])
         except Exception:  # noqa: BLE001 - no entry, or a malformed one, which startup skips too
