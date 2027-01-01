@@ -1,3 +1,4 @@
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from ziro.context.render import SECTION_LEADS, context_message, escape_context, render_changes, render_full
@@ -36,3 +37,36 @@ def test_context_message_is_synthetic_and_skipped_by_scans():
     assert is_turn_start([HumanMessage("hi"), ctx]) is True
     assert is_turn_start([HumanMessage("hi"), ctx, AIMessage("yo")]) is False
     assert collect_turn_reply([HumanMessage("hi"), ctx, AIMessage("yo")]) == "yo"
+
+
+@pytest.mark.parametrize("char,shown", [("\t", "\\t"), ("\x00", "\\x00"), ("\x1b", "\\x1b"), ("\x7f", "\\x7f"),
+                                        ("\x9b", "\\x9b"), ("\n", "\\n"), ("\u2028", "\\u2028")])
+def test_escape_env_escapes_control_characters(char, shown):
+    from ziro.context.render import escape_env
+
+    assert escape_env(f"a{char}b") == f"a{shown}b"
+
+
+def test_escape_env_leaves_ordinary_text_alone():
+    from ziro.context.render import escape_env
+
+    text = r"C:\Users\Zoë\my project (1) café 日本"
+    assert escape_env(text) == text
+
+
+def test_unreadable_salt_warns_once(tmp_path, monkeypatch):
+    """#232: a salt that cannot be read or written falls back to a per-process one, and says so."""
+    from loguru import logger
+
+    from ziro.llm import adapter
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    monkeypatch.setattr(adapter, "_SALTS", {})
+    (tmp_path / adapter.CACHE_SALT_FILE).mkdir()
+    seen: list[str] = []
+    sink = logger.add(lambda message: seen.append(str(message)), level="WARNING")
+    try:
+        assert adapter._install_salt() == adapter._install_salt()
+    finally:
+        logger.remove(sink)
+    assert len(seen) == 1 and adapter.CACHE_SALT_FILE in seen[0]

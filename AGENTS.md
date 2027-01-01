@@ -1061,7 +1061,8 @@ explicitly trusted** — the security spine.
   timeout kills the tree (`core/proctree.py::kill_tree`, the one helper, shared with shell and CC hooks; it
   only signals a group the child leads and never our own). Every such child (npm/bun, git, command sources, CC hooks, monitors, the `headersHelper`) is also registered with
   `proctree.track`/`untrack`; SIGHUP/SIGTERM (`lsp/process.py`) and the front ends' teardown (`_cancel_children`) call `proctree.cancel_session()`, which kills them all and refuses new ones
-  (`track` kills a child started afterwards), and `stop_auto_update()` kills the auto-update thread's children by thread name. `install_node_deps`/`prepare_node_deps` hold a
+  (`track` kills a child started afterwards), and `stop_auto_update()` kills the auto-update thread's children by thread name. Wrap a spawn and its `track` in `proctree.spawning()`, and nothing else: a signal
+  in between is deferred and re-sent on the way out, so the child is never left behind (#177; `tests/test_proctree_spawning.py` lists the sites). `install_node_deps`/`prepare_node_deps` hold a
   cross-process per-slot lock (`locks/node-install-<hash>.lock`), so the sweep of `.node-install-*` never deletes a running install; `ensure_enabled_node_deps(stop)` ends between plugins.
   `state/fileio.file_lock` is ONE lock per lock file (a long bundle extraction blocks only its own path) and re-entrant per thread. `fetchers.download` has ONE policy: every hop goes through
   `policy_hop_refusal` (archives, url marketplaces and url bundles alike); behind `HTTPS_PROXY` it connects through the proxy by NAME after vetting the target (`NO_PROXY` is judged on the original host; a

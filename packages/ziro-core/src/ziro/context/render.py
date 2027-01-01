@@ -24,12 +24,13 @@ def escape_context(text: str) -> str:
     return re.sub(r"<(/?ziro-context)", r"&lt;\1", text, flags=re.IGNORECASE)
 
 
-# Every break str.splitlines() honours: a raw one would forge an extra ``<env>`` line.
-_LINE_BREAKS = re.compile("[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+# Every control character (C0, DEL, C1) and every break str.splitlines() honours: a raw one would
+# forge an extra ``<env>`` line or reach the model as an invisible byte.
+_CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def escape_env(text: str) -> str:
-    text = _LINE_BREAKS.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
+    text = _CONTROLS.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
     return re.sub(r"<(/?env\b)", r"&lt;\1", escape_context(text), flags=re.IGNORECASE)
 
 

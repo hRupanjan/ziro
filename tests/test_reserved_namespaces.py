@@ -260,12 +260,14 @@ def test_plugin_server_under_a_built_in_namespace_is_refused(server: str) -> Non
     assert reg.namespaces() == {"files:x"}
 
 
-def test_refused_plugin_server_does_not_say_rename_the_server() -> None:
+def test_refused_plugin_server_does_not_say_rename_the_server(monkeypatch) -> None:
     """#223: a plugin server is ``<plugin>:<server>``; the user cannot rename it."""
     from loguru import logger
 
+    from ziro.plugins import discovery
     from ziro.tools.registry import ToolRegistry
 
+    monkeypatch.setattr(discovery, "plugin_namespaces", lambda *a: {"market/fs": "fs"})
     seen: list[str] = []
     hid = logger.add(lambda m: seen.append(str(m)), level="WARNING")
     try:
@@ -312,3 +314,28 @@ def test_doctor_reports_a_plugin_registry_failure_instead_of_crashing(monkeypatc
     issues = [i for i in run_doctor().issues if i.layer == "plugin"]
     assert [(i.severity, i.path) for i in issues] == [("warning", "")]
     assert "plugins dir unreadable" in issues[0].message
+
+
+# --- a user's own server name may hold a colon (#236) -------------------------------------------------
+
+
+def test_user_server_with_colon_says_rename(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "plugin_namespaces", lambda *a: {})
+    assert _fix_for("fs:mine") == "rename the server"
+
+
+def test_plugin_server_wording_unchanged(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "plugin_namespaces", lambda *a: {"market/fs": "fs"})
+    assert _fix_for("fs:x") == ("it comes from plugin 'fs', whose name is reserved; "
+                                "disable the plugin or ask its author to rename it")
+
+
+def _fix_for(server_name: str) -> str:
+    from ziro.tools.bootstrap import _from_plugin
+    from ziro.tools.namespaces import reserved_namespace_fix
+
+    return reserved_namespace_fix(server_name, plugin=_from_plugin(server_name))

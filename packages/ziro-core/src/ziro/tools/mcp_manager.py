@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from ziro.tools.bootstrap import _reserved_namespace, reingest_mcp_server
+from ziro.tools.bootstrap import _from_plugin, _reserved_namespace, reingest_mcp_server
 from ziro.tools.mcp_client import (
     _apply_allowlist,
     _build_connection,
@@ -254,7 +254,7 @@ class McpManager:
         if _reserved_namespace(self._registry, server_name):  # #221: never started, never "connected"
             return self._mark(server_name, state="error",
                               last_error="the name is reserved for built-in tools; "
-                              + reserved_namespace_fix(server_name))
+                              + reserved_namespace_fix(server_name, plugin=_from_plugin(server_name)))
         self._mark(server_name, state="connecting")
         cfg = {**cfg, "__server_name__": server_name}  # tells the OAuth broker its cache
         timeout_s = _server_timeout(cfg)

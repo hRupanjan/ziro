@@ -28,6 +28,7 @@ UNTRUSTED = "Ignored until this project is trusted."
 DATA_PROJECT = ("Ignored; only your own ~/.ziro/settings.yaml or the ZIRO_DATA_LOCATION env var "
                 "can say where chats are saved.")
 DATA_LOCATION = "Chats are saved in your home folder (~/.ziro/projects)."
+SCRATCH_FALLBACK = "Each session uses its own temporary private folder for tmp:// files."
 
 
 def narrow_only(layer: str | None) -> str:

@@ -180,7 +180,7 @@ def _project_trust_key() -> str:
     from ziro.core.paths import find_project_root
 
     root = find_project_root()
-    return trust.config_hash(root) if root is not None and trust.is_trusted(root) else ""
+    return trust.trusted_hash(root) if root is not None else ""
 
 
 def _parent_active_ids(parent_configurable: dict) -> set[str]:

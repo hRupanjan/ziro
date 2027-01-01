@@ -14,11 +14,13 @@ import signal
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Protocol
 
 __all__ = [
-    "CREATE_NEW_PROCESS_GROUP", "cancel_session", "cancelled", "kill_all", "kill_tree", "reset_cancel", "sweep_orphans",
-    "track", "tree_pids", "untrack",
+    "CREATE_NEW_PROCESS_GROUP", "cancel_session", "cancelled", "defer_signal", "kill_all", "kill_tree", "reset_cancel",
+    "spawning", "sweep_orphans", "track", "tree_pids", "untrack", "wait_spawns",
 ]
 
 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -141,6 +143,46 @@ def kill_tree(proc: _Process) -> None:
 _TRACKED: dict[int, tuple[_Process, str]] = {}  # pid -> (process, name of the thread that started it)
 _LOCK = threading.RLock()  # re-entrant: a signal handler runs on a thread that may hold it
 _CANCELLED = threading.Event()
+_SPAWNING: dict[int, int] = {}  # thread id -> depth of spawning()
+_PENDING: dict[int, set[int]] = {}  # thread id -> signals that arrived while it was spawning
+
+
+@contextmanager
+def spawning() -> Iterator[None]:
+    """Hold while a child exists that ``track`` does not know yet (#177): wrap the spawn, the Windows
+    ``adopt`` and ``track``. A signal that arrives on this thread meanwhile is sent again on the way out."""
+    me = threading.get_ident()
+    with _LOCK:
+        _SPAWNING[me] = _SPAWNING.get(me, 0) + 1
+    try:
+        yield
+    finally:
+        with _LOCK:
+            _SPAWNING[me] -= 1
+            done = not _SPAWNING[me]
+            if done:
+                del _SPAWNING[me]
+        if done:  # only after the count is gone: a signal from here on is handled at once
+            for sig in _PENDING.pop(me, ()):
+                signal.raise_signal(sig)
+
+
+def defer_signal(sig: int) -> bool:
+    """For a signal handler: True when this thread is spawning, and ``sig`` is kept for later."""
+    me = threading.get_ident()
+    if me not in _SPAWNING:
+        return False
+    _PENDING.setdefault(me, set()).add(sig)
+    return True
+
+
+def wait_spawns(timeout: float = 1.0) -> None:
+    """Wait until no other thread is spawning, at most ``timeout``. It polls: a signal handler may have
+    interrupted the holder of any lock."""
+    me = threading.get_ident()
+    end = time.monotonic() + timeout
+    while any(t != me for t in list(_SPAWNING)) and time.monotonic() < end:
+        time.sleep(0.01)
 
 
 def _finished(proc: _Process) -> bool:
@@ -198,6 +240,7 @@ def cancelled() -> bool:
 def cancel_session() -> None:
     """The session is over: kill every registered child, and refuse to start another one."""
     _CANCELLED.set()
+    wait_spawns()  # a child being spawned right now is killed by its own ``track``
     kill_all()
 
 

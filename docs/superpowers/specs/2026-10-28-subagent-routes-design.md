@@ -175,10 +175,9 @@ wizard calls `tier_env_var` and inherits the fix.
 
 ### 4.5 Untrusted project layer
 
-An untrusted project `models.yaml` may map a tier only to a model the
-provider's `list_models` returns. Otherwise the entry is ignored with a doctor
-warning. A cloned repo cannot point a tier at an arbitrary id. If the provider
-cannot list models, untrusted tier pins are ignored.
+An untrusted project's tier pins are always ignored, a listed model included:
+checking one would fetch the model list on the project's say-so (#223). A cloned
+repo cannot point a tier at any id.
 
 ### 4.6 Validation and visibility
 
@@ -323,7 +322,7 @@ resolved model, and `chosen_by: parent | default`.
 |---|---|
 | `models.yaml` malformed | doctor error; env + defaults used; turn proceeds |
 | Override or tier for unknown provider/tier | doctor warning; entry ignored |
-| Untrusted layer widens a capability or pins an unlisted model | entry ignored; doctor warning |
+| Untrusted layer widens a capability or pins a tier | entry ignored; doctor warning |
 | Catalog fetch fails | fields fall back to `None`/fallback; routes show `?` |
 | Bad route / effort from the parent | refusal `ToolMessage` with the legal list |
 | Credential removed mid-session | route refused at spawn (fail closed) |
@@ -344,7 +343,7 @@ resolved model, and `chosen_by: parent | default`.
 - Env beats config, config beats default.
 - Project layer overrides one `provider.tier`, inherits the rest.
 - Custom label resolves through `_env_stem`; built-in env var names unchanged.
-- Untrusted project tier pin to an unlisted model is ignored.
+- Untrusted project tier pins are ignored.
 - Malformed file falls back cleanly and the doctor reports it.
 
 **Phase 3**

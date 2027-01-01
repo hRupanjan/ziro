@@ -21,7 +21,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.runnables import RunnableConfig
@@ -63,6 +63,21 @@ _WIN_BASH_CANDIDATES = (
 )
 
 
+@functools.cache
+def _wsl_has_distro() -> bool:
+    """True when WSL has a distro: ``wsl.exe`` ships with Windows even without one (#235)."""
+    try:
+        done = subprocess.run(["wsl", "-l", "-q"], capture_output=True, stdin=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0 and bool(done.stdout.replace(b"\0", b"").strip())  # the output is UTF-16
+
+
+def _is_wsl_launcher(bash: str) -> bool:
+    """``System32\\bash.exe`` and the one under ``WindowsApps`` only start WSL."""
+    return any(part.lower() in ("system32", "windowsapps") for part in PureWindowsPath(bash).parts[:-1])
+
+
 def _resolve_bash(cfg: ShellConfig) -> list[str]:
     """Return the argv PREFIX that runs a command string through bash, ``-lc`` last.
 
@@ -79,10 +94,10 @@ def _resolve_bash(cfg: ShellConfig) -> list[str]:
         if Path(p).exists():
             return [p, "-lc"]
     found = which_on_path("bash")
-    if found:
+    if found and not _is_wsl_launcher(found):
         return [found, "-lc"]
-    if shutil.which("wsl"):
-        return ["wsl", "bash", "-lc"]
+    if (found or shutil.which("wsl")) and _wsl_has_distro():
+        return [found, "-lc"] if found else ["wsl", "bash", "-lc"]
     raise RuntimeError(
         "interpreter=bash but no bash was found. Install Git for Windows or WSL, "
         "or set shell_policy.bash_path, or use interpreter=host."

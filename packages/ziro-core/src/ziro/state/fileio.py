@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 _last_stamp = ""
@@ -128,6 +128,28 @@ def _path_lock(key: str) -> _PathLock:
         return _PATH_LOCKS.setdefault(key, _PathLock())
 
 
+_DENIED_LIMIT_S = 60.0
+
+
+def _lock_windows(fd: int, locking: Callable[[int, int, int], None], mode: int) -> None:
+    """Take the ``msvcrt`` lock, waiting as long as ``flock`` does on POSIX: ``LK_LOCK`` alone gives up
+    after about 10 s and the write then ran unlocked (#234). Only contention is retried. ``EACCES`` can
+    also be a real denial, so it is waited on for a minute at most."""
+    denied_since: float | None = None
+    while True:
+        try:
+            locking(fd, mode, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EDEADLK, errno.EACCES):
+                raise
+            if exc.errno == errno.EACCES:
+                denied_since = time.monotonic() if denied_since is None else denied_since
+                if time.monotonic() - denied_since > _DENIED_LIMIT_S:
+                    raise
+        time.sleep(0.05)
+
+
 @contextlib.contextmanager
 def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
     """Hold an exclusive lock for ``path``'s read-modify-write (a thread lock
@@ -186,7 +208,7 @@ def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
                     import msvcrt
 
                     os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    _lock_windows(fd, msvcrt.locking, msvcrt.LK_LOCK)
                 else:
                     import fcntl
 

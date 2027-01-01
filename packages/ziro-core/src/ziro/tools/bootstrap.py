@@ -219,6 +219,19 @@ def _reserved_tool_names() -> frozenset[str]:
     return frozenset({SUBMIT_RESULT, *(t.name for t in make_meta_tools(ToolRegistry()))})
 
 
+def _from_plugin(server_name: str) -> bool:
+    """True for ``<plugin>:<server>`` of an installed plugin: a user's own server may hold a colon too."""
+    head, colon, _ = server_name.partition(":")
+    if not colon:
+        return False
+    from ziro.plugins.discovery import plugin_namespaces
+
+    try:
+        return head in plugin_namespaces().values()
+    except Exception:  # noqa: BLE001 - a broken plugin tree never breaks MCP setup
+        return False
+
+
 def _reserved_namespace(registry: ToolRegistry, server_name: str) -> bool:
     # Built-in namespaces are trusted-local (permissions/validate.py, plugins/tool_map.py), so an
     # MCP server under one would dodge the untrusted-content checks, shadow built-in tools and
@@ -233,7 +246,7 @@ def _reserved_namespace(registry: ToolRegistry, server_name: str) -> bool:
     from loguru import logger
 
     logger.warning("MCP server '{}' skipped: the '{}' tool namespace is reserved for built-in tools; {}",
-                   server_name, head, reserved_namespace_fix(server_name))
+                   server_name, head, reserved_namespace_fix(server_name, plugin=_from_plugin(server_name)))
     return True
 
 

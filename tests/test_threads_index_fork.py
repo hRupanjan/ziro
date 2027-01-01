@@ -77,3 +77,11 @@ async def test_auto_title_does_not_overwrite_fork_title(ws, monkeypatch):
     await thread_titles.maybe_title_thread("dst", profile, "q", "a", provider=None, model=None)  # type: ignore[arg-type]
     assert len(calls) == 1
     assert ti.load_index()["dst"]["title"] == "hello world (fork)"
+
+
+def test_fork_entry_requiring_a_source_that_is_gone_writes_nothing(ws):
+    _seed_src()
+    before = copy.deepcopy(ti.load_index())
+    with pytest.raises(KeyError):
+        ti.fork_entry("gone", "dst", title=None, message_id="m1", require_source=True)
+    assert ti.load_index() == before
