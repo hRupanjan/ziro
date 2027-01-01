@@ -133,24 +133,24 @@ def test_reflection_llm_uses_the_agents_provider(env, built):
 
 @pytest.mark.parametrize(("provider", "var"), [("openai", "OPENAI_API_KEY"), ("anthropic", "ANTHROPIC_API_KEY"),
                                                ("openrouter", "OPENROUTER_API_KEY")])
-def test_missing_provider_key_names_the_resolved_providers_variable(env, provider, var):
+def test_headless_problem_names_the_resolved_providers_variable(env, provider, var):
     from ziro.core import agent_profiles
-    from ziro.core.config import missing_provider_key
+    from ziro.core.config import headless_problem
 
-    env.setattr(agent_profiles, "get_agent_profile", lambda agent: types.SimpleNamespace(provider=provider))
-    assert missing_provider_key(None) == var
+    env.setattr(agent_profiles, "get_agent_profile", lambda agent: types.SimpleNamespace(provider=provider, model=None))
+    assert headless_problem().startswith(f"{var} is not set.")
     env.setenv(var, "k")
-    assert missing_provider_key(None) is None
+    assert headless_problem() is None
 
 
-def test_missing_provider_key_follows_the_global_default_when_the_agent_pins_none(env):
+def test_headless_problem_follows_the_global_default_when_the_agent_pins_none(env):
     from ziro.core import agent_profiles
-    from ziro.core.config import missing_provider_key
+    from ziro.core.config import headless_problem
 
-    env.setattr(agent_profiles, "get_agent_profile", lambda agent: types.SimpleNamespace(provider=None))
+    env.setattr(agent_profiles, "get_agent_profile", lambda agent: types.SimpleNamespace(provider=None, model=None))
     env.setenv("ZIRO_LLM_PROVIDER", "openai")
     env.setenv("OPENROUTER_API_KEY", "a-key-for-another-provider")
-    assert missing_provider_key(None) == "OPENAI_API_KEY"
+    assert headless_problem().startswith("OPENAI_API_KEY is not set.")
 
 
 def _run_p(env, monkeypatch_provider, capsys, calls):
@@ -163,7 +163,7 @@ def _run_p(env, monkeypatch_provider, capsys, calls):
         return {"reply": "the reply", "thread_id": "t", "agent_id": "default"}
 
     env.setattr(agent_profiles, "get_agent_profile",
-                lambda agent: types.SimpleNamespace(provider=monkeypatch_provider))
+                lambda agent: types.SimpleNamespace(provider=monkeypatch_provider, model=None))
     env.setattr(runner_mod, "print_once", fake_print_once)
     env.setattr(sys, "argv", ["ziro", "--user", "u", "-p", "hi"])
     try:
@@ -184,13 +184,13 @@ def test_p_with_no_key_names_the_resolved_providers_variable(env, capsys):
     calls: list = []
     code, out = _run_p(env, "openai", capsys, calls)
     assert code == 1 and calls == []
-    assert "OPENAI_API_KEY is not configured" in out.err and "OPENROUTER" not in out.err
+    assert "OPENAI_API_KEY is not set" in out.err and "OPENROUTER" not in out.err
 
 
 def test_p_on_openrouter_is_unchanged(env, capsys):
     calls: list = []
     code, out = _run_p(env, "openrouter", capsys, calls)
-    assert code == 1 and "OPENROUTER_API_KEY is not configured" in out.err
+    assert code == 1 and "OPENROUTER_API_KEY is not set" in out.err
     env.setenv("OPENROUTER_API_KEY", "sk-or")
     code, _ = _run_p(env, "openrouter", capsys, calls)
     assert code == 0 and len(calls) == 1

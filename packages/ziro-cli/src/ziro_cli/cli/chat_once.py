@@ -235,11 +235,10 @@ def main() -> None:
 
     # F28 headless contract (same as main.py's -p branch): a missing key fails
     # fast and clean — no wizard, no half-built engine, no raw traceback.
-    from ziro.core.config import missing_provider_key
+    from ziro.core.config import headless_problem
 
-    if key_env := missing_provider_key(args.agent):
-        print(f"error: {key_env} is not configured. Run 'ziro' "
-              "(or 'ziro setup') to set it", file=sys.stderr)
+    if problem := headless_problem(args.agent, args.thread):
+        print(f"error: {problem}", file=sys.stderr)
         raise SystemExit(1)
 
     from ziro_cli.main import _fork_session_or_exit, _install_lsp_process_hooks, _route_autoupdate_logging

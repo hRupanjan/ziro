@@ -1109,6 +1109,30 @@ class TurnRunner:
         if data is not None:
             await self._post_model_switch(data, model)
 
+    def hold_pair(self) -> None:
+        """Store the pair this thread runs on with it, so it stays when the defaults move."""
+        self.provider_override, self.model_override = self.active_provider, self.active_model or None
+        self._persist_thread_llm()
+
+    async def rebind(self) -> None:
+        """Build the adapter and the graph again after a login changed. Stores nothing."""
+        self._rebuild_graph()
+
+    async def waits_for(self) -> str | None:
+        """Why this chat cannot send now (a text for the user), or None. Front-ends ask before a
+        turn; ``run_turn`` does not. A login saved since the last turn is picked up here."""
+        if self._injected_llm is not None or self.spawn_ctx is None:
+            return None
+        from ziro.llm.custom import connection_problem, sync_custom_provider
+        from ziro.llm.registry import login_changed
+
+        provider, model = self._resolve_provider_model()
+        problem = connection_problem(provider, model, self.secret_store)
+        if problem is None and login_changed(self.spawn_ctx.llm, provider, self.secret_store):
+            sync_custom_provider(provider)
+            await self.rebind()
+        return problem
+
     async def _post_model_switch(self, pre_data: dict[str, object], requested: str) -> None:
         from ziro.hooks.model_switch import post_model_switch
 

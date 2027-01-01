@@ -24,6 +24,7 @@ from ziro.core.version import ziro_version
 from ziro.hooks.cc import _prompt_llm
 from ziro.llm.adapter import LLMAdapter
 from ziro.llm.catalog import catalog_entry, catalog_key_names
+from ziro.llm.not_connected import NotConnected
 from ziro.llm.usage_handler import reporting_copy
 from ziro.memory.models import MemoryConfig
 from ziro.usage import UsageEvent
@@ -256,11 +257,13 @@ def test_an_exported_anthropic_token_stays_here(wire: Wire, monkeypatch: pytest.
     _connect("deepseek", "deepseek-flash")
     _connect("opencode-zen", "claude-sonnet-5-5")
     for provider, model in (("deepseek", "deepseek-flash"), ("opencode-zen", "claude-sonnet-5-5")):
-        for key in ("DEEPSEEK_API_KEY", "OPENCODE_API_KEY"), ():
-            _ask(registry.build_adapter(provider, model=model))
-            assert "anthropic-token" not in str(wire.headers.raw)
-            for name in key:  # the same without a key of its own
-                monkeypatch.setenv(name, "")
+        _ask(registry.build_adapter(provider, model=model))
+        assert "anthropic-token" not in str(wire.headers.raw)
+    for name in ("DEEPSEEK_API_KEY", "OPENCODE_API_KEY"):
+        monkeypatch.setenv(name, "")
+    for provider in ("deepseek", "opencode-zen"):  # without a key of its own nothing is sent at all
+        with pytest.raises(NotConnected):
+            _ask(registry.build_adapter(provider, model="m"))
 
 
 def test_rebuilt_adapter_keeps_the_gate(wire: Wire) -> None:

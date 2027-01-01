@@ -23,7 +23,7 @@ from ziro.llm.catalog import CATALOG, CatalogEntry, catalog_entry
 from ziro.llm.catalog_models import ModelInfo, ollama_model, ollama_root
 from ziro.llm.custom import (
     ProvidersFileError, custom_providers_file, key_name_conflict, linked_entry, load_custom_providers, provider_ready,
-    remove_custom_provider, save_custom_provider, sync_custom_provider, update_custom_providers,
+    remove_custom_provider, save_custom_provider, shown_name as provider_name, sync_custom_provider, update_custom_providers,
     validate_custom_provider,
 )
 from ziro.secrets import SecretStoreError
@@ -219,6 +219,24 @@ def mark_refused(label: str) -> None:
         _REFUSED.add(key)
 
 
+def login_refused(exc: BaseException, provider: str) -> str | None:
+    """The text for a turn that failed because ``provider`` refused the saved login, else None."""
+    seen: list[BaseException] = []
+    link: BaseException | None = exc
+    while link is not None and link not in seen:
+        if getattr(link, "status_code", None) == 401:
+            break
+        seen.append(link)
+        link = link.__cause__ or link.__context__
+    else:
+        return None
+    key = provider_env(provider)["key"]
+    if not key or not (linked_entry(provider) or stored_login(key)):  # an exported key is not a saved login
+        return None
+    mark_refused(provider)
+    return f"{provider_name(provider)} refused the saved login. Run `/login {provider}`."
+
+
 # -- saving -----------------------------------------------------------------------------------------
 
 
@@ -235,12 +253,6 @@ def _file_errors() -> Iterator[None]:
         raise SignInError(str(exc)) from None
     except OSError as exc:
         raise SignInError(f"Ziro could not write in {custom_providers_file().parent} ({type(exc).__name__}).") from None
-
-
-def provider_name(label: str) -> str:
-    own = label in load_custom_providers() and label not in PROVIDER_ENV and linked_entry(label) is None
-    row = None if own else catalog_entry(label)
-    return row.name if row else label
 
 
 def blocked(entry: CatalogEntry, *, can_prompt: bool) -> str | None:
@@ -407,6 +419,8 @@ def plan_sign_out(label: str) -> SignOutPlan:
 def sign_out(plan: SignOutPlan, *, active: str | None = None) -> str:
     """Delete the key and the entries ziro wrote, and return what to tell the user. ``active`` is the
     provider of the open chat. Raises ``SignInError``; no entry is removed when the key stays."""
+    from ziro.llm.registry import note_signed_out
+
     if plan.refusal:
         raise SignInError(plan.refusal)
     who = _joined(plan.labels)  # the names come from the entries
@@ -419,6 +433,7 @@ def sign_out(plan: SignOutPlan, *, active: str | None = None) -> str:
         finally:
             for label in plan.labels:
                 sync_custom_provider(label)
+                note_signed_out(label)
         still = [label for label in plan.labels if provider_ready(label)]
         if (default := os.environ.get(DEFAULT_PROVIDER_ENV)) in plan.labels and default not in still:
             persist_env({DEFAULT_PROVIDER_ENV: ""})

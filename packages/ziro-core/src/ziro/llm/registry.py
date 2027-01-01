@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ziro.llm.models import GenParams, ProviderSpec
+from ziro.llm.catalog import catalog_entry
+from ziro.llm.models import Connection, GenParams, ProviderSpec
 from ziro.llm.providers import anthropic, openai, openrouter
 
 if TYPE_CHECKING:
@@ -38,6 +39,7 @@ class AdapterBuild:
     retry_cfg: RetryConfig | None
     secret_store: "SecretStore | None" = None  # a rebuild (more tokens, lower effort) keeps the agent's store
     on_usage: UsageListener | None = None
+    login: int = 0  # the key and address it was built with, see ``_login_id``
 
 _PROVIDERS: dict[str, ProviderSpec] = {
     "openrouter": openrouter.PROVIDER,
@@ -50,7 +52,9 @@ _PROVIDERS: dict[str, ProviderSpec] = {
 # registry.py) — the import is placed below _PROVIDERS purely so the mutation
 # happens after the dict exists, letting register_custom_providers skip a
 # label that collides with a built-in instead of shadowing one.
-from ziro.llm.custom import register_custom_providers  # noqa: E402
+from ziro.llm.custom import (  # noqa: E402
+    current_connection, needs_login, not_connected_spec, register_custom_providers,
+)
 
 register_custom_providers(_PROVIDERS)
 
@@ -67,12 +71,43 @@ def credentials_generation() -> int:
     return _credentials_generation
 
 
+_SIGN_OUTS: dict[str, int] = {}
+
+
+def note_signed_out(provider: str) -> None:
+    """Every adapter of ``provider`` that is alive in this process refuses its next call."""
+    _SIGN_OUTS[provider] = sign_outs(provider) + 1
+
+
+def sign_outs(provider: str) -> int:
+    return _SIGN_OUTS.get(provider, 0)
+
+
+def _login_id(conn: Connection) -> int:
+    return hash((conn.api_key, conn.base_url, tuple(sorted(conn.headers.items()))))
+
+
+def login_changed(adapter: object, provider: str, secret_store: "SecretStore | None" = None) -> bool:
+    """Whether ``provider``'s saved login is not the one ``adapter`` holds: it was signed in, or got
+    another key or address, after the adapter was built. Another ziro process may have done it."""
+    from ziro.llm.not_connected import NotConnectedAdapter
+
+    if isinstance(adapter, NotConnectedAdapter):
+        return True
+    build = getattr(adapter, "_ziro_build", None)
+    conn = current_connection(provider, secret_store)
+    return isinstance(build, AdapterBuild) and conn is not None and build.login != _login_id(conn)
+
+
 def get_provider(provider: str | None) -> ProviderSpec:
     """Resolve a provider descriptor. ``None`` → ``DEFAULT_PROVIDER``. Unknown
-    provider fails fast — no silent fallback to a different provider."""
+    provider fails fast — no silent fallback to a different provider. A catalog
+    provider that is not connected gets a descriptor that knows and sends nothing."""
     resolved = provider or DEFAULT_PROVIDER
     spec = _PROVIDERS.get(resolved)
     if spec is None:
+        if catalog_entry(resolved):
+            return not_connected_spec(resolved)
         raise ValueError(
             f"Unknown LLM provider '{resolved}'. Available: {sorted(_PROVIDERS)}"
         )
@@ -136,6 +171,12 @@ def build_adapter(
     ``GenParams``. The key comes from ``secret_store`` (None: the process default)."""
     spec = get_provider(provider)
     conn = spec.connection.resolve(secret_store)
+    if (not conn.api_key and needs_login(spec)) or not model:
+        from ziro.llm.not_connected import NotConnectedAdapter
+
+        # Never a client without a key: the vendor SDKs then take OPENAI_API_KEY from the
+        # environment and would send it to this provider's address.
+        return NotConnectedAdapter(spec.name, model)
     adapter_cls = spec.adapter_loader()
     gate = spec.gate
     resolved_effort = clamp_effort(
@@ -159,6 +200,10 @@ def build_adapter(
         attach_usage(getattr(adapter, client_attr), UsageHandler(
             spec.name, model, on_usage, takes_cost=spec.name == "openrouter",
         ))
+        if secret_store is None:  # a host's own store is not what the user signs out of
+            from ziro.llm.not_connected import SignOutGate
+
+            getattr(adapter, client_attr).callbacks.append(SignOutGate(spec.name))
     try:
         setattr(adapter, "_ziro_build", AdapterBuild(
             provider=spec.name,
@@ -169,6 +214,7 @@ def build_adapter(
             retry_cfg=retry_cfg,
             secret_store=secret_store,
             on_usage=on_usage,
+            login=_login_id(conn),
         ))
     except AttributeError:
         pass

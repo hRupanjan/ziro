@@ -74,25 +74,37 @@ def provider_api_key(provider: str, secret_store: "SecretStore | None" = None) -
     return get_secret(provider_env(provider)["key"], secret_store)
 
 
-def missing_provider_key(agent: str | None = None) -> str | None:
-    """What the headless run still needs: the env var name of its key, or the provider's
-    name when it is not connected. ``None`` when it is ready.
+def headless_problem(agent: str | None = None, thread_id: str | None = None, model: str | None = None) -> str | None:
+    """Why a headless run cannot send, as a text for the user. ``None`` when it can.
 
-    The key is the one of the provider the run resolves to (the agent's pin, else the
-    global default), never a hardcoded OpenRouter one. An unknown agent falls back to
-    the default provider; ``print_once`` reports the bad agent name itself."""
+    It looks at the pair the run resolves to, as ``TurnRunner`` does: the chat's stored choice,
+    then the agent's pin, then the global default. An unknown agent falls back to the default
+    provider; ``print_once`` reports the bad agent name itself."""
     from ziro.core.agent_profiles import get_agent_profile
-    from ziro.llm.custom import provider_ready
-    from ziro.state.env_store import provider_env
+    from ziro.llm.capabilities import model_owner
+    from ziro.llm.catalog import catalog_entry
+    from ziro.llm.custom import load_custom_providers, provider_ready
+    from ziro.state.env_store import PROVIDER_ENV, provider_env
+    from ziro.state.threads_index import thread_llm
 
     try:
-        provider = get_agent_profile(agent).provider
+        profile = get_agent_profile(agent)
     except ValueError:
-        provider = None
-    provider = provider or get_default_provider()
-    if provider_ready(provider):
+        profile = None
+    pinned = profile.provider if profile else None
+    stored_provider, stored_model = thread_llm(thread_id) if thread_id else (None, None)
+    provider = stored_provider or pinned or get_default_provider()
+    if chosen := model or stored_model:
+        provider = stored_provider or model_owner(chosen, provider)
+    row = catalog_entry(provider)
+    name = row.name if row else provider
+    if not provider_ready(provider):
+        if provider in PROVIDER_ENV or (row is None and provider in load_custom_providers()):
+            return (f"{provider_env(provider)['key']} is not set. Run `ziro login {provider}`, or export the key.")
+        return f"{name} is not connected. Run `ziro login {provider}`."
+    if chosen or (profile and compatible_model(profile.model, provider, pinned)) or get_default_model(provider):
         return None
-    return provider if provider_api_key(provider) else provider_env(provider)["key"]
+    return f"No model is picked for {name}. Run `ziro login {provider}`."
 
 
 def get_default_model(provider: str | None = None) -> str:
@@ -101,13 +113,15 @@ def get_default_model(provider: str | None = None) -> str:
     ``provider`` may be a built-in or a dynamic custom label (resolved via
     ``provider_env``): its entry's first model, and empty when a catalog provider has
     no model picked yet."""
-    from ziro.llm.custom import entry_model, linked_entry
+    from ziro.llm.catalog import catalog_entry
+    from ziro.llm.custom import entry_model, linked_entry, load_custom_providers
     from ziro.state.env_store import provider_env
 
     prov = provider or get_default_provider()
     if prov in PROVIDER_DEFAULT_MODEL:
         return os.getenv(provider_env(prov)["model"], PROVIDER_DEFAULT_MODEL[prov])
-    return entry_model(prov) or ("" if linked_entry(prov) else PROVIDER_DEFAULT_MODEL["openrouter"])
+    of_catalog = linked_entry(prov) or (catalog_entry(prov) and prov not in load_custom_providers())
+    return entry_model(prov) or ("" if of_catalog else PROVIDER_DEFAULT_MODEL["openrouter"])
 
 
 def compatible_model(pinned: str | None, provider: str, named_with: str | None = None) -> str:
@@ -918,9 +932,12 @@ def get_llm(
     ``OpenrouterAdapter.build()`` — this function only resolves env-fallback
     precedence (model, reasoning effort) before delegating.
     """
+    from ziro.llm.catalog import catalog_entry
     from ziro.llm.registry import build_adapter
 
-    resolved_model = model or OPENROUTER_MODEL
+    row = catalog_entry(provider or "")
+    # With no model picked, another provider's model name must not go out.
+    resolved_model = model or ("" if row and not row.builtin else OPENROUTER_MODEL)
     effort = (
         reasoning_effort if reasoning_effort is not None
         else get_reasoning_effort_default()

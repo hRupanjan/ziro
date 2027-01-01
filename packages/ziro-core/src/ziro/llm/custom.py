@@ -144,6 +144,29 @@ def entry_model(label: str) -> str:
     return next((m for m in models if isinstance(m, str) and m), "") if isinstance(models, list) else ""
 
 
+def shown_name(label: str) -> str:
+    row = catalog_entry(label)
+    own = label in load_custom_providers() and label not in _BUILTIN_LABELS and linked_entry(label) is None
+    return row.name if row and not own else label
+
+
+def not_connected_text(label: str) -> str:
+    return (f"This chat uses {shown_name(label)}, which is not connected. Run `/login {label}`, "
+            "or pick another model with `/model`.")
+
+
+def no_model_text(label: str) -> str:
+    return f"Pick a model for {shown_name(label)} with `/model`."
+
+
+def connection_problem(provider: str, model: str | None, store: SecretStore | None = None) -> str | None:
+    """Why a chat on this pair cannot send now, as a text for the user. None when it can. Reads the
+    saved login as it is now, so a sign-out in another ziro process counts too."""
+    if not provider_ready(provider, store):
+        return not_connected_text(provider)
+    return None if model else no_model_text(provider)
+
+
 def _host(base_url: object) -> str:
     try:
         return urlparse(str(base_url or "")).hostname or ""
@@ -374,6 +397,60 @@ class CustomConnection:
         if row and (row.bearer or (row.style == "anthropic" and os.environ.get("ANTHROPIC_AUTH_TOKEN"))):
             headers["Authorization"] = f"Bearer {key or NO_KEY}"
         return Connection(api_key=key, base_url=self._base_url, headers=headers)
+
+
+class _Unknown:
+    """The capabilities of a provider that is not connected: nothing is known and nothing is asked."""
+
+    def list_models(self) -> list[str]:
+        return []
+
+    def context_length(self, model: str) -> int | None:
+        return None
+
+    def max_completion_tokens(self, model: str) -> int | None:
+        return None
+
+    def supports_parameter(self, model: str, parameter: str) -> bool | None:
+        return None
+
+    def input_modalities(self, model: str) -> frozenset[str] | None:
+        return None
+
+
+class _NoLogin:
+    def resolve(self, secret_store: "SecretStore | None" = None) -> Connection:
+        return Connection(api_key="")
+
+
+def _no_adapter() -> "type[LLMAdapter]":
+    from ziro.llm.not_connected import NotConnectedAdapter
+
+    return NotConnectedAdapter
+
+
+def not_connected_spec(label: str) -> ProviderSpec:
+    return ProviderSpec(name=label, adapter_loader=_no_adapter, capabilities=_Unknown(), connection=_NoLogin(),
+                        stub=True)
+
+
+def needs_login(spec: ProviderSpec) -> bool:
+    """Whether ``spec`` cannot work without a key. A host's own provider may: its resolver decides."""
+    if spec.name == "anthropic":  # its client also takes this one from the environment
+        return not os.environ.get("ANTHROPIC_AUTH_TOKEN")
+    return spec.name in _BUILTIN_LABELS or isinstance(spec.connection, (CustomConnection, _NoLogin))
+
+
+def current_connection(label: str, store: SecretStore | None = None) -> Connection | None:
+    """The login ``label`` has now, from the file and the store, not from the live registry."""
+    from ziro.llm.registry import _PROVIDERS
+
+    if label not in _BUILTIN_LABELS:
+        cfg = load_custom_providers().get(label)
+        if not isinstance(cfg, dict):
+            return None
+        return CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})).resolve(store)
+    return _PROVIDERS[label].connection.resolve(store)
 
 
 def _loader_for(style: str) -> Callable[[], "type[LLMAdapter]"]:

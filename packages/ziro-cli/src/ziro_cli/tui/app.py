@@ -327,6 +327,7 @@ class ZiroTUI(App):
         # this flag, and the wake waits behind it (a typed line always wins).
         self._scheduled_worker: "Worker | None" = None
         self._turn_scheduled_flag = False
+        self._resume_later = False  # a cut-off turn that waits for its provider's login
         self._build_ready: bool = runner is not None
         # Fires the one-time MCP settle summary on the mcp_done False→True edge.
         # Init True so the boot-phase tick (which posts mcp_done: True) isn't an edge.
@@ -1472,6 +1473,11 @@ class ZiroTUI(App):
 
         A continued turn renders like a typed one: busy from the moment the user chooses to
         continue, streamed events, the final reply, and Ctrl+S / /stop."""
+        if problem := await self._waits():  # offered once the provider is connected, not before
+            self._say_waiting(problem)
+            self._resume_later = True
+            self._resume_ready.set()
+            return
         handle = self._begin_steer_turn()
         coro = runner.resume_pending(
             self._approve_cross, on_event=self._on_event_cross, on_continue=self._begin_turn_cross
@@ -1485,7 +1491,7 @@ class ZiroTUI(App):
                 self._report_stopped()
                 runner.reset_langfuse()
         except Exception as exc:  # surface, never wedge the UI
-            self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
+            self._report_turn_error(exc)
         finally:
             try:
                 await self._end_steer_turn(handle)
@@ -2394,6 +2400,24 @@ class ZiroTUI(App):
         if self.runner is None:  # safety — only reached when build_ready (runner set)
             return
         await self._resume_ready.wait()
+        if problem := await self._waits():
+            self._say_waiting(problem)
+            box = self.query_one(ChatInput)
+            box.value = f"{box.value}\n{text}" if box.value else text  # nothing typed is lost
+            return
+        if self._resume_later:
+            self._resume_later = False
+
+            async def _resume_first() -> None:
+                assert self.runner is not None
+                await self._resume_pending(self.runner)
+                await self._run_plain_line(text, await_turn=await_turn)
+
+            if await_turn:
+                await _resume_first()
+            else:  # the offer asks in a modal, which needs this message handler to return
+                self.run_worker(_resume_first(), group="startup", exclusive=False)
+            return
         human, _paths = self.runner.make_human(text, attach=None, outside_media=True)
         self.query_one(TranscriptLog).add_user(text)
         if await_turn:
@@ -3702,6 +3726,8 @@ class ZiroTUI(App):
                 log.write(f"[dim]{dropped_steers_notice(dropped_steers)}[/dim]")
             if replay_history:
                 await self._replay_history()  # A3: show the resumed thread's history
+            if thread_after != thread_before and (problem := await self._waits()):
+                self._say_waiting(problem)
         except ValueError as exc:  # ModelSwitchRefused carries a plugin hook's reason
             log.write(f"[red]{markup_escape(printable_ascii(str(exc)))}[/red]")
         except Exception as exc:  # noqa: BLE001 — never wedge the UI
@@ -3978,7 +4004,32 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001 — app tearing down; nothing to report to
             pass
 
+    async def _waits(self) -> str | None:
+        """Why the open chat cannot send now (its provider is signed out), or None."""
+        check = getattr(self.runner, "waits_for", None)
+        if check is None:
+            return None
+        try:
+            return await self._submit(check())
+        except Exception as exc:  # noqa: BLE001 - a chat that cannot be built again waits too
+            return str(exc)
+
+    def _say_waiting(self, problem: str) -> None:
+        self.query_one(TranscriptLog).write(f"[yellow]{markup_escape(problem)}[/yellow]")
+
+    def _report_turn_error(self, exc: Exception) -> None:
+        from ziro_cli.onboarding.login import login_refused
+
+        refused = login_refused(exc, getattr(self.runner, "active_provider", None) or "")
+        if refused:
+            self._say_waiting(refused)
+        else:
+            self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
+
     async def _drive(self, human: "HumanMessage") -> None:
+        if problem := await self._waits():  # a wake, a re-invoke or a command's turn
+            self._say_waiting(problem)
+            return
         handle = self._begin_steer_turn()
         await self._begin_turn()
         from ziro.runtime.turns import TurnBusy  # local: the turn runtime is already loaded by now
@@ -3999,7 +4050,7 @@ class ZiroTUI(App):
         except TurnBusy as exc:  # another process runs this thread: say so, keep the input usable
             self.query_one(TranscriptLog).write(f"[yellow]{markup_escape(str(exc))}[/yellow]")
         except Exception as exc:  # surface, never wedge the UI
-            self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
+            self._report_turn_error(exc)
         finally:
             try:
                 # F58: settle the turn's steers BEFORE any deferred switch: a switch
