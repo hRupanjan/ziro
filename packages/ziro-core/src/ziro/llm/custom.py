@@ -24,7 +24,7 @@ import time
 from collections.abc import Callable
 from urllib.parse import urlparse
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 from ziro.core.paths import resolve_user_data_dir, resolve_user_root
 from ziro.core.version import ziro_version
@@ -164,22 +164,19 @@ def key_name_conflict(label: str, key_env: str, base_url: str) -> str | None:
                  if other != label and name == key_env and (not host or _host(url) != host)), None)
 
 
-def commit_custom_provider(
-    *,
-    label: str,
-    style: str,
-    base_url: str,
-    api_key: str,
-    extra_headers_json: str,
-    models_csv: str,
-) -> None:
-    """Validate a user-filled "add custom provider" form, persist it, and
-    register it live in this process. Raises ``ValueError`` (message meant
-    for inline display) on any bad input — the caller (wizard screen /
-    console prompt, Task 6) shows it and lets the user retry; nothing is
-    written on a rejected form.
+class CustomProviderForm(TypedDict):
+    label: str
+    style: str
+    base_url: str
+    headers: dict[str, str]
+    models: list[str]
 
-    Shared by both entry points so validation lives in exactly one place."""
+
+def validate_custom_provider(
+    *, label: str, style: str, base_url: str, extra_headers_json: str, models_csv: str,
+) -> CustomProviderForm:
+    """The entry a user-filled "add custom provider" form describes, as ``save_custom_provider``
+    takes it. Raises ``ValueError`` (message meant for inline display) on any bad input."""
     label = label.strip()
     if not label:
         raise ValueError("label required")
@@ -202,18 +199,34 @@ def commit_custom_provider(
 
     base_url = base_url.strip()
     existing = load_custom_providers().get(label)
-    if existing is None and catalog_entry(label) is not None:
+    if catalog_entry(label) is not None and (existing is None or linked_entry(label)):
         raise ValueError(f"'{label}' is in the provider list. Pick it there, or use another name.")
     if existing is None or _host(existing.get("base_url")) != _host(base_url):
         key_env = provider_env(label)["key"]
         if other := key_name_conflict(label, key_env, base_url):
             raise ValueError(f"'{other}' already uses {key_env} on another address. Use another name.")
+    return {"label": label, "style": style, "base_url": base_url, "headers": headers, "models": models}
 
-    save_custom_provider(label, style=style, base_url=base_url, headers=headers, models=models)
-    env = provider_env(label)
-    persist_env({env["key"]: api_key, env["model"]: models[0]})
 
-    sync_custom_provider(label)
+def commit_custom_provider(
+    *,
+    label: str,
+    style: str,
+    base_url: str,
+    api_key: str,
+    extra_headers_json: str,
+    models_csv: str,
+) -> None:
+    """Validate a user-filled "add custom provider" form, persist it, and
+    register it live in this process. Raises ``ValueError`` on any bad input
+    (see ``validate_custom_provider``); nothing is written on a rejected form."""
+    form = validate_custom_provider(label=label, style=style, base_url=base_url,
+                                    extra_headers_json=extra_headers_json, models_csv=models_csv)
+    save_custom_provider(**form)
+    env = provider_env(form["label"])
+    persist_env({env["key"]: api_key, env["model"]: form["models"][0]})
+
+    sync_custom_provider(form["label"])
 
 
 def _model_cache_path(label: str) -> Path:

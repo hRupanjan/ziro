@@ -463,6 +463,14 @@ def credential_source(name: str) -> Credential | None:
     return _find(name)[1]
 
 
+def stored_login(name: str) -> str:
+    """The value this home or one of its sources holds for ``name``, whatever the environment exports.
+    Also for a provider that is not connected yet, whose key ``get_secret`` reads from the environment first."""
+    from ziro.state.env_store import home_env_value
+
+    return _from_sources(name)[0] or home_env_value(name)
+
+
 class CliSecretStore:
     """What the CLI hands core. A provider key: each ``ZIRO_SECRET_STORES`` source in order, then the
     home's ``.env``, then the process env, so a login stored in this home wins over an exported key
