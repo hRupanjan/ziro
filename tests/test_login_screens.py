@@ -508,3 +508,31 @@ async def test_key_hint_back_click_never_submits_the_key() -> None:
         await pilot.pause()
         assert app.screen is app.providers and not key.value
         assert not provider_ready("deepseek")
+
+
+@pytest.mark.parametrize("signing_in", [False, True])
+@pytest.mark.parametrize(("typed", "keys", "expected"), [
+    ("gpt", ["down", "enter"], "gpt-5"),
+    ("gpt-5", ["enter"], "gpt-5"),
+    ("custom", ["enter"], "custom"),
+    ("gpt", ["ctrl+y"], "gpt"),
+])
+async def test_picker_enter(signing_in: bool, typed: str, keys: list[str], expected: str) -> None:
+    app = App[None]()
+    result: list[str | None] = []
+    async with app.run_test() as pilot:
+        await app.push_screen(ModelPickerModal(provider="openai", models=["gpt-5-mini", "gpt-5", "gpt-4"],
+                                              login=signing_in), result.append)
+        await pilot.press(*typed, *keys)
+        assert result == [expected]
+
+
+async def test_ollama_picker_requires_an_installed_model() -> None:
+    app = App[None]()
+    result: list[str | None] = []
+    async with app.run_test() as pilot:
+        await app.push_screen(ModelPickerModal(provider="ollama", models=["qwen"], notes={}, login=True), result.append)
+        await pilot.press(*"unknown", "ctrl+y", "enter")
+        assert result == []
+        await pilot.press("ctrl+u", *"qw", "enter")
+        assert result == ["qwen"]

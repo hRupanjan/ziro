@@ -369,7 +369,7 @@ class FilterInput(Input):
 class ModelPickerModal(ModalScreen[str | None]):
     """Filter the provider's list or enter a model id. Ollama requires an installed model."""
 
-    BINDINGS = [("escape", "dismiss", "Cancel")]
+    BINDINGS = [("escape", "dismiss", "Cancel"), ("ctrl+y", "use_typed", "Use typed model")]
     DEFAULT_CSS = """
     ModelPickerModal { align: center middle; }
     ModelPickerModal #model-box { width: 70; max-width: 96%; height: auto; max-height: 100%;
@@ -429,25 +429,39 @@ class ModelPickerModal(ModalScreen[str | None]):
             return
         ol = self.query_one(OptionList)
         ol.clear_options()
-        needle = filt.strip().lower()
+        value = filt.strip()
+        needle = value.lower()
         shown = [model for model in self._all_models if needle in model.lower()][:200]
+        if value in self._all_models and value not in shown:
+            shown[-1] = value
         ol.add_options(Option(m + (self._notes or {}).get(m, ""), id=m) for m in shown)
+        hint = "↑↓ pick · Enter apply · Esc cancel"
         if shown:
-            ol.highlighted = shown.index(self._current) if self._current in shown else 0
+            preferred = value if value in shown else self._current
+            ol.highlighted = shown.index(preferred) if preferred in shown else 0
             ol.scroll_to_highlight()
-        self.query_one("#model-hint", Static).update("↑↓ pick · Enter apply · Esc cancel")
+            if value and value not in shown and self._notes is None:
+                hint += " · Ctrl+Y use typed id"
+        self.query_one("#model-hint", Static).update(hint)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         self._refresh_options(event.value)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        from ziro_cli.onboarding.login import usable_model
-
         value = event.value.strip()
         ol = self.query_one(OptionList)
-        if ol.highlighted is not None and (not value or self._notes is not None or self._login):
+        if self._all_models is not None and value in self._all_models:
+            self.dismiss(value)
+        elif ol.highlighted is not None:
             ol.action_select()
-        elif self._notes is None and usable_model(value):
+        else:
+            self.action_use_typed()
+
+    def action_use_typed(self) -> None:
+        from ziro_cli.onboarding.login import usable_model
+
+        value = self.query_one(Input).value.strip()
+        if self._notes is None and usable_model(value):
             self.dismiss(value)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
