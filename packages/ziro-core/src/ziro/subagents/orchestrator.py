@@ -163,7 +163,7 @@ class SpawnContext:
 # rights or a different failover candidate compile distinctly. The key also holds
 # the project's trust state, which decides the project files a compile reads.
 _GRAPH_CACHE: OrderedDict[
-    tuple[str, str, str | None, str, str | None, int, str, bool, str, str, str, bool, int, int, int],
+    tuple[str, str, str | None, str, str | None, int, str, bool, str, str, str, bool, int, int, int, int],
     tuple[object, "SubagentLibrary | None", "SecretStore | None", "UsageListener | None"],
 ] = OrderedDict()
 _GRAPH_CACHE_MAX = 64
@@ -313,6 +313,7 @@ def get_child_graph(
     would behave differently."""
     from ziro.compaction.window import resolve_output_budget
     from ziro.core.config import get_llm
+    from ziro.llm.registry import credentials_generation
 
     profile = _child_profile(agent_id, subagents)
     if trusted is not None and isinstance(profile, AgentProfile):
@@ -341,12 +342,14 @@ def get_child_graph(
     key = (agent_id, fp, provider, model, reasoning_effort, token, version, agent_shell, _project_trust_key(),
            _digest(child_hooks.model_dump_json() if child_hooks is not None else ""),
            _digest(repr(plugin_gate), sorted(active_ids) if active_ids is not None else None), headless,
-           id(code_hooks), id(secret_store), id(on_usage))
+           id(code_hooks), id(secret_store), id(on_usage),  # two tenants' stores never share a compiled child
+           credentials_generation())  # stays last: a graph built on an old key or address is dropped below
     if key in _GRAPH_CACHE:
         _GRAPH_CACHE.move_to_end(key)
         return _GRAPH_CACHE[key][0]
     for cached_key in list(_GRAPH_CACHE):
-        if cached_key[0] == agent_id and cached_key[5] == token and cached_key[6] != version:
+        if cached_key[-1] != key[-1] or (
+                cached_key[0] == agent_id and cached_key[5] == token and cached_key[6] != version):
             del _GRAPH_CACHE[cached_key]
     if key not in _GRAPH_CACHE:
         child_registry = registry.view(allowed)

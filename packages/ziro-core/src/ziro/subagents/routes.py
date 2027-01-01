@@ -46,21 +46,19 @@ class Refusal:
 
 
 def credentialed_instances(store: SecretStore | None = None) -> list[str]:
-    """Built-ins whose key is set now (``PROVIDER_ENV`` order), then custom
-    labels whose key is set now, sorted. Only the current home's env and
-    providers file are read. A label containing ``:`` cannot be routed and is
-    left out."""
-    from ziro.core.config import provider_api_key
-    from ziro.llm.custom import load_custom_providers
+    """Built-ins that are ready now (``PROVIDER_ENV`` order), then custom labels
+    that are ready now, sorted. Only the current home's env and providers file are
+    read. A label containing ``:`` cannot be routed and is left out, and so is a
+    catalog provider with no model picked yet."""
+    from ziro.llm.custom import entry_model, linked_entry, provider_ready
     from ziro.llm.registry import available_providers
 
     names = available_providers()
-    builtins = [p for p in PROVIDER_ENV if p in names and provider_api_key(p, store)]
-    # The registry is filled at import; a label not in this home's file belongs to another home.
-    on_file = load_custom_providers()
+    builtins = [p for p in PROVIDER_ENV if p in names and provider_ready(p, store)]
     custom = sorted(
         p for p in names
-        if p not in PROVIDER_ENV and p in on_file and ":" not in p and provider_api_key(p, store)
+        if p not in PROVIDER_ENV and ":" not in p and provider_ready(p, store)
+        and (linked_entry(p) is None or entry_model(p))
     )
     return builtins + custom
 
