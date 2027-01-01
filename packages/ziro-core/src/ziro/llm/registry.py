@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from ziro.core.retry import RetryConfig
     from ziro.llm.adapter import LLMAdapter
     from ziro.secrets import SecretStore
+    from ziro.usage import UsageListener
 
 DEFAULT_PROVIDER = "openrouter"
 EFFORT_ORDER: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
@@ -36,6 +37,7 @@ class AdapterBuild:
     temperature: float | None
     retry_cfg: RetryConfig | None
     secret_store: "SecretStore | None" = None  # a rebuild (more tokens, lower effort) keeps the agent's store
+    on_usage: UsageListener | None = None
 
 _PROVIDERS: dict[str, ProviderSpec] = {
     "openrouter": openrouter.PROVIDER,
@@ -115,6 +117,7 @@ def build_adapter(
     temperature: float | None = None,
     retry_cfg: RetryConfig | None = None,
     secret_store: "SecretStore | None" = None,
+    on_usage: UsageListener | None = None,
 ) -> LLMAdapter:
     """Build the adapter for ``provider`` — resolve its connection from the
     provider's own resolver, then hand the adapter a clean ``Connection`` +
@@ -136,6 +139,12 @@ def build_adapter(
     adapter = adapter_cls.build(
         model=model, connection=conn, params=params, retry_cfg=retry_cfg
     )
+    if client_attr := getattr(adapter, "client_attr", ""):
+        from ziro.llm.usage_handler import UsageHandler, attach_usage
+
+        attach_usage(getattr(adapter, client_attr), UsageHandler(
+            spec.name, model, on_usage, takes_cost=spec.name == "openrouter",
+        ))
     try:
         setattr(adapter, "_ziro_build", AdapterBuild(
             provider=spec.name,
@@ -145,6 +154,7 @@ def build_adapter(
             temperature=temperature,
             retry_cfg=retry_cfg,
             secret_store=secret_store,
+            on_usage=on_usage,
         ))
     except AttributeError:
         pass
@@ -175,6 +185,7 @@ def raise_max_tokens_adapter(adapter: LLMAdapter) -> LLMAdapter | None:
         temperature=build.temperature,
         retry_cfg=build.retry_cfg,
         secret_store=build.secret_store,
+        on_usage=build.on_usage,
     )
 
 
@@ -210,6 +221,7 @@ def lower_effort_adapter(adapter: LLMAdapter, thread: str | None = None) -> LLMA
             temperature=build.temperature,
             retry_cfg=build.retry_cfg,
             secret_store=build.secret_store,
+            on_usage=build.on_usage,
         )
     return build_adapter(
         build.provider,
@@ -219,4 +231,5 @@ def lower_effort_adapter(adapter: LLMAdapter, thread: str | None = None) -> LLMA
         temperature=build.temperature,
         retry_cfg=build.retry_cfg,
         secret_store=build.secret_store,
+        on_usage=build.on_usage,
     )

@@ -40,6 +40,9 @@ def mark_messages(messages: Sequence[BaseMessage], ttl: CacheTtl, system_only: b
 
 
 class AnthropicAdapter(LLMAdapter):
+    client_attr = "_chat_client"
+    provider_name = "anthropic"
+
     @classmethod
     def supported_efforts(cls, model: str) -> frozenset[str]:
         return frozenset({"off", "low", "medium", "high", "xhigh", "max"})
