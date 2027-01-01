@@ -714,6 +714,16 @@ def overridden_keys() -> list[tuple[str, str]]:
     return [(label, key) for label, _, key, _ in _overridden("exported")]
 
 
+def exported_key_advice(label: str, *, retry: bool = False) -> str:
+    """Signing out removes a linked entry, so the exported key alone cannot reconnect it."""
+    from ziro.llm.custom import linked_entry
+
+    logout = f"`ziro logout {label}`"
+    if linked_entry(label):
+        return f"To use the exported key, run {logout}, then `ziro login {label} --use-exported`."
+    return f"Run {logout} first." if retry else f"To use the exported key, run {logout}."
+
+
 def key_override_notice() -> tuple[str, list[str]] | None:
     """The one-time text of the TUI and the REPL for the providers in ``overridden_keys`` that were
     not shown yet, and their labels (``ui_prefs.mark_key_notices_shown`` once it is on screen)."""
@@ -724,9 +734,9 @@ def key_override_notice() -> tuple[str, list[str]] | None:
     for label, name, key, used in _overridden("exported"):
         if label in shown:
             continue
-        undo = "remove it there" if used.source not in ("", "file") else f"run `ziro logout {label}`"
-        lines.append(f"{name}: ziro now uses {_login_text(used)}, not the exported `{key}`. "
-                     f"To use the exported key, {undo}.")
+        advice = (exported_key_advice(label) if used.source in ("", "file")
+                  else "To use the exported key, remove it there.")
+        lines.append(f"{name}: ziro now uses {_login_text(used)}, not the exported `{key}`. {advice}")
         labels.append(label)
     return ("\n".join(lines), labels) if lines else None
 
