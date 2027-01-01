@@ -13,8 +13,6 @@ updated when they do. For what has already shipped, see the
   OpenRouter, and stop tool-list changes from invalidating the cache.
   [#208](https://github.com/hRupanjan/ziro/issues/208),
   [#209](https://github.com/hRupanjan/ziro/issues/209)
-- **Windows in CI.** Run the test suite on Windows for every pull request.
-  [#175](https://github.com/hRupanjan/ziro/issues/175)
 - **An easier sandbox.** The `srt` sandbox for Linux and macOS works today.
   Next come simpler setup and running more than shell commands inside it.
   Native backends follow later.
@@ -22,6 +20,10 @@ updated when they do. For what has already shipped, see the
 
 ## Next
 
+- **Provider login.** Choose a provider such as Ollama, DeepSeek or OpenCode
+  Zen/Go from a list and sign in, instead of typing addresses and keys into a
+  settings page.
+  [#331](https://github.com/hRupanjan/ziro/issues/331)
 - **Local guardrails that are quick to set up** and fast enough to leave on.
   [#297](https://github.com/hRupanjan/ziro/issues/297)
 - **Subagent steering.** Redirect a background subagent while it runs.
