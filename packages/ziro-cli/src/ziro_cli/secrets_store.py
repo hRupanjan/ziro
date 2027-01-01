@@ -1,8 +1,9 @@
 """The ziro CLI's secret store (F57): how the CLI, as a host, fetches the values core asks for.
 
 Core (``ziro.secrets``) only knows env names and the ``SecretStore`` protocol. This module is the
-CLI's answer to "where do values come from": ``CliSecretStore`` reads the process env, then each
-source named in ``ZIRO_SECRET_STORES`` (comma-separated, default ``file``). ``file`` is the home's
+CLI's answer to "where do values come from": ``CliSecretStore`` reads each source named in
+``ZIRO_SECRET_STORES`` (comma-separated, default ``file``), then the home's ``.env``, then the process
+env for a provider key (F61), and the process env first for any other name. ``file`` is the home's
 ``EncryptedFileStore``; any other name is a ``ziro.secret_stores`` entry point whose value is a
 factory ``(home: Path) -> SecretStore``, so an AWS Secrets Manager or Vault adapter ships as its
 own package. Writes go to the file store. ``install()`` makes it the process default, and
@@ -28,8 +29,9 @@ import re
 import secrets as _random
 import sys
 import threading
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from loguru import logger
 
@@ -70,6 +72,7 @@ KEY_SOURCE_ENV = "ZIRO_SECRETS_KEY_SOURCE"  # keyring (default) | passphrase | e
 PASSPHRASE_ENV = "ZIRO_SECRETS_PASSPHRASE"
 SALT_FILE = "secrets.salt"
 _passphrase = ""  # moved here from PASSPHRASE_ENV, or typed once
+_passphrase_asked = False
 
 
 def key_source() -> str:
@@ -78,8 +81,10 @@ def key_source() -> str:
 
 def _passphrase_key(home: Path, *, create: bool) -> bytes:
     """scrypt over a per-home salt. The passphrase comes from ``ZIRO_SECRETS_PASSPHRASE`` (moved out of
-    the environment at startup) or a hidden prompt, asked once per process."""
-    global _passphrase
+    the environment at startup) or a hidden prompt, asked once per process. Only a read on the main
+    thread before a front-end runs may ask: later, the prompt would freeze the TUI."""
+    global _passphrase, _passphrase_asked
+    import asyncio
     import getpass
     import hashlib
 
@@ -97,6 +102,11 @@ def _passphrase_key(home: Path, *, create: bool) -> bytes:
     if not _passphrase:
         if not sys.stdin.isatty():
             raise SecretStoreError(f"{KEY_SOURCE_ENV}=passphrase needs {PASSPHRASE_ENV} or a terminal to ask on")
+        if not create:
+            if (_passphrase_asked or threading.current_thread() is not threading.main_thread()
+                    or asyncio._get_running_loop() is not None):
+                raise SecretStoreError("the passphrase for this home was not entered")
+            _passphrase_asked = True
         _passphrase = getpass.getpass(f"Passphrase for the ziro secrets in {home}: ")
         if not _passphrase:
             raise SecretStoreError("no passphrase given")
@@ -313,7 +323,7 @@ def default_store() -> EncryptedFileStore:
 
 
 def source_names() -> list[str]:
-    """The sources ``get_secret`` reads after the process env, in order (``ZIRO_SECRET_STORES``)."""
+    """The sources ``get_secret`` reads, in order (``ZIRO_SECRET_STORES``)."""
     names = [n.strip() for n in os.environ.get(STORES_ENV, "").split(",") if n.strip()]
     return list(dict.fromkeys(names)) or ["file"]
 
@@ -347,41 +357,119 @@ def load_source(name: str) -> SecretStore:
     return cached
 
 
-def _read(source: str, store: SecretStore, name: str) -> str:
-    try:
-        return store.get(name) or ""
-    except Exception as exc:  # noqa: BLE001
-        # only our own store's messages are known to carry no value; a third-party one logs its type
-        detail = str(exc) if isinstance(exc, SecretStoreError) and isinstance(store, EncryptedFileStore) \
-            else type(exc).__name__
-        logger.warning("secret {} unreadable from {}: {}", name, source, detail)
-    return ""
+def _warn_once(key: str, text: str, *args: object) -> None:
+    """A source that fails does so on every client build: one line per home and problem."""
+    from ziro.core.paths import resolve_user_root
+
+    if (key, resolve_user_root()) not in _WARNED:
+        _WARNED.add((key, resolve_user_root()))
+        logger.warning(text, *args)
+
+
+@dataclass(frozen=True)
+class Credential:
+    """Where the value of a name comes from. ``source`` is the name in ``ZIRO_SECRET_STORES``."""
+
+    kind: Literal["stored", "home", "project", "exported"]
+    source: str = ""
+
+
+def _from_sources(name: str) -> tuple[str, str, str]:
+    """The value of ``name``, the source that holds it, and why one before it could not be read."""
+    problem = ""
+    for source in source_names():
+        try:
+            loaded = load_source(source)
+        except SecretStoreError as exc:  # load_source's own messages: no value in them
+            _warn_once(source, "secret source {} skipped: {}", source, exc)
+            problem = problem or f"`{source}` ({exc})"
+            continue
+        try:
+            value = loaded.get(name) or ""
+        except Exception as exc:  # noqa: BLE001
+            # only our own store's messages are known to carry no value; a third-party one logs its type
+            detail = str(exc) if isinstance(exc, SecretStoreError) and isinstance(loaded, EncryptedFileStore) \
+                else type(exc).__name__
+            _warn_once(f"{source}/{name}/{detail}", "secret {} unreadable from {}: {}", name, source, detail)
+            problem = problem or f"`{source}` ({detail})"
+            continue
+        if value:
+            return value, source, problem
+    return "", "", problem
+
+
+_FALLBACKS: dict[tuple[Path, str], str] = {}  # (home, key name) -> what the user must read
+_FALLBACKS_SHOWN: set[tuple[Path, str]] = set()
+
+
+def _providers() -> list[tuple[str, str, str]]:
+    """``(label, the name the user knows, key name)`` of every provider with a key."""
+    from ziro.llm.catalog import catalog_entry
+    from ziro.llm.custom import linked_entry, load_custom_providers
+    from ziro.state.env_store import PROVIDER_ENV, provider_env
+
+    out = []
+    for label in (*PROVIDER_ENV, *load_custom_providers()):
+        row = catalog_entry(label) if label in PROVIDER_ENV else linked_entry(label)
+        if key := provider_env(label)["key"]:
+            out.append((label, row.name if row else label, key))
+    return out
+
+
+def _note_fallback(name: str, problem: str, kind: str) -> None:
+    """Another account may pay now: log it, and keep the text for the front-end to show
+    (``take_fallback_notices``). Never printed here, keys are read on the graph thread."""
+    who = " and ".join(shown for _, shown, key in _providers() if key == name)
+    used = f"the exported `{name}`" if kind == "exported" else f"`{name}` from the project's `.env`"
+    text = f"{who}: ziro could not read the stored login from {problem}, so it uses {used}."
+    key = (default_store().home, name)
+    if _FALLBACKS.get(key) != text:
+        _FALLBACKS_SHOWN.discard(key)
+        _FALLBACKS[key] = text  # before the log line: the log patcher reads the keys again
+        logger.warning("{}", text)
+
+
+def take_fallback_notices() -> list[str]:
+    """The stored logins that could not be read while another key was used, each one once."""
+    home = default_store().home
+    new = [(key, text) for key, text in list(_FALLBACKS.items()) if key[0] == home and key not in _FALLBACKS_SHOWN]
+    _FALLBACKS_SHOWN.update(key for key, _ in new)
+    return [text for _, text in new]
+
+
+def _find(name: str) -> tuple[str, Credential | None]:
+    from ziro.state.env_store import env_origin, home_env_value, provider_key_names
+
+    in_env = os.environ.get(name) or ""
+    is_provider_key = name in provider_key_names()
+    if in_env and not is_provider_key:
+        return in_env, Credential(env_origin(name) or "exported")
+    value, source, problem = _from_sources(name)
+    found = Credential("stored", source) if value else None
+    if not value and is_provider_key and (value := home_env_value(name)):
+        found = Credential("home")
+    if not value and in_env:
+        value, found = in_env, Credential(env_origin(name) or "exported")
+        if problem and found.kind != "home":
+            _note_fallback(name, problem, found.kind)
+            return value, found
+    _FALLBACKS.pop((default_store().home, name), None)
+    return value, found
+
+
+def credential_source(name: str) -> Credential | None:
+    """Which place gives ziro the value of ``name`` now, None when nothing does."""
+    return _find(name)[1]
 
 
 class CliSecretStore:
-    """What the CLI hands core: the process env, then each ``ZIRO_SECRET_STORES`` source in order.
-    The home is read on every call (``ZIRO_HOME`` can change in tests). Writes go to the home's
-    encrypted file store."""
+    """What the CLI hands core. A provider key: each ``ZIRO_SECRET_STORES`` source in order, then the
+    home's ``.env``, then the process env, so a login stored in this home wins over an exported key
+    (F61). Any other name: the process env, then the sources. The home is read on every call
+    (``ZIRO_HOME`` can change in tests). Writes go to the home's encrypted file store."""
 
     def get(self, name: str) -> str | None:
-        value = os.environ.get(name)
-        if value:
-            return value
-        from ziro.core.paths import resolve_user_root
-
-        for source in source_names():
-            try:
-                loaded = load_source(source)
-            except SecretStoreError as exc:  # load_source's own messages: no value in them
-                key = (source, resolve_user_root())
-                if key not in _WARNED:  # once per source and home, not on every client build
-                    _WARNED.add(key)
-                    logger.warning("secret source {} skipped: {}", source, exc)
-                continue
-            value = _read(source, loaded, name)
-            if value:
-                return value
-        return None
+        return _find(name)[0] or None
 
     def names(self) -> list[str]:
         return default_store().names()
