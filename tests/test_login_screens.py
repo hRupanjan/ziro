@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -250,8 +251,19 @@ async def test_custom_form_clears_both_secrets() -> None:
 
 
 async def test_key_page_opens_only_on_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    import webbrowser
+
     pages: list[str] = []
-    monkeypatch.setattr("webbrowser.open", pages.append)
+    monkeypatch.setenv("DISPLAY", ":1")
+    monkeypatch.delenv("MCP_OAUTH_FORCE_HEADLESS", raising=False)
+    browser = webbrowser.BackgroundBrowser("firefox")
+
+    def record(url: str) -> bool:
+        pages.append(url)
+        return True
+
+    monkeypatch.setattr(browser, "open", record)
+    monkeypatch.setattr(webbrowser, "get", lambda: browser)
     app = Host(ProviderListScreen(start="deepseek"))
     async with app.run_test() as pilot:
         await until(pilot, lambda: isinstance(app.screen, KeyScreen))
@@ -607,3 +619,44 @@ async def test_exit_setup_with_an_existing_default_does_not_force_setup_again() 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
     assert Step.WIZARD not in compute_steps(state)
     assert provider_ready("openrouter") and provider_ready("deepseek")
+
+
+@pytest.mark.parametrize("display", [False, True])
+async def test_key_page_never_opens_a_console_browser(display: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    import webbrowser
+
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setenv("DISPLAY", ":1" if display else "")
+    calls: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", calls.append)
+    monkeypatch.delenv("MCP_OAUTH_FORCE_HEADLESS", raising=False)
+    browser = webbrowser.GenericBrowser("lynx") if display else webbrowser.BackgroundBrowser("firefox")
+    if not display and os.name == "nt":
+        monkeypatch.setenv("MCP_OAUTH_FORCE_HEADLESS", "1")
+    monkeypatch.setattr(browser, "open", calls.append)
+    monkeypatch.setattr(webbrowser, "get", lambda: browser)
+    app = Host(ProviderListScreen(start="deepseek"))
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: isinstance(app.screen, KeyScreen))
+        await pilot.press("o")
+        await until(pilot, lambda: "another computer" in status(app))
+        assert not calls
+        await pilot.press("escape")
+
+
+async def test_chat_switch_succeeds_but_default_save_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_tui import _FakeRunner, _transcript_text
+    from ziro_cli.tui.app import ZiroTUI
+
+    def fail(provider: str, model: str) -> None:
+        raise login.SignInError("Cannot write settings.")
+
+    monkeypatch.setattr(login, "save_default_pair", fail)
+    runner = _FakeRunner(active_provider="openai")
+    app = ZiroTUI(runner)  # type: ignore[arg-type]
+    async with app.run_test(size=(110, 24)) as pilot:
+        await pilot.pause()
+        app._apply_login(("deepseek", "one"), None)
+        await app.workers.wait_for_complete()
+        assert (runner.active_provider, runner.active_model) == ("deepseek", "one")
+        assert "This chat uses DeepSeek with one. It is not the default: Cannot write settings." in _transcript_text(app)

@@ -3666,7 +3666,10 @@ class ZiroTUI(App):
                         runner.keep_pair()
                         await runner.rebind()
                         raise
-                    await asyncio.to_thread(login.save_default_pair, provider, model)
+                    try:
+                        await asyncio.to_thread(login.save_default_pair, provider, model)
+                    except login.SignInError as exc:
+                        console.print(f"[yellow]{markup_escape(login.default_save_error(provider, model, exc))}[/yellow]")
                 else:
                     if not plan or runner.active_provider not in plan.labels:
                         runner.keep_pair()

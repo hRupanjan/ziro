@@ -334,6 +334,23 @@ class _Secret(Input):
         self.value = ""
 
 
+def _open_key_page(url: str) -> bool:
+    from ziro.tools.oauth import _can_open_browser
+
+    if not _can_open_browser():
+        return False
+    try:
+        # webbrowser.open falls back to other controllers, including terminal browsers.
+        browser = webbrowser.get()
+        if type(browser) is webbrowser.GenericBrowser or isinstance(browser, webbrowser.Elinks):
+            return False
+        if getattr(browser, "basename", "") in {"www-browser", "links", "links2", "elinks", "lynx", "w3m"}:
+            return False
+        return browser.open(url)
+    except (OSError, webbrowser.Error):
+        return False
+
+
 class KeyScreen(LoginModal[bool]):
     BINDINGS = [("escape", "back", "Back")]
 
@@ -367,7 +384,11 @@ class KeyScreen(LoginModal[bool]):
     @on(Click, "#key-url")
     def action_open_page(self) -> None:
         if self.entry:
-            self.run_worker(asyncio.to_thread(webbrowser.open, self.entry.key_url))
+            self.run_worker(self._open_page(self.entry.key_url))
+
+    async def _open_page(self, url: str) -> None:
+        if not await asyncio.to_thread(_open_key_page, url) and self.is_current:
+            self.query_one("#login-status", Static).update("Open this address on another computer.")
 
     def on_unmount(self) -> None:
         self._cancelled = True

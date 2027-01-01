@@ -324,6 +324,10 @@ def usable_model(name: str) -> bool:
         stream=io.StringIO(f"M={name}\n")) == {"M": name}
 
 
+def default_save_error(label: str, model: str, error: SignInError) -> str:
+    return f"This chat uses {provider_name(label)} with {model}. It is not the default: {error}"
+
+
 def save_default_pair(label: str, model: str) -> None:
     """Make a picked model the default for new chats: first in its entry, then the two settings.
     Raises ``SignInError``."""
