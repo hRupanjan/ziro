@@ -39,7 +39,7 @@ agent may set something else in its own file. The name in brackets is the old sp
 | `max_active` | `20` | Tools loaded at once, the oldest goes first |
 | `recursion_limit` | `null` | Steps in one turn, about two per tool round. Unset: 80 |
 | `soft_tool_round_budget` | `null` | After this many rounds the agent is told to finish |
-| `hard_tool_round_budget` | `null` | After this many rounds it gets no more tools |
+| `hard_tool_round_budget` | `null` | After this many rounds it can call no more tools |
 
 ## `permissions` (permissions.yaml)
 

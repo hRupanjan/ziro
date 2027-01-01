@@ -81,6 +81,9 @@ class ScriptedModel:
         self.steps = list(steps)
         self.requests: list[list[BaseMessage]] = []
 
+    def bind_tools_uncallable(self, tools: list[Any]) -> "ScriptedModel":
+        return self
+
     def bind_tools(self, tools: list[Any], *args: Any, **kwargs: Any) -> "ScriptedModel":
         return self
 
@@ -510,10 +513,10 @@ def test_steer_keeps_tool_round_budget() -> None:
 
     node({"messages": history, "active_tools": []}, _cfg(steer_source=handle))
 
-    prompt = model.requests[0][0]
+    note = model.requests[0][-1]
     # Two rounds happened; a steer resetting the count would leave one and no nudge.
-    assert "Tool-call budget reached (2 rounds)" in prompt.content
-    assert _steer_texts([model.requests[0][-1]]) == ["still on the same task"]
+    assert "Tool-call budget reached (2 rounds)" in note.content
+    assert _steer_texts([model.requests[0][-2]]) == ["still on the same task"]
 
 
 async def test_steer_during_open_prompt_delivered_after_answer() -> None:

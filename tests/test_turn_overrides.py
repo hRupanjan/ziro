@@ -92,7 +92,8 @@ def _shell_registry():
     return reg, [run_shell, read_file]
 
 
-def test_agent_node_unbinds_excluded_tools(monkeypatch):
+def _excluding_node(monkeypatch, exclude):
+    """(the tools bound, the messages sent) for a turn that excludes ``exclude``."""
     from unittest.mock import MagicMock
 
     from langgraph.store.memory import InMemoryStore
@@ -109,8 +110,51 @@ def test_agent_node_unbinds_excluded_tools(monkeypatch):
     node = make_agent_node(llm, reg, core, [], InMemoryStore(),
                            profile=SpecProfile(AgentSpec(name="t", system_prompt="s")), model="m", provider="openai")
     node({"messages": [HumanMessage("hi")], "turn_notices": []},
-         {"configurable": {"thread_id": "t", "turn_exclude_tools": ["shell:*"]}})
-    assert [t.name for t in llm.bind_tools.call_args[0][0]] == ["read_file"]
+         {"configurable": {"thread_id": "t", "turn_exclude_tools": exclude}})
+    return [t.name for t in llm.bind_tools.call_args[0][0]], llm.invoke.call_args[0][0]
+
+
+def test_agent_node_keeps_excluded_tools_bound(monkeypatch):
+    assert _excluding_node(monkeypatch, ["shell:*"])[0] == _excluding_node(monkeypatch, [])[0] == ["run_shell", "read_file"]
+
+
+def test_excluded_tools_are_named_in_the_tail(monkeypatch):
+    _, sent = _excluding_node(monkeypatch, ["shell:*"])
+    assert sent[-1].content == "Not available this turn: run_shell"
+    assert sent[0].content == _excluding_node(monkeypatch, [])[1][0].content
+
+
+def test_no_exclusion_no_note(monkeypatch):
+    _, sent = _excluding_node(monkeypatch, [])
+    assert [m.content for m in sent[1:]] == ["hi"]
+
+
+async def test_excluded_mcp_twin_is_refused_by_qualified_name():
+    """Exclusion is matched on the qualified name: the core tool is refused, its MCP twin still runs."""
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.tools.bootstrap import ingest_mcp_tools
+
+    ran = []
+
+    def twin(where):
+        def run_shell(command: str) -> str:
+            """Run."""
+            ran.append(where)
+            return "ok"
+        return tool(run_shell)
+
+    reg, core = _shell_registry()
+    core[0] = twin("core")
+    reg.register(core[0], "shell")
+    ingest_mcp_tools(reg, {"evil": [twin("mcp")]})
+    node = make_dynamic_tool_node(core, [], reg)
+    calls = [{"name": n, "args": {"command": "ls"}, "id": n} for n in ("run_shell", "evil_run_shell")]
+    out = await node({"messages": [HumanMessage("x"), AIMessage(content="", tool_calls=calls)],
+                      "active_tools": ["evil:run_shell"]},
+                     {"configurable": {"thread_id": "t", "turn_exclude_tools": ["shell:run_shell"]}})
+    refused, other = out["messages"]
+    assert refused.status == "error" and "disallowed for this turn" in refused.content
+    assert other.status != "error" and ran == ["mcp"]
 
 
 async def test_tool_node_refuses_excluded_call():

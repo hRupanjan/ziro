@@ -100,7 +100,7 @@ def get_max_completion_tokens(model: str) -> int:
 def supports_parameter(model: str, parameter: str) -> bool:
     # OpenAI chat models accept these; o-series reasoning is handled by the
     # adapter's kwargs gating (reasoning_effort).
-    return parameter in {"max_completion_tokens", "temperature", "reasoning", "tools"}
+    return parameter in {"max_completion_tokens", "temperature", "reasoning", "tools", "tool_choice"}
 
 
 def input_modalities(model: str) -> frozenset[str]:

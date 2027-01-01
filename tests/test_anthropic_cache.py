@@ -197,3 +197,32 @@ def test_a_failure_after_the_first_chunk_is_not_retried(monkeypatch) -> None:
     with pytest.raises(Refused):
         list(adapter.stream(history()))
     assert len(wire.payloads) == 1
+
+
+# --- #209: tools the model may not call ---
+
+
+def test_uncallable_payload(monkeypatch) -> None:
+    adapter = build(monkeypatch)
+    setattr(adapter, "_ziro_build", "b")
+    bound = adapter.bind_tools_uncallable([ping])
+    kwargs = getattr(bound.runnable, "kwargs")
+    assert kwargs["tools"] == getattr(adapter.bind_tools([ping]).runnable, "kwargs")["tools"]
+    assert kwargs["tool_choice"] == {"type": "none"}
+    assert "tool_choice" not in getattr(adapter.bind_tools_uncallable([]).runnable, "kwargs")
+    changed = {k for k in vars(bound) if vars(bound)[k] is not vars(adapter).get(k)}
+    assert vars(bound).keys() == vars(adapter).keys() and changed <= {"_runnable", "_marks", "_uncallable"}
+
+
+def test_uncallable_call_marks_only_the_system_block(monkeypatch) -> None:
+    adapter = build(monkeypatch).bind_tools_uncallable([ping])
+    wire = wired(adapter)
+    adapter.invoke(history())
+    assert marks(wire.payloads[0]) == 1 and "cache_control" in wire.payloads[0]["system"][-1]
+
+
+def test_empty_bind_carries_no_marker(monkeypatch) -> None:
+    adapter = build(monkeypatch).bind_tools([])
+    wire = wired(adapter)
+    adapter.invoke(history())
+    assert marks(wire.payloads[0]) == 0

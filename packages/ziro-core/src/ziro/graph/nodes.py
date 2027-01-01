@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
     from ziro.guardrails.evaluator import GuardrailEvaluator
     from ziro.graph.steer import SteerSource
+    from ziro.llm.adapter import LLMAdapter
     from ziro.lsp.manager import LspManager
     from ziro.graph.interrupts import InterruptResponse
     from ziro.modes.models import ModeSpec
@@ -47,14 +48,14 @@ if TYPE_CHECKING:
     from ziro.tools.shell_models import ShellConfig
 
 _SOFT_BUDGET_NUDGE = (
-    "\n\n## Tool-call budget\n"
+    "## Tool-call budget\n"
     "You have made {n} tool-call rounds this turn. Wrap up and give the user "
-    "your final answer now unless another tool call is truly necessary.\n"
+    "your final answer now unless another tool call is truly necessary."
 )
 _HARD_BUDGET_NUDGE = (
-    "\n\n## Tool-call budget\n"
+    "## Tool-call budget\n"
     "Tool-call budget reached ({n} rounds). No further tools are available "
-    "this turn, so respond now with your best answer from what you already have.\n"
+    "this turn, so respond now with your best answer from what you already have."
 )
 # Pause before each re-call after a *returned* model failure. An immediate retry
 # was seen failing the same way 4s later, so give the provider time to recover.
@@ -385,6 +386,33 @@ def _is_bad_request(exc: Exception) -> bool:
     return code in (400, 422)
 
 
+_TOOL_CALL_BLOCKS = frozenset({"tool_use", "tool_call", "invalid_tool_call", "function_call", "input_json_delta"})
+
+
+def _has_tool_calls(reply: BaseMessage) -> bool:
+    return isinstance(reply, AIMessage) and bool(reply.tool_calls or reply.invalid_tool_calls)
+
+
+def _without_tool_calls(reply: BaseMessage) -> BaseMessage:
+    """The reply with every trace of a tool call removed: an unanswered one breaks the next request."""
+    if not _has_tool_calls(reply):
+        return reply
+    content = reply.content
+    if isinstance(content, list):
+        content = [b for b in content if not (isinstance(b, dict) and b.get("type") in _TOOL_CALL_BLOCKS)]
+    extra = {k: v for k, v in reply.additional_kwargs.items() if k not in ("tool_calls", "function_call")}
+    return reply.model_copy(update={
+        "content": content, "tool_calls": [], "invalid_tool_calls": [], "additional_kwargs": extra})
+
+
+def _log_cache_usage(reply: BaseMessage) -> None:
+    try:
+        logger.info("agent_turn cache_read={} cache_write={} input={}", *cache_usage(reply),
+                    (getattr(reply, "usage_metadata", None) or {}).get("input_tokens", 0))
+    except Exception:
+        pass
+
+
 _SUBAGENT_BLOCK = re.compile(r"[ \t]*<!-- if subagents -->\n(.*?)[ \t]*<!-- end if -->\n?", re.S)
 
 
@@ -401,8 +429,6 @@ def render_system_prompt(
     registry: ToolRegistry,
     configurable: Mapping[str, object],
     state: Mapping[str, object],
-    *,
-    budget_note: str = "",
 ) -> str:
     """The agent node's system prompt for this turn. Shared with ``/side`` (F44) so its
     request prefix is byte-identical to the turn's and hits the provider's prompt cache."""
@@ -450,8 +476,6 @@ def render_system_prompt(
             + "\n- ".join(scoped_skills)
         )
 
-    if budget_note:
-        prompt = prompt + budget_note
     # F54: from the frozen per-thread pin, never the live clock, so the prompt prefix stays cacheable
     env_pin = cast("Mapping[str, Mapping[str, str]]", state.get("context") or {}).get("env")
     if env_pin:
@@ -559,7 +583,7 @@ def make_agent_node(
             return hook_context(ev, config, state=state, modes_config=modes_config, **kw)
 
         steer_source: "SteerSource | None" = cfg.get("steer_source")
-        steer_msgs: list[HumanMessage] = []
+        steer_msgs: list[BaseMessage] = []
         steer_tokens: list[str] = []
         steer_notices: list[str] = []
         if steer_source is not None:
@@ -610,18 +634,21 @@ def make_agent_node(
         active = registry.get(active_names)
         offered = bound_tools(registry, core_tools, meta_tools, _core_qnames, active_names)
 
-        # D87: a `#` run's disallowed-tools only ever remove tools from this turn, matched on the
-        # qualified name the tool node gates on, never a bare name another tool shares.
+        # D87: a `#` run's disallowed-tools stay in the list, so the cached prefix holds (#209); the tool
+        # node refuses them, and a tail note names them. Matched on the qualified name it gates on, never
+        # a bare name another tool shares.
         excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
         tools = [t if name == t.name else t.model_copy(update={"name": name})
-                 for name, (q, t) in offered.items()
-                 if (q or registry.resolve_qualified_name(name) or name) not in excluded]
+                 for name, (q, t) in offered.items()]
+        barred = [name for name, (q, _) in offered.items()
+                  if (q or registry.resolve_qualified_name(name) or name) in excluded]
 
         # Per-turn tool-round budget (tool_policy.yaml). Hard first: at/above the
-        # hard budget, offer NO tools so the reply cannot contain tool_calls →
-        # guaranteed termination (a blank reply then rides the existing
-        # empty-reply reprompt/fallback). Soft: keep tools, append an advisory
-        # note. Both None → skipped entirely (byte-identical to pre-budget).
+        # hard budget, the same tools stay in the request but the model may not
+        # call one, and a call it makes anyway is dropped → guaranteed termination
+        # (a blank reply then rides the existing empty-reply reprompt/fallback).
+        # Soft: an advisory note. Notes ride in the tail and the tool list never
+        # changes, so the cached prefix holds (#209). Both None → skipped entirely.
         _budget_note = ""
         _capped = False
         if soft_budget or hard_budget:
@@ -632,7 +659,6 @@ def make_agent_node(
                         "tool-round budgets overlap (hard={} <= soft={}); hard wins",
                         hard_budget, soft_budget,
                     )
-                tools = []
                 _capped = True
                 _budget_note = _HARD_BUDGET_NUDGE.format(n=_rounds)
             elif soft_budget and soft_budget > 0 and _rounds >= soft_budget:
@@ -641,6 +667,7 @@ def make_agent_node(
         # F44: a child with a response_format can deliver even budget-capped, but the
         # tool goes once its retries are spent, and a capped child keeps it only until
         # one result is accepted, so the hard budget still guarantees termination.
+        answer_only = _capped
         fmt = cfg.get("response_format")
         if isinstance(fmt, Mapping):
             from ziro.subagents.structured import (
@@ -653,10 +680,14 @@ def make_agent_node(
 
             # The tool node answers this name itself, so a loaded tool renamed to it (#223) is never offered.
             tools = [t for t in tools if t.name != SUBMIT_RESULT]
-            if failed_submissions(msgs) <= MAX_SUBMIT_RETRIES and not (
-                _capped and accepted_result(msgs) is not None
-            ):
-                tools = [*tools, submit_result_tool(fmt)]
+            if failed_submissions(msgs) <= MAX_SUBMIT_RETRIES:
+                answer_only = _capped and accepted_result(msgs) is not None
+                owes = _capped and not answer_only
+                tools = [*([] if owes else tools), submit_result_tool(fmt)]
+        uncallable = answer_only  # off once a provider refused or ignored it, then no tool is bound
+
+        def bind(adapter: "LLMAdapter") -> "LLMAdapter":
+            return adapter.bind_tools_uncallable(tools) if uncallable else adapter.bind_tools(tools)
 
         # Observability: log per-turn tool binding metrics
         try:
@@ -676,11 +707,11 @@ def make_agent_node(
             pass
 
         # ``llm`` is an LLMAdapter — already retry-wrapped at construction (see
-        # ziro.llm.providers.openrouter.adapter.OpenrouterAdapter.build). bind_tools
+        # ziro.llm.providers.openrouter.adapter.OpenrouterAdapter.build). Binding
         # re-applies that same retry policy to the tool-bound runnable.
-        llm_with_tools = _llm_box[0].bind_tools(tools)
+        llm_with_tools = bind(_llm_box[0])
 
-        prompt = render_system_prompt(profile, registry, cfg, state, budget_note=_budget_note)
+        prompt = render_system_prompt(profile, registry, cfg, state)
         system = SystemMessage(content=prompt)
 
         thread_id = (config.get("configurable") or {}).get("thread_id")
@@ -688,9 +719,11 @@ def make_agent_node(
             state["messages"], model=model, provider=provider, thread_id=thread_id
         )
         # Request-only, never persisted: last in the request so the cached prefix holds.
-        notes = [n for n in (repeat_note(state["messages"]), time_left_note(window=cfg.get("time_window"))) if n]
+        barred_note = f"Not available this turn: {', '.join(barred)}" if barred else ""
+        notes = [n for n in (_budget_note, barred_note, repeat_note(state["messages"]),
+                             time_left_note(window=cfg.get("time_window"))) if n]
         # The tag keeps a Claude cache marker off it (#208): its text changes on every call.
-        tail = [HumanMessage("\n".join(notes), additional_kwargs={REQUEST_NOTE: True})] if notes else []
+        tail: list[BaseMessage] = [HumanMessage("\n".join(notes), additional_kwargs={REQUEST_NOTE: True})] if notes else []
         media_notices: list[str] = []
         seen = set(state.get("turn_notices") or [])
         if stubbed:
@@ -725,9 +758,13 @@ def make_agent_node(
                         lowered = _llm_registry.lower_effort_adapter(
                             _llm_box[0], thread_id
                         )
-                    if lowered is not None:
-                        _llm_box[0] = lowered
-                        llm_with_tools = _llm_box[0].bind_tools(tools)
+                    if uncallable and _is_bad_request(exc) and "tool_choice" in str(exc):
+                        tools, uncallable = [], False  # a gateway that does not know the field
+                        llm_with_tools = bind(budget_llm)
+                        response = llm_with_tools.invoke([system] + clean_messages + steer_msgs + tail, config)
+                    elif lowered is not None:
+                        _llm_box[0] = budget_llm = lowered
+                        llm_with_tools = bind(_llm_box[0])
                         response = llm_with_tools.invoke([system] + clean_messages + steer_msgs + tail, config)
                     else:
                         # Unknown capability was permissive; the provider said no. Remember
@@ -752,18 +789,25 @@ def make_agent_node(
                 runner.run(
                     HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
                 )
-                try:
-                    logger.info("agent_turn cache_read={} cache_write={} input={}", *cache_usage(response),
-                                (getattr(response, "usage_metadata", None) or {}).get("input_tokens", 0))
-                except Exception:
-                    pass
+                _log_cache_usage(response)
+                stray = answer_only and _has_tool_calls(response)
+                if stray and not str(response.text).strip():
+                    # The provider ignored "no tool calls": ask once more with no tool in the request.
+                    tools, uncallable = [], False
+                    llm_with_tools = bind(budget_llm)
+                    runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
+                    response = llm_with_tools.invoke([system] + clean_messages + steer_msgs + tail, config)
+                    runner.run(HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response))
+                    _log_cache_usage(response)
+                if stray:
+                    response = _without_tool_calls(response)
                 finish_reason = getattr(response, "response_metadata", {}).get(
                     "finish_reason", ""
                 )
                 failed = finish_reason == "error" or (
                     not response.content and not getattr(response, "tool_calls", None)
                 )
-                streamed = response.content or getattr(response, "tool_calls", None)
+                streamed = stray or response.content or getattr(response, "tool_calls", None)
                 if not failed or streamed or attempt == len(_RETURNED_FAILURE_BACKOFF_S):
                     break
                 if finish_reason == "length":
@@ -773,7 +817,7 @@ def make_agent_node(
                     bigger = _llm_registry.raise_max_tokens_adapter(budget_llm)
                     if bigger is not None:
                         budget_llm = bigger
-                        llm_with_tools = bigger.bind_tools(tools)
+                        llm_with_tools = bind(bigger)
                         logger.warning(
                             "agent_turn reply cut off at the output limit; retrying with max_tokens={}",
                             getattr(bigger, "_ziro_build").max_tokens,
@@ -798,8 +842,6 @@ def make_agent_node(
                 "agent_turn LLM returned empty/error response finish_reason={}",
                 finish_reason,
             )
-            from langchain_core.messages import AIMessage
-
             # Safety-filtered responses (empty content, finish_reason=stop) need a
             # compassionate fallback rather than a generic error, since this coaching
             # context often triggers model safety filters on mental health language.

@@ -31,10 +31,10 @@ _CAPS = AnthropicCapabilities()
 _THINKING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
-def mark_messages(messages: Sequence[BaseMessage], ttl: CacheTtl) -> list[BaseMessage]:
+def mark_messages(messages: Sequence[BaseMessage], ttl: CacheTtl, system_only: bool = False) -> list[BaseMessage]:
     """The messages with the breakpoint ones replaced by marked copies (#208)."""
     out = list(messages)
-    for i in cache.breakpoints(out):
+    for i in cache.breakpoints(out, system_only):
         out[i] = out[i].model_copy(update={"content": cache.mark_content(out[i].content, ttl)})
     return out
 
@@ -61,6 +61,7 @@ class AnthropicAdapter(LLMAdapter):
         # The state is a dict so bind copies share the drop.
         self._cache_ttl = cache_ttl
         self._marks = False
+        self._uncallable = False
         self._cache_state = {"rejected": False}
 
     def _prepare(self, messages: LanguageModelInput) -> LanguageModelInput:
@@ -68,7 +69,7 @@ class AnthropicAdapter(LLMAdapter):
         if self._cache_ttl is None or not self._marks or self._cache_state["rejected"] or not isinstance(messages, list):
             return messages
         real = [m for m in messages if isinstance(m, BaseMessage)]
-        return mark_messages(real, self._cache_ttl) if len(real) == len(messages) else messages
+        return mark_messages(real, self._cache_ttl, self._uncallable) if len(real) == len(messages) else messages
 
     def _drop_marker(self, exc: BaseException) -> bool:
         """Stop marking after an endpoint refused the marker; ``True`` to retry once."""
@@ -173,7 +174,18 @@ class AnthropicAdapter(LLMAdapter):
                 yield chunk
 
     def bind_tools(self, tools: list[BaseTool]) -> "AnthropicAdapter":
-        bound = self._chat_client.bind_tools(tools)
+        return self._bound(tools)
+
+    def bind_tools_uncallable(self, tools: list[BaseTool]) -> "AnthropicAdapter":
+        if not tools or self.supports("tool_choice") is False:
+            return self.bind_tools([])
+        # A dict: langchain reads the string "none" as "call the tool named none".
+        new = self._bound(tools, tool_choice={"type": "none"})
+        new._uncallable = True
+        return new
+
+    def _bound(self, tools: list[BaseTool], **bind_kwargs: dict[str, str]) -> "AnthropicAdapter":
+        bound = self._chat_client.bind_tools(tools, **bind_kwargs)
         new = AnthropicAdapter.__new__(AnthropicAdapter)
         new._chat_client = self._chat_client
         new._retry_cfg = self._retry_cfg
@@ -182,7 +194,8 @@ class AnthropicAdapter(LLMAdapter):
         new._fallback_session = self._fallback_session
         new._cache_ttl = self._cache_ttl
         new._cache_state = self._cache_state
-        new._marks = True
+        new._marks = bool(tools)  # without tools the prefix differs from every other call
+        new._uncallable = False
         if hasattr(self, "_ziro_build"):
             setattr(new, "_ziro_build", getattr(self, "_ziro_build"))
         return new

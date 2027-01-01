@@ -391,7 +391,7 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   The 32 KB counts local `$ref` targets expanded; recursive refs, `$id`/anchors/nested `$schema` and
   `pattern`/`patternProperties` are refused (validation runs on the graph loop: an exponential ref chain or a
   backtracking regex would freeze it). Accepted args ride the success `ToolMessage.artifact`, never re-paired by
-  call id (providers repeat ids); the tool unbinds after the retries, and under the hard budget after one accept.
+  call id (providers repeat ids); the tool unbinds after the retries, and under the hard budget it is no longer callable after one accept.
 - **State**: `AgentState.subagent_runs` (append+dedupe ledger; full transcripts in store under
   `("subagent_runs", parent_thread)`, tagged `data_dir`: the store is per user, so a thread delete drops only
   its own workspace's runs and never an untagged one). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
@@ -445,7 +445,10 @@ Graph is provider-agnostic. Top level = cross-provider infra only; each provider
   `cache_control` breakpoints, the last system message and the last message that will reappear unchanged
   (`ziro/llm/cache.py`): native on message copies, OpenRouter on the finished payload (`caching_chat.py`; `ChatOpenAI`
   strips the marker from tool messages). A request-only tail message MUST carry the `REQUEST_NOTE` tag, or the marker lands
-  on text that changes every call. `cache.enabled` / `cache.ttl` (`5m`|`1h`); a refused marker is dropped after one retry.
+  on text that changes every call. Nothing per-turn may change the
+  system prompt or the tool list (#209): budget and exclusion notes ride in the tail, and at the hard budget the tools are bound
+  with `bind_tools_uncallable` (tool_choice none; the agent node drops a call the model makes anyway).
+  `cache.enabled` / `cache.ttl` (`5m`|`1h`); a refused marker is dropped after one retry.
   opencode.ai
   endpoints get `x-opencode-session` by default (else 400 MissingSessionID).
 - **`ziro/core/config.py`** stays a thin wrapper: `get_llm()`/`get_agent_llm()`/`get_summary_llm()`/
@@ -906,7 +909,8 @@ explicitly trusted** — the security spine.
   `$ARGUMENTS`/`$N` 0-based/`$name` everywhere through `skills/frontmatter.py::substitute_arguments` (D95; there
   is no `$1`-first `expand_template` any more), `context: fork` via `subagents/fork.py`; an inline `#` run
   applies the entry's `model`/`effort`/`disallowed-tools` to that turn via `additional_kwargs["ziro_turn_overrides"]`,
-  `TurnRunner._turn_overrides` and `ChatSession.turn_overrides`, `configurable["turn_exclude_tools"]` (D87)),
+  `TurnRunner._turn_overrides` and `ChatSession.turn_overrides`, `configurable["turn_exclude_tools"]` (D87; the excluded tools stay bound so the
+  cached prefix holds, a tail note names them and the tool node refuses the call, #209)),
   MCP (`merge_plugin_mcp_servers`; http/sse safe, stdio inert unless trusted), hooks (CC→ziro event map, gated
   at fold time in `graph.py::_fold_plugin_hooks`).
 - **Plugin shell steps**: trusted `!` blocks run UI-side before the turn through the agent's own
