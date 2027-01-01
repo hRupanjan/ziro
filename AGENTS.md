@@ -25,6 +25,10 @@ First, because this file is size-capped at ingestion and these are the expensive
 - **`RunnableConfig` injects ONLY when annotated exactly `RunnableConfig`** — `| None` silently disables
   it; tests pass config as the 2nd `invoke` arg.
 - **Provider and model resolve as ONE pair**, never independently (a split caused a 404).
+- **Usage (F62)** reads the running graph's `configurable.thread_id` at model completion.
+  Callback metadata can keep the parent's ID in a child graph. For calls that lose the graph
+  context, use `background_call(thread_id)` in the worker. Changing model config can change
+  the cache routing key or tracing.
 - **A subagent evaluates its OWN F06 policy** — a HITL-gated parent must not allow a shell/write child.
 - **`agents/solver/` and `agents/tester/` are config-only folders**, not selectable agents.
 - **`ziro_cli/onboarding/` must stay config-free** — importing `ziro.core.config` freezes env at import.
@@ -533,7 +537,9 @@ instant shell. `ziro setup` re-opens the wizard.
   `build_graph(secret_store=)` (compaction, reflection, extraction, guardrails `make_backend`,
   `HookRunner.secret_store` → `runtime["secret_store"]` for prompt hooks; never `configurable`, it is
   serialized), `maybe_title_thread`, `SpawnContext.secret_store` (child graphs; its `id()` is in the
-  `_GRAPH_CACHE` key; route checks), `HostJobBinding.secret_store`. A new key read takes the store; a
+  `_GRAPH_CACHE` key; route checks), `HostJobBinding.secret_store`. Pass `on_usage` alongside
+  `secret_store` on every model path, including rebuilds. Keep both out of checkpoints and
+  include both identities in the child graph cache. A new key read takes the store; a
   store-less `get_secret(name)` must be added to the allowlist in `tests/test_sdk_secret_store.py`
   (catalogs, voice, CLI helpers read the process default). Core never imports `cryptography` or keyring for
   this. The CLI is a host: `ziro_cli/secrets_store.py` holds `EncryptedFileStore` (`<home>/secrets.enc`,
@@ -1336,6 +1342,7 @@ list plus the files whose location surprises people.
 | `ziro/spec.py` / `ziro/agent.py` | Frozen `AgentSpec` tree / the `create_agent` code-first entry |
 | `ziro/state/` | `env_store` (env layers), `threads_index`, `projects_index`, `users` |
 | `ziro/secrets.py` | F57 `SecretStore` protocol; `get_secret(name, store)` is the one way to read an API key (the CLI's file store is `ziro_cli/secrets_store.py`) |
+| `ziro/usage.py` | F62 `UsageEvent`, `UsageListener` and the process default. `ziro/llm/usage_handler.py` reports finished model calls. |
 | `ziro_cli/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init`, `secrets` |
 | `ziro/io/{references,media_filter}.py`, `ziro/graph/refs_node.py`, `ziro_cli/tui/path_index.py` | `@` references, send-time media filter, ref pre-read node, picker file index |
 | `ziro_cli/tui/` | Textual front-end (`app`/`store`/`messages`/`widgets`/`theme`/`demo`, `screens/`) |

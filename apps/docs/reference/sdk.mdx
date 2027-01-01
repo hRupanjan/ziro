@@ -64,6 +64,7 @@ not both.
 | `skill_catalog_limits` | `(max skills, max characters)` for `auto` | `(30, 6000)` |
 | `reasoning_effort` | `off`, `low`, `medium`, or `high`; some models also take `xhigh` and `max` | Model default |
 | `secret_store` | An object that supplies API keys | The environment |
+| `on_usage` | A function that gets one event per finished model call | None |
 | `name`, `description` | Text | `"custom"`, empty |
 | `user`, `thread` | Ids | None; a new thread |
 | `on_interrupt` | A function that answers approvals | Deny |
@@ -250,6 +251,53 @@ The list stays the same during a turn. A skill you add counts from the next one.
 To supply keys yourself, pass `secret_store=`: any object with `get(name) -> str | None` and
 `names() -> list[str]`. The agent then takes every API key from it, not from the environment. For the whole
 process, call `ziro.secrets.set_default_secret_store(store)` once.
+
+### Token usage
+
+Pass `on_usage` to `create_agent` or `AgentSpec` to receive a read-only `UsageEvent` for each
+finished model call. One turn can make several calls. Your app decides what to store.
+
+```python
+from queue import SimpleQueue
+
+from ziro import create_agent
+from ziro.usage import UsageEvent
+
+usage = SimpleQueue[UsageEvent]()
+
+def on_usage(event: UsageEvent) -> None:
+    usage.put(event)
+
+agent = create_agent(on_usage=on_usage)
+```
+
+| Field | Meaning |
+| --- | --- |
+| `ts` | End of the call in seconds since the Unix epoch |
+| `thread_id` | The chat, job or subagent's own thread ID, or `None` if unknown |
+| `root_thread` | The part of `thread_id` before the first `::sub::`, or `None` if unknown |
+| `kind` | `chat` for replies, `subagent` for calls in a child thread, `background` for separate jobs and tasks such as summaries, titles and guardrail checks |
+| `provider`, `model` | The provider and model Ziro requested. Model-based guardrails use the provider label `guardrail`. |
+| `input_tokens`, `output_tokens` | Input includes cached tokens. Both values are `None` if the provider omits counts or reports two zeros. |
+| `cached_tokens`, `cache_write_tokens` | Input tokens read from and written to the cache, or `None` when usage details are missing |
+| `cost_usd` | The charge OpenRouter reports in US dollars, or `None` when unavailable |
+
+Use a synchronous function that returns quickly. Calls can overlap on different threads, so
+queue slow work or protect shared state. Ziro rejects async listeners. If your function raises
+an exception, Ziro logs only its type and continues the reply.
+
+An agent's listener receives its subagents' calls too. It takes precedence over the process
+default, which Ziro looks up when each call ends. Set it with
+`ziro.usage.set_default_usage_listener(fn)` and clear it with `set_default_usage_listener(None)`.
+If your app serves multiple users, give each user's agent its own listener. Events omit message
+text, tool names and API keys. They have no separate user field. Treat thread IDs as sensitive
+if they identify people in your app.
+
+Ziro can report calls through its built-in adapters, including ones you pass as `llm=`.
+It cannot track arbitrary adapters, your own compiled child graphs, extractors or guardrail
+objects, voice models or local guardrails. Failed or interrupted calls can still incur charges
+without producing an event. With your own provider key behind OpenRouter, the provider may
+bill you separately. Use the provider's bill for the final amount.
 
 ### Events and your own graph
 
