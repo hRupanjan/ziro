@@ -104,7 +104,8 @@ jobs:
           path: code-coverage-results.md
 
   # The F53 escape suite (tests/sandbox) drives the real `run_shell` through the
-  # real srt on Linux and macOS. It is skipped without a working srt, so the job
+  # real srt on Linux only: GitHub rarely gives us a macOS runner, so run
+  # tests/sandbox by hand on a Mac. It is skipped without a working srt, so the job
   # sets ZIRO_REQUIRE_SANDBOX=1: a skip fails it. On Linux, Ubuntu 24.04's AppArmor
   # restriction on unprivileged user namespaces makes every sandboxed command fail,
   # so the sysctl is lowered for the runner, and Ubuntu's bwrap-userns-restrict
@@ -113,14 +114,10 @@ jobs:
   # part of the `test` job: it needs Node, srt and native sandbox dependencies that
   # the Python suite must not require.
   sandbox:
-    name: sandbox escape suite (${{ matrix.os }})
+    name: sandbox escape suite
     if: github.event_name != 'schedule'
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -135,13 +132,11 @@ jobs:
         run: npm install -g @anthropic-ai/sandbox-runtime@0.0.83
 
       - name: Install bubblewrap, socat and ripgrep
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap socat ripgrep
 
       - name: Allow unprivileged user namespaces
-        if: runner.os == 'Linux'
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
