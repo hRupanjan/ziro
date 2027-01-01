@@ -27,6 +27,7 @@ import os
 import shutil
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
@@ -40,6 +41,7 @@ Usage: ziro upgrade [options]
 
   --version <v>   install a specific version instead of the latest
   --testpypi      take ziro from TestPyPI, to try a build before its release
+  --without-extras  leave out installed opt-in extras when building a version
   --rollback      go back to the previously installed version
   --list          show the installed versions and which one is live
   --help          this message
@@ -47,6 +49,39 @@ Usage: ziro upgrade [options]
 
 # The only distributions we publish; everything else must come from prod PyPI.
 OWN_DISTS = (DIST, "ziro-core")
+
+# Every opt-in extra of ziro needs an entry, with or without a capability,
+# or an upgrade drops it. "all" is the union, not a separate feature.
+OPT_IN_EXTRAS: dict[str, tuple[str, ...]] = {
+    "guardrails-local": ("presidio_analyzer", "llama_cpp", "spacy"),
+    "voice-local": ("faster_whisper", "piper"),
+}
+
+
+def installed_extras() -> tuple[str, ...]:
+    """Opt-in features present in the running interpreter, without importing them."""
+    return tuple(sorted(
+        extra for extra, modules in OPT_IN_EXTRAS.items()
+        if all(find_spec(module) is not None for module in modules)
+    ))
+
+
+def _has_extras(version: str, extras: tuple[str, ...]) -> bool:
+    """Check a previously built target with its own interpreter before reusing it."""
+    if not extras:
+        return True
+    modules = tuple(module for extra in extras for module in OPT_IN_EXTRAS[extra])
+    script = (
+        "import sys; from importlib.util import find_spec; "
+        f"sys.exit(0 if all(find_spec(m) is not None for m in {modules!r}) else 1)"
+    )
+    try:
+        return subprocess.run(
+            [str(layout.python_exe(layout.version_dir(version))), "-c", script],
+            capture_output=True, check=False,
+        ).returncode == 0
+    except OSError:
+        return False
 
 
 # ---------------------------------------------------------------- index / build
@@ -104,11 +139,15 @@ def _find_uv() -> str | None:
     return str(cached) if cached.exists() else None
 
 
-def _build(version: str) -> Path:
+def _build(version: str, extras: tuple[str, ...] = ()) -> Path:
     """Create and populate ``versions/<version>``. Raises on any failure, having
     removed the partial tree so a retry starts clean."""
     env = layout.version_dir(version)
-    if env.exists():
+    kept = env.with_name(f"{env.name}.old")
+    shutil.rmtree(kept, ignore_errors=True)
+    if layout.is_usable(version):
+        os.replace(env, kept)  # rebuilt for a missing extra: it may be the rollback target
+    elif env.exists():
         shutil.rmtree(env, ignore_errors=True)
     env.parent.mkdir(parents=True, exist_ok=True)
 
@@ -117,6 +156,8 @@ def _build(version: str) -> Path:
     # alone lets the resolver pair it with whatever ziro-core is newest on
     # either source, which is not the build released alongside it.
     specs = [f"{dist}=={version}" for dist in OWN_DISTS]
+    if extras:
+        specs[0] = f"{DIST}[{','.join(extras)}]=={version}"
     try:
         if uv:
             subprocess.run([uv, "venv", str(env), "--python", _base_python()], check=True)
@@ -134,11 +175,28 @@ def _build(version: str) -> Path:
             )
         if not layout.is_usable(version):
             raise RuntimeError(f"{specs[0]} installed but left no ziro entry point")
+        if "guardrails-local" in extras and find_spec("en_core_web_lg") is not None:
+            python = str(layout.python_exe(env))
+            download = [python, "-m", "spacy", "download", "en_core_web_lg"]
+            try:
+                # spaCy's downloader invokes pip, absent from uv-created venvs.
+                if uv:
+                    subprocess.run([uv, "pip", "install", "--python", python, "pip"], check=True)
+                subprocess.run(download, check=True)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                print(f"Warning: could not carry the spaCy model ({exc}).")
+                print("Install it after the upgrade with:")
+                if uv:
+                    print(f'  "{uv}" pip install --python "{python}" pip')
+                print(f'  "{python}" -m spacy download en_core_web_lg')
     except BaseException:
         # Includes KeyboardInterrupt: a half-built environment must never be
         # left where a later run could mistake it for a complete one.
         shutil.rmtree(env, ignore_errors=True)
+        if kept.exists():
+            os.replace(kept, env)
         raise
+    shutil.rmtree(kept, ignore_errors=True)
     return env
 
 
@@ -332,7 +390,7 @@ def _is_older(version: str, than: str) -> bool:
         return False
 
 
-def _install(version: str | None) -> int:
+def _install(version: str | None, *, without_extras: bool = False) -> int:
     target = version or fetch_latest_version(PYPI_HOST)
     if not target:
         print(f"Could not reach {PYPI_HOST} to find the latest version.", file=sys.stderr)
@@ -350,16 +408,21 @@ def _install(version: str | None) -> int:
         print(f"To go back to it: ziro upgrade --version {target}")
         return 0
 
-    if layout.is_usable(target):
+    extras = () if without_extras else installed_extras()
+    if layout.is_usable(target) and _has_extras(target, extras):
         print(f"ziro {target} is already built; switching to it.")
     else:
         print(f"Building ziro {target} in {layout.version_dir(target)}")
         try:
-            _build(target)
+            _build(target, extras)
         except (OSError, subprocess.CalledProcessError, RuntimeError) as exc:
             print(f"\nupgrade failed: {exc}", file=sys.stderr)
             print(f"Your install is untouched and still on {live or 'its current version'}.",
                   file=sys.stderr)
+            if extras:
+                print("To retry without opt-in extras: ziro upgrade --without-extras"
+                      f" --version {target}" + (" --testpypi" if PYPI_HOST == "test.pypi.org" else ""),
+                      file=sys.stderr)
             return 1
 
     was_legacy = layout.is_legacy_layout()
@@ -385,6 +448,7 @@ def main(argv: list[str] | None = None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
     version: str | None = None
     action = "install"
+    without_extras = False
     while args:
         arg = args.pop(0)
         if arg in ("--help", "-h"):
@@ -394,6 +458,8 @@ def main(argv: list[str] | None = None) -> None:
             action = "rollback"
         elif arg == "--testpypi":
             PYPI_HOST = "test.pypi.org"
+        elif arg == "--without-extras":
+            without_extras = True
         elif arg == "--list":
             action = "list"
         elif arg == "--version":
@@ -408,7 +474,7 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(2)
 
     if not _is_managed():
-        if action != "install" or version:
+        if action != "install" or version or without_extras:
             print("This install was not made by the ziro installer, so versions are"
                   " managed by whatever installed it (pipx, uv tool, or your checkout).",
                   file=sys.stderr)
@@ -419,4 +485,4 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(_list_versions())
     if action == "rollback":
         raise SystemExit(_rollback())
-    raise SystemExit(_install(version))
+    raise SystemExit(_install(version, without_extras=without_extras))
