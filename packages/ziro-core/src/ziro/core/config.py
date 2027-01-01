@@ -74,12 +74,14 @@ def provider_api_key(provider: str, secret_store: "SecretStore | None" = None) -
 
 
 def missing_provider_key(agent: str | None = None) -> str | None:
-    """Env var name of the key the headless run needs, or ``None`` when it is set.
+    """What the headless run still needs: the env var name of its key, or the provider's
+    name when it is not connected. ``None`` when it is ready.
 
     The key is the one of the provider the run resolves to (the agent's pin, else the
     global default), never a hardcoded OpenRouter one. An unknown agent falls back to
     the default provider; ``print_once`` reports the bad agent name itself."""
     from ziro.core.agent_profiles import get_agent_profile
+    from ziro.llm.custom import provider_ready
     from ziro.state.env_store import provider_env
 
     try:
@@ -87,20 +89,24 @@ def missing_provider_key(agent: str | None = None) -> str | None:
     except ValueError:
         provider = None
     provider = provider or get_default_provider()
-    return None if provider_api_key(provider) else provider_env(provider)["key"]
+    if provider_ready(provider):
+        return None
+    return provider if provider_api_key(provider) else provider_env(provider)["key"]
 
 
 def get_default_model(provider: str | None = None) -> str:
     """The CURRENT default model for ``provider`` (default: the global default
     provider) — re-read from os.environ so an in-session change takes effect.
     ``provider`` may be a built-in or a dynamic custom label (resolved via
-    ``provider_env``)."""
+    ``provider_env``): its entry's first model, and empty when a catalog provider has
+    no model picked yet."""
+    from ziro.llm.custom import entry_model, linked_entry
     from ziro.state.env_store import provider_env
 
     prov = provider or get_default_provider()
-    entry = provider_env(prov)
-    fallback = PROVIDER_DEFAULT_MODEL.get(prov, PROVIDER_DEFAULT_MODEL["openrouter"])
-    return os.getenv(entry["model"], fallback)
+    if prov in PROVIDER_DEFAULT_MODEL:
+        return os.getenv(provider_env(prov)["model"], PROVIDER_DEFAULT_MODEL[prov])
+    return entry_model(prov) or ("" if linked_entry(prov) else PROVIDER_DEFAULT_MODEL["openrouter"])
 
 
 def compatible_model(pinned: str | None, provider: str) -> str:

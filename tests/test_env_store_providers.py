@@ -109,11 +109,11 @@ def _register_custom_acme() -> dict:
     """Register a throwaway 'acme' custom provider into the REAL registry
     ``_PROVIDERS`` dict (mirrors the acme-leak-safe pattern in
     test_custom_providers.py::test_registry_picks_up_custom_provider). Returns
-    its {"key", "model"} env names. Caller MUST pop "acme" from
+    its {"key", "model"} env names, with its entry in this home's file. Caller MUST pop "acme" from
     ``registry._PROVIDERS`` in a ``finally`` so the label never leaks into the
     process-global registry across tests."""
     import ziro.llm.registry as registry
-    from ziro.llm.custom import CustomCapabilities
+    from ziro.llm.custom import CustomCapabilities, save_custom_provider
     from ziro.llm.models import ProviderSpec
     from ziro.state.env_store import provider_env
 
@@ -121,6 +121,7 @@ def _register_custom_acme() -> dict:
         def resolve(self, secret_store=None):  # pragma: no cover - never called in these tests
             raise NotImplementedError
 
+    save_custom_provider("acme", style="openai", base_url="", headers={}, models=["acme-model"])
     env = provider_env("acme")
     registry._PROVIDERS["acme"] = ProviderSpec(
         name="acme",

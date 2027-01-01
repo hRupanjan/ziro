@@ -61,12 +61,16 @@ def provider_env(provider: str) -> dict[str, str]:
     ``PROVIDER_ENV`` entry for a shipped built-in, else derived
     ``<UPPER>_API_KEY``/``<UPPER>_MODEL`` for a dynamic custom label (Task 4
     registers user-defined providers under arbitrary labels not in
-    ``PROVIDER_ENV``). Use this instead of indexing ``PROVIDER_ENV`` directly
+    ``PROVIDER_ENV``). An entry linked to the catalog reads the catalog's key name,
+    ``""`` for a keyless one. Use this instead of indexing ``PROVIDER_ENV`` directly
     wherever a provider string might be a custom label."""
     if provider in PROVIDER_ENV:
         return PROVIDER_ENV[provider]
+    from ziro.llm.custom import linked_entry
+
     stem = _env_stem(provider)
-    return {"key": f"{stem}_API_KEY", "model": f"{stem}_MODEL"}
+    row = linked_entry(provider)
+    return {"key": row.key_env if row else f"{stem}_API_KEY", "model": f"{stem}_MODEL"}
 
 
 # The keys the wizard / settings screen may write. Anything else in the file
@@ -108,13 +112,20 @@ def _known_providers() -> "dict[str, ProviderSpec]":
 def default_provider(secret_store: "SecretStore | None" = None) -> str:
     """The global default provider from env; unknown → openrouter (never crash).
     A label registered as a custom provider (Task 4) counts as known. Unset: the first
-    built-in provider whose key ``secret_store`` (None: the process default) holds."""
+    built-in provider whose key ``secret_store`` (None: the process default) holds, then the
+    first entry of ``custom_providers.json`` that is ready and has a model."""
+    from ziro.llm.custom import entry_model, load_custom_providers, provider_ready
     from ziro.secrets import get_secret
 
     p = os.environ.get(DEFAULT_PROVIDER_ENV)
     if p:
         return p if p in _known_providers() else "openrouter"
-    return next((name for name, env in PROVIDER_ENV.items() if get_secret(env["key"], secret_store)), "openrouter")
+    for name, env in PROVIDER_ENV.items():
+        if get_secret(env["key"], secret_store):
+            return name
+    return next((label for label in load_custom_providers()
+                 if label in _known_providers() and provider_ready(label, secret_store) and entry_model(label)),
+                "openrouter")
 
 
 def user_env_path() -> Path:
@@ -179,7 +190,7 @@ def provider_key_names() -> set[str]:
     server inherits, stays in ``.env`` and in the environment."""
     from ziro.llm.custom import load_custom_providers
 
-    return {provider_env(p)["key"] for p in (*PROVIDER_ENV, *load_custom_providers())}
+    return {provider_env(p)["key"] for p in (*PROVIDER_ENV, *load_custom_providers())} - {""}
 
 
 # Only the real process env may set these, never a file layer: ZIRO_PLUGIN_DIRS
@@ -248,6 +259,9 @@ def resolve_api_key(provider: str | None = None) -> str:
 
 
 def api_key_present(provider: str | None = None) -> bool:
-    """True when the API key for ``provider`` (default: the global default
-    provider) is resolvable from any env layer."""
-    return bool(resolve_api_key(provider))
+    """True when ``provider`` (default: the global default provider) is ready: its
+    API key is resolvable from any env layer, or it needs none."""
+    from ziro.llm.custom import provider_ready
+
+    load_env_layers()
+    return provider_ready(provider if provider in _known_providers() else default_provider())

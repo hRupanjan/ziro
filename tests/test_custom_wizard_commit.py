@@ -18,7 +18,7 @@ def test_commit_custom_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     persisted: dict[str, str] = {}
     monkeypatch.setattr(custom, "persist_env",
                          lambda updates: persisted.update(updates), raising=False)
-    monkeypatch.setattr(custom, "register_custom_providers", lambda providers: None, raising=False)
+    monkeypatch.setattr(custom, "sync_custom_provider", lambda label: None)
 
     custom.commit_custom_provider(
         label="acme", style="openai", base_url="https://api.acme/v1",
@@ -92,7 +92,7 @@ def _form(label: str, base_url: str) -> None:
 def test_form_refuses_a_catalog_id_and_a_shared_key_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     monkeypatch.setattr(custom, "persist_env", lambda updates: None)
-    monkeypatch.setattr(custom, "register_custom_providers", lambda providers: None)
+    monkeypatch.setattr(custom, "sync_custom_provider", lambda label: None)
 
     with pytest.raises(ValueError) as exc:
         _form("deepseek", "https://api.deepseek.com/v1")
@@ -115,7 +115,7 @@ def test_form_saves_an_existing_entry_again(tmp_path: Path, monkeypatch: pytest.
     """Entries from before the catalog keep working in the form, a clash included."""
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     monkeypatch.setattr(custom, "persist_env", lambda updates: None)
-    monkeypatch.setattr(custom, "register_custom_providers", lambda providers: None)
+    monkeypatch.setattr(custom, "sync_custom_provider", lambda label: None)
     for label, url in (("deepseek", "https://api.deepseek.com/v1"), ("OpenAI", "https://proxy.example/v1")):
         custom.save_custom_provider(label, style="openai", base_url=url, headers={}, models=["old"])
         _form(label, url)

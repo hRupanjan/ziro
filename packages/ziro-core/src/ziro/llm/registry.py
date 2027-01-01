@@ -52,6 +52,18 @@ from ziro.llm.custom import register_custom_providers  # noqa: E402
 
 register_custom_providers(_PROVIDERS)
 
+_credentials_generation = 0
+
+
+def note_credentials_changed() -> None:
+    """A key or an address changed: a compiled child graph holds the old adapter."""
+    global _credentials_generation
+    _credentials_generation += 1
+
+
+def credentials_generation() -> int:
+    return _credentials_generation
+
 
 def get_provider(provider: str | None) -> ProviderSpec:
     """Resolve a provider descriptor. ``None`` → ``DEFAULT_PROVIDER``. Unknown
@@ -68,7 +80,7 @@ def get_provider(provider: str | None) -> ProviderSpec:
 def available_providers() -> list[str]:
     """Sorted names of registered, non-stub providers (for the provider picker).
     Torch-free — reads _PROVIDERS, never builds an adapter."""
-    return sorted(name for name, spec in _PROVIDERS.items() if not spec.stub)
+    return sorted(name for name, spec in list(_PROVIDERS.items()) if not spec.stub)
 
 
 def clamp_effort(
