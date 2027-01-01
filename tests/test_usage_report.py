@@ -109,6 +109,22 @@ def test_missing_file_is_empty_and_stays_missing(tmp_path):
     assert not path.parent.exists()
 
 
+@pytest.mark.parametrize("initialized", [False, True])
+def test_database_before_first_table_is_empty_and_unchanged(tmp_path, initialized):
+    import sqlite3
+    from contextlib import closing
+
+    path = tmp_path / "usage.db"
+    path.touch()
+    if initialized:
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+    before = path.read_bytes()
+    assert read_usage("all", path=path) == read_usage("all", path=tmp_path / "missing.db")
+    assert path.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_corrupt_file_raises_with_a_reason(tmp_path):
     path = tmp_path / "usage.db"
     path.write_bytes(b"broken database")
