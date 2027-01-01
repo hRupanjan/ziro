@@ -36,8 +36,8 @@ def _round(states: dict[str, str] | None = None, *, earlier_round: bool = False)
         def __init__(self):
             self.rows: dict[str, dict] = {}
 
-        def search(self, namespace, limit=10):
-            return [type("Item", (), {"key": key, "value": value}) for key, value in self.rows.items()]
+        def search(self, namespace, limit=10, offset=0):
+            return [type("Item", (), {"key": key, "value": value}) for key, value in self.rows.items()][offset:]
 
         def put(self, namespace, key, value, index=False):
             self.rows[key] = value
@@ -325,8 +325,8 @@ def test_worker_continues_running_job_instead_of_resending():
         def get(self, namespace, key):
             return type("Item", (), {"value": self.value})()
 
-        def search(self, namespace):
-            return [type("Item", (), {"value": job.model_dump()})()]
+        def search(self, namespace, limit=10, offset=0):
+            return [type("Item", (), {"value": job.model_dump()})()][offset:]
 
     job = QueuedJob(job_id="j", user_id="u", agent_id="a", thread_id="j::t", message="original", created_at="now", status=JobStatus.RUNNING, started_at="before")
     registry = JobRegistry(Store())

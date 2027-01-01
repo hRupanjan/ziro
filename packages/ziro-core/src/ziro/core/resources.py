@@ -172,10 +172,11 @@ def resource_override(*path: str, skip_untrusted: bool = False):
     return node
 
 
-# Keys an untrusted project may not set at all: either way they move when the
-# scratch GC deletes data, and the launch sweep covers every project's scratch.
+# Keys an untrusted project may not set at all: either way they move when data is
+# deleted (the launch sweep covers every project's scratch; a short job TTL would
+# delete the user's finished jobs).
 UNTRUSTED_IGNORED_RESOURCES: frozenset[tuple[str, str]] = frozenset(
-    {("scratch", "ttl_days"), ("scratch", "clear_on_resume")}
+    {("scratch", "ttl_days"), ("scratch", "clear_on_resume"), ("jobs", "result_ttl_days")}
 )
 
 

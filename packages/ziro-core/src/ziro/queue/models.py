@@ -85,4 +85,4 @@ class QueueConfig(BaseModel):
     deliver_when: Literal["turn_end", "all_idle"] = "turn_end"
     job_recursion_limit: int = 50  # recursion_limit passed to a job's ainvoke
     requeue_running_on_start: bool = True  # recover orphaned RUNNING jobs after a crash
-    result_ttl_days: int = 7  # reap DONE/ERROR job rows older than this
+    result_ttl_days: int = 7  # delete finished jobs, their chat and media, after this; 0 or less keeps them
