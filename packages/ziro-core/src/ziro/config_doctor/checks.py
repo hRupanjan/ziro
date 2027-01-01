@@ -476,6 +476,21 @@ def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
 _MODELS_KEYS = frozenset({"long_context_tokens", "capabilities", "tiers", "cache"})
 
 
+def _check_cache(f: ConfigFile, parsed: Parsed, section: object) -> list[Issue]:
+    if not isinstance(section, dict):
+        return [_issue(f, parsed, ("cache",), "warning", "expected a mapping", E.IGNORED)]
+    out: list[Issue] = []
+    for key, value in section.items():
+        if key in ("enabled", "routing_hints"):
+            if not isinstance(value, bool):
+                out.append(_issue(f, parsed, ("cache", key), "warning", "expected true or false", E.READ_AS_FALSE))
+        elif key != "ttl":
+            out.append(_issue(f, parsed, ("cache", key), "warning", "unknown key", E.IGNORED))
+        elif value not in ("5m", "1h"):
+            out.append(_issue(f, parsed, ("cache", key), "warning", "expected 5m or 1h", E.DEFAULT_USED))
+    return out
+
+
 def _check_capabilities(f: ConfigFile, parsed: Parsed, section: object) -> list[Issue]:
     from ziro.core.config import BOOL_CAP_FIELDS, INT_CAP_FIELDS, _cap_value
 
@@ -559,6 +574,8 @@ def check_models(f: ConfigFile, ctx: Context) -> list[Issue]:
                                  "an untrusted project may only raise long_context_tokens", E.UNTRUSTED))
     if "capabilities" in doc:
         issues += _check_capabilities(f, parsed, doc["capabilities"])
+    if "cache" in doc:
+        issues += _check_cache(f, parsed, doc["cache"])
     if "tiers" in doc:
         issues += _check_tiers(f, parsed, doc["tiers"])
     return issues

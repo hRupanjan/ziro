@@ -8,16 +8,19 @@ stay torch-free."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import BaseMessage, BaseMessageChunk
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
+from loguru import logger
 from pydantic import SecretStr
 
 from ziro.core.retry import RetryConfig, apply_retry
+from ziro.llm import cache
 from ziro.llm.adapter import LLMAdapter, session_headers, split_session_headers
+from ziro.llm.cache import CacheTtl
 from ziro.llm.models import Connection, GenParams
 from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
 
@@ -26,6 +29,14 @@ _CAPS = AnthropicCapabilities()
 # (output_config.effort). The older thinking={"type":"enabled","budget_tokens":N} is
 # REJECTED by these models ("thinking.type.enabled is not supported for this model").
 _THINKING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+
+def mark_messages(messages: Sequence[BaseMessage], ttl: CacheTtl) -> list[BaseMessage]:
+    """The messages with the breakpoint ones replaced by marked copies (#208)."""
+    out = list(messages)
+    for i in cache.breakpoints(out):
+        out[i] = out[i].model_copy(update={"content": cache.mark_content(out[i].content, ttl)})
+    return out
 
 
 class AnthropicAdapter(LLMAdapter):
@@ -38,6 +49,7 @@ class AnthropicAdapter(LLMAdapter):
         chat_client,
         retry_cfg: RetryConfig | None = None,
         header_templates: dict[str, str] | None = None,
+        cache_ttl: CacheTtl | None = None,
     ):
         self._chat_client = chat_client
         self._retry_cfg = retry_cfg or RetryConfig()
@@ -45,6 +57,27 @@ class AnthropicAdapter(LLMAdapter):
         # Per-request headers filled from the call's thread id; see split_session_headers.
         self._header_templates = dict(header_templates or {})
         self._fallback_session = uuid.uuid4().hex
+        # #208: the cache setting. Only a tool-bound copy marks: the agent node alone repeats a prefix.
+        # The state is a dict so bind copies share the drop.
+        self._cache_ttl = cache_ttl
+        self._marks = False
+        self._cache_state = {"rejected": False}
+
+    def _prepare(self, messages: LanguageModelInput) -> LanguageModelInput:
+        """The marked copy to send, or ``messages`` itself when this call carries no marker."""
+        if self._cache_ttl is None or not self._marks or self._cache_state["rejected"] or not isinstance(messages, list):
+            return messages
+        real = [m for m in messages if isinstance(m, BaseMessage)]
+        return mark_messages(real, self._cache_ttl) if len(real) == len(messages) else messages
+
+    def _drop_marker(self, exc: BaseException) -> bool:
+        """Stop marking after an endpoint refused the marker; ``True`` to retry once."""
+        if not cache.rejects_marker(exc):
+            return False
+        if not self._cache_state["rejected"]:
+            self._cache_state["rejected"] = True
+            logger.warning("{}: endpoint rejected cache_control; sending requests without it", self.model)
+        return True
 
     def _call_kwargs(self, config: RunnableConfig | None) -> dict:
         if not self._header_templates:
@@ -81,7 +114,7 @@ class AnthropicAdapter(LLMAdapter):
             max_tokens=max_tokens,
             **kwargs,
         )
-        return cls(chat_client, retry_cfg, templates)
+        return cls(chat_client, retry_cfg, templates, cache.cache_ttl())
 
     @property
     def model(self) -> str:
@@ -97,17 +130,47 @@ class AnthropicAdapter(LLMAdapter):
         return self._runnable
 
     def invoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
-        return self._runnable.invoke(messages, config, **self._call_kwargs(config))
+        sent = self._prepare(messages)
+        try:
+            return self._runnable.invoke(sent, config, **self._call_kwargs(config))
+        except Exception as exc:
+            if sent is messages or not self._drop_marker(exc):
+                raise
+            return self._runnable.invoke(messages, config, **self._call_kwargs(config))
 
     async def ainvoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
-        return await self._runnable.ainvoke(messages, config, **self._call_kwargs(config))
+        sent = self._prepare(messages)
+        try:
+            return await self._runnable.ainvoke(sent, config, **self._call_kwargs(config))
+        except Exception as exc:
+            if sent is messages or not self._drop_marker(exc):
+                raise
+            return await self._runnable.ainvoke(messages, config, **self._call_kwargs(config))
 
     def stream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> Iterator[BaseMessageChunk]:
-        yield from self._runnable.stream(messages, config, **self._call_kwargs(config))
+        sent = self._prepare(messages)
+        started = False
+        try:
+            for chunk in self._runnable.stream(sent, config, **self._call_kwargs(config)):
+                started = True
+                yield chunk
+        except Exception as exc:
+            if started or sent is messages or not self._drop_marker(exc):
+                raise
+            yield from self._runnable.stream(messages, config, **self._call_kwargs(config))
 
     async def astream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> AsyncIterator[BaseMessageChunk]:
-        async for chunk in self._runnable.astream(messages, config, **self._call_kwargs(config)):
-            yield chunk
+        sent = self._prepare(messages)
+        started = False
+        try:
+            async for chunk in self._runnable.astream(sent, config, **self._call_kwargs(config)):
+                started = True
+                yield chunk
+        except Exception as exc:
+            if started or sent is messages or not self._drop_marker(exc):
+                raise
+            async for chunk in self._runnable.astream(messages, config, **self._call_kwargs(config)):
+                yield chunk
 
     def bind_tools(self, tools: list[BaseTool]) -> "AnthropicAdapter":
         bound = self._chat_client.bind_tools(tools)
@@ -117,6 +180,9 @@ class AnthropicAdapter(LLMAdapter):
         new._runnable = apply_retry(bound, self._retry_cfg)
         new._header_templates = self._header_templates
         new._fallback_session = self._fallback_session
+        new._cache_ttl = self._cache_ttl
+        new._cache_state = self._cache_state
+        new._marks = True
         if hasattr(self, "_ziro_build"):
             setattr(new, "_ziro_build", getattr(self, "_ziro_build"))
         return new

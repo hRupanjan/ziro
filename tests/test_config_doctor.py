@@ -648,3 +648,23 @@ def test_doctor_unrelated_load_error_is_not_put_on_the_root_sandbox_file(
 
     trust.record_trust(root)
     assert not [i for i in _mine(root) if Path(i.file).as_posix().endswith("/.ziro/sandbox_policy.yaml")], _mine(root)
+
+
+def test_models_cache_keys_are_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"models.yaml": 'cache: {enabled: "yes", ttl: 2h, routing_hint: true}\n'})
+    got = _by_path(_mine(root))
+    assert {p: (i.severity, i.effect) for p, i in got.items() if p.startswith("cache")} == {
+        "cache.enabled": ("warning", E.READ_AS_FALSE),
+        "cache.ttl": ("warning", E.DEFAULT_USED),
+        "cache.routing_hint": ("warning", E.IGNORED),
+    }
+
+
+def test_models_cache_not_a_mapping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"models.yaml": "cache: off\n"})
+    assert _by_path(_mine(root))["cache"].effect == E.IGNORED
+
+
+def test_models_cache_valid_is_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"models.yaml": "cache: {enabled: true, ttl: 1h, routing_hints: false}\n"})
+    assert not _mine(root)

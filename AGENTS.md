@@ -441,7 +441,12 @@ Graph is provider-agnostic. Top level = cross-provider infra only; each provider
   the root of the thread's `forked_from` chain keyed by a random per-home salt (`<ZIRO_HOME>/cache_salt`, 0600),
   never the raw id (`adapter.cache_routing_key`); `models.yaml`
   `cache.routing_hints: false` turns both off; a gateway that rejects `prompt_cache_key` as an unknown
-  parameter (400/422) loses it after one rejection. opencode.ai
+  parameter (400/422) loses it after one rejection. #208: an agent call (tool-bound adapter) to Claude marks at most two
+  `cache_control` breakpoints, the last system message and the last message that will reappear unchanged
+  (`ziro/llm/cache.py`): native on message copies, OpenRouter on the finished payload (`caching_chat.py`; `ChatOpenAI`
+  strips the marker from tool messages). A request-only tail message MUST carry the `REQUEST_NOTE` tag, or the marker lands
+  on text that changes every call. `cache.enabled` / `cache.ttl` (`5m`|`1h`); a refused marker is dropped after one retry.
+  opencode.ai
   endpoints get `x-opencode-session` by default (else 400 MissingSessionID).
 - **`ziro/core/config.py`** stays a thin wrapper: `get_llm()`/`get_agent_llm()`/`get_summary_llm()`/
   `get_reflection_llm()` resolve env precedence + `profile.provider`, then delegate to `build_adapter`.

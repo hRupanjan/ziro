@@ -28,6 +28,7 @@ from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LI
 from ziro.graph.steer import steer_message
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import merge_context_messages, prepare_for_model
+from ziro.llm.cache import REQUEST_NOTE, cache_usage
 from ziro.llm.capabilities import mark_rejected
 from ziro.tools.registry import ToolRegistry
 from loguru import logger
@@ -688,7 +689,8 @@ def make_agent_node(
         )
         # Request-only, never persisted: last in the request so the cached prefix holds.
         notes = [n for n in (repeat_note(state["messages"]), time_left_note(window=cfg.get("time_window"))) if n]
-        tail = [HumanMessage("\n".join(notes))] if notes else []
+        # The tag keeps a Claude cache marker off it (#208): its text changes on every call.
+        tail = [HumanMessage("\n".join(notes), additional_kwargs={REQUEST_NOTE: True})] if notes else []
         media_notices: list[str] = []
         seen = set(state.get("turn_notices") or [])
         if stubbed:
@@ -750,6 +752,11 @@ def make_agent_node(
                 runner.run(
                     HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
                 )
+                try:
+                    logger.info("agent_turn cache_read={} cache_write={} input={}", *cache_usage(response),
+                                (getattr(response, "usage_metadata", None) or {}).get("input_tokens", 0))
+                except Exception:
+                    pass
                 finish_reason = getattr(response, "response_metadata", {}).get(
                     "finish_reason", ""
                 )
