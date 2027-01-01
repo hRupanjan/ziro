@@ -37,6 +37,7 @@ def _clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DATABASE_URL", "")
     for name in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "OPENCODE_API_KEY",
+                 "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
                  "ANTHROPIC_AUTH_TOKEN", "ZIRO_LLM_PROVIDER", "DEEPSEEK_MODEL", "OPENROUTER_MODEL"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
