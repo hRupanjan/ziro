@@ -19,6 +19,7 @@ import pytest
 from langgraph.store.memory import InMemoryStore
 
 from tests.usage_gateway import _anthropic
+from ziro.core import ui_prefs
 from ziro.llm import registry
 from ziro.llm.custom import load_custom_providers, save_custom_provider
 from ziro.secrets import SecretStoreError
@@ -45,6 +46,7 @@ def _clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
     monkeypatch.setattr(login, "_REFUSED", set())
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
     before = dict(registry._PROVIDERS)
     yield
     registry._PROVIDERS.clear()
@@ -464,7 +466,10 @@ async def _repl(monkeypatch: pytest.MonkeyPatch, lines: list[str | Callable[[], 
     monkeypatch.setattr("getpass.getpass", no_getpass)
     monkeypatch.setattr("ziro.core.embeddings.EmbeddingsProvider.start_warming", lambda *a, **k: None)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    await asyncio.wait_for(main.chat("u", agent="plain"), timeout=60)
+    try:
+        await asyncio.wait_for(main.chat("u", agent="plain"), timeout=60)
+    finally:
+        idle.set()  # the reader thread is a daemon: without this it polls on into later tests
 
 
 async def test_repl_login_switches_the_chat_and_the_default(
