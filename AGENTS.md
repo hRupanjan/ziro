@@ -593,7 +593,8 @@ instant shell. `ziro setup` re-opens the wizard.
   `run_logout`) for `ziro login`, the REPL's `/login`, `/logout`, `/settings` and its first-run setup. They take
   `ask`/`say`: the REPL passes `session.repl_input.ask` from a thread, the terminal `terminal_ask`. `run_login` saves
   the login; the CALLER saves the default pair, after the chat switched, so a refused switch changes nothing. The TUI
-  answers these commands itself. No text, error or argparse message may repeat what the user typed.
+  uses `ziro_cli/tui/screens/login.py` in chat, setup and settings. A key is saved at once. Switches and sign-out wait
+  for the turn to finish. No text, error or argparse message may repeat what the user typed.
   A signed-out provider: `llm/not_connected.py` (`NotConnectedAdapter`, and `SignOutGate`, which stops adapters that
   were built before the sign-out); both front-ends ask `waits_for()` before each turn and keep the typed text. `keep_pair()` holds an open chat on its
   provider when the defaults move; only a chat that never had a provider follows them.

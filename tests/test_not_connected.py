@@ -541,9 +541,8 @@ async def test_tui_keeps_the_text_and_still_runs_commands() -> None:
         assert len(runner.runs) == 1
 
 
-@pytest.mark.parametrize(("line", "command"), [
-    ("/login", "ziro login"), ("/connect deepseek", "ziro login"), ("/logout deepseek", "ziro logout")])
-async def test_tui_sends_the_user_to_a_terminal(line: str, command: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("line", ["/login", "/connect deepseek", "/logout deepseek"])
+async def test_tui_handles_login_itself(line: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Without its own branch the TUI would run the REPL's handler, which reads the terminal."""
     from ziro_cli.cli import login as cli_login
     from ziro_cli.tui.app import ZiroTUI
@@ -560,8 +559,10 @@ async def test_tui_sends_the_user_to_a_terminal(line: str, command: str, monkeyp
         await pilot.pause()
         app.query_one(ChatInput).value = line
         await pilot.press("enter")
-        await app.workers.wait_for_complete()
-        assert f"Run `{command}` in a terminal." in _transcript_text(app).replace("\n", "")
+        from ziro_cli.tui.screens.login import KeyScreen, ProviderListScreen
+
+        assert isinstance(app.screen, (ProviderListScreen, KeyScreen))
+        await pilot.press("escape")
         assert runner.runs == []
 
 

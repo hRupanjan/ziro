@@ -26,10 +26,15 @@ MARKER = "made-up-MARKER-9876"
 @pytest.fixture(autouse=True)
 def clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    from ziro_cli.tui import theme
+
+    monkeypatch.setattr(theme, "_ACTIVE", theme.BUILTIN_CARBON)
     monkeypatch.setattr("ziro.core.ui_prefs.PREFS_PATH", tmp_path / "prefs.json")
     for name in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY",
-                 "OPENCODE_API_KEY", "ZIRO_LLM_PROVIDER", "DEEPSEEK_MODEL", "OLLAMA_MODEL"):
-        monkeypatch.delenv(name, raising=False)
+                 "OPENCODE_API_KEY", "OPENROUTER_MODEL", "ZIRO_LLM_PROVIDER", "DEEPSEEK_MODEL", "OLLAMA_MODEL"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     monkeypatch.setattr(registry, "_PROVIDERS", registry._PROVIDERS.copy())
     monkeypatch.setattr(login, "_REFUSED", set())
 
@@ -255,3 +260,251 @@ async def test_key_page_opens_only_on_request(monkeypatch: pytest.MonkeyPatch) -
         assert pages == ["https://platform.deepseek.com/api_keys"]
         assert app.screen.query_one(Input).value == ""
         await pilot.press("escape")
+
+
+async def test_login_during_a_turn_waits_to_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_tui import _FakeRunner, _transcript_text
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.widgets import ChatInput
+
+    runner = _FakeRunner(active_provider="openai")
+    saved: list[tuple[str, str]] = []
+
+    def save(provider: str, model: str) -> None:
+        assert (runner.active_provider, runner.active_model) == (provider, model)
+        saved.append((provider, model))
+
+    monkeypatch.setattr(login, "save_default_pair", save)
+    app = ZiroTUI(runner)  # type: ignore[arg-type]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+        box = app.query_one(ChatInput)
+        box.value = "/connect deepseek"
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, KeyScreen))
+        app.screen.query_one(Input).post_message(Paste(MARKER))
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ModelPickerModal))
+        assert provider_ready("deepseek")
+        app.screen.query_one(Input).post_message(Paste(MARKER))
+        await pilot.press("enter")
+        await until(pilot, lambda: app._deferred_actions)
+        assert not saved and not runner.switches and not box.value and MARKER not in _transcript_text(app)
+        app._busy = False
+        await app._drain_deferred_actions()
+        assert saved == [("deepseek", "deepseek-flash")]
+
+
+async def test_sign_out_of_the_open_chat_keeps_the_typed_text() -> None:
+    from tests.test_tui import _FakeRunner, _transcript_text
+    from ziro_cli.secrets_store import save_credential
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.widgets import ChatInput
+
+    class Runner(_FakeRunner):
+        def hold_pair(self) -> None:
+            self.switches.append(("hold", self.active_model))
+
+        async def rebind(self) -> None:
+            self.switches.append(("rebind", self.active_model))
+
+    save_credential("OPENAI_API_KEY", MARKER)
+    runner = Runner(active_provider="openai")
+    app = ZiroTUI(runner)  # type: ignore[arg-type]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+        box = app.query_one(ChatInput)
+        box.value = "/logout openai"
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, SignOutScreen))
+        await pilot.press("enter", "enter")
+        await until(pilot, lambda: app._deferred_actions)
+        box.value = "still typing"
+        assert provider_ready("openai") and not runner.switches
+        app._busy = False
+        await app._drain_deferred_actions()
+        assert not provider_ready("openai") and box.value == "still typing"
+        assert runner.switches == [("hold", "fake-model"), ("rebind", "fake-model")]
+        assert "Signed out of OpenAI" in _transcript_text(app)
+
+
+@pytest.mark.parametrize("leave", [True, False])
+async def test_first_run(leave: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.state.env_store import read_env_file
+    from ziro_cli.onboarding.flow import FlowState, Step, build_initial_state, compute_steps
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.screens.wizard import WizardScreen
+
+    state = FlowState(None, None, None, user_id="test", agent_id="default")
+    complete: list[object] = []
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda *args: complete.append(args))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await until(pilot, lambda: isinstance(app.screen, ProviderListScreen) and app.screen.query_one(OptionList).option_count)
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, KeyScreen))
+        app.screen.query_one(Input).value = MARKER
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ModelPickerModal))
+        assert provider_ready("openrouter") and "ZIRO_LLM_PROVIDER" not in read_env_file()
+        if leave:
+            await pilot.press("escape")
+        else:
+            await until(pilot, lambda: app.screen.query_one(OptionList).option_count)
+            await pilot.press("enter")
+            await until(pilot, lambda: isinstance(app.screen, WizardScreen) and app.screen.query_one(OptionList).option_count)
+            assert isinstance(app.screen, WizardScreen)
+            assert app.screen._section() == "theme" and "ZIRO_LLM_PROVIDER" not in read_env_file()
+            await pilot.press("enter", "escape")
+            await until(pilot, lambda: complete)
+            assert read_env_file()["ZIRO_LLM_PROVIDER"] == "openrouter"
+            assert read_env_file()["OPENROUTER_MODEL"] == "one"
+    next_start = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
+    assert (Step.WIZARD in compute_steps(next_start)) is leave
+    assert login.provider_rows()[0].status == "signed in"
+
+
+@pytest.mark.parametrize("theme", ["ziro", "carbon", "nord", "gruvbox"])
+async def test_narrow_provider_list_keeps_the_last_row_and_hint_visible(theme: str) -> None:
+    from tests.test_tui import _FakeRunner
+    from ziro_cli.tui.app import ZiroTUI
+
+    app = ZiroTUI(_FakeRunner(), initial_theme=theme)  # type: ignore[arg-type]
+    async with app.run_test(size=(52, 18)) as pilot:
+        await app._handle_command("/login")
+        await pilot.pause()
+        await until(pilot, lambda: isinstance(app.screen, ProviderListScreen) and app.screen.query_one(OptionList).option_count)
+        await pilot.press("up")
+        options = app.screen.query_one(OptionList)
+        assert options.highlighted == options.option_count - 1
+        assert options.scroll_y == options.max_scroll_y
+        hint = app.screen.query_one(".login-hint", Static)
+        assert hint.region.bottom < app.size.height
+        await pilot.press("escape")
+
+
+@pytest.mark.parametrize("refuse", [False, True])
+async def test_a_new_settings_key_does_not_pin_the_chat(refuse: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_tui import _FakeRunner, _transcript_text
+    from ziro.hooks.model_switch import ModelSwitchRefused
+    from ziro_cli.tui.app import ZiroTUI
+
+    class Runner(_FakeRunner):
+        async def switch_model(self, model: str, provider: str | None = None, *, source: str | None = None,
+                               approve: object = None) -> None:
+            assert refuse and source == "picker" and (provider, model) == ("openai", "two")
+            raise ModelSwitchRefused("declined")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "exported")
+    runner = Runner(active_provider="openai", active_model="two")
+    app = ZiroTUI(runner)  # type: ignore[arg-type]
+    async with app.run_test() as pilot:
+        await app._handle_command("/settings")
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ProviderListScreen) and app.screen.query_one(OptionList).option_count)
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ProviderMenuScreen))
+        await pilot.press("down", "enter")
+        await until(pilot, lambda: isinstance(app.screen, KeyScreen))
+        app.screen.query_one(Input).value = MARKER
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ModelPickerModal) and app.screen.query_one(OptionList).option_count)
+        await pilot.press("enter" if refuse else "escape")
+        await until(pilot, lambda: runner.switches)
+        await app.workers.wait_for_complete()
+        assert runner.switches == [("rebind", "two")]
+        assert stored_login("OPENAI_API_KEY") == MARKER
+        from ziro.state.env_store import read_env_file
+
+        assert "ZIRO_LLM_PROVIDER" not in read_env_file()
+        assert ("declined" in _transcript_text(app)) is refuse
+
+
+async def test_mouse_sign_out_needs_two_clicks() -> None:
+    from ziro_cli.secrets_store import save_credential
+
+    save_credential("OPENAI_API_KEY", MARKER)
+    app = Host(ProviderListScreen(mode="logout"))
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: app.screen.query_one(OptionList).option_count)
+        await pilot.click(OptionList, offset=(2, 1))
+        await until(pilot, lambda: isinstance(app.screen, SignOutScreen))
+        await pilot.click("#sign-out")
+        assert provider_ready("openai") and isinstance(app.screen, SignOutScreen)
+        await pilot.click("#sign-out")
+        await until(pilot, lambda: app.results)
+        assert not provider_ready("openai")
+
+
+async def test_escape_while_loading_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    returned = threading.Event()
+
+    def slow(provider: str) -> list[str]:
+        started.set()
+        try:
+            release.wait(6)
+            return ["late"]
+        finally:
+            returned.set()
+
+    monkeypatch.setattr("ziro.llm.capabilities.list_models", slow)
+    app = Host(ProviderListScreen(start="deepseek"))
+    async with app.run_test() as pilot:
+        try:
+            await until(pilot, lambda: isinstance(app.screen, KeyScreen))
+            app.screen.query_one(Input).value = MARKER
+            await pilot.press("enter")
+            await until(pilot, started.is_set)
+            await pilot.press("escape")
+            await until(pilot, lambda: app.results)
+            assert app.results == [None] and provider_ready("deepseek") and not returned.is_set()
+        finally:
+            release.set()
+            await until(pilot, returned.is_set)
+        assert len(app.screen_stack) == 1
+
+
+async def test_header_only_entry_has_no_key_to_remove() -> None:
+    from ziro.llm.custom import save_custom_provider
+
+    save_custom_provider("corp", style="anthropic", base_url="https://corp.example",
+                         headers={"authorization": f"Bearer {MARKER}"}, models=["one"])
+    app = Host(ProviderListScreen(mode="logout", start="corp"))
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: "no key to remove" in status(app))
+        assert app.screen is app.providers and provider_ready("corp")
+        assert MARKER not in app.export_screenshot()
+
+
+async def test_model_list_validation_runs_off_the_ui_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    checked: list[threading.Thread] = []
+
+    def validate(name: str) -> bool:
+        checked.append(threading.current_thread())
+        return True
+
+    monkeypatch.setattr(login, "usable_model", validate)
+    monkeypatch.setenv("OPENAI_API_KEY", MARKER)
+    app = Host(ProviderListScreen(start="openai"))
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: isinstance(app.screen, ProviderMenuScreen))
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ModelPickerModal) and app.screen.query_one(OptionList).option_count)
+        await pilot.press("o", "n", "e")
+        assert checked and threading.main_thread() not in checked
+        await pilot.press("escape")
+
+
+async def test_key_hint_back_click_never_submits_the_key() -> None:
+    app = Host(ProviderListScreen(start="deepseek"))
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: isinstance(app.screen, KeyScreen))
+        key = app.screen.query_one(Input)
+        key.value = MARKER
+        await pilot.click(".login-hint", offset=(26, 0))
+        await pilot.pause()
+        assert app.screen is app.providers and not key.value
+        assert not provider_ready("deepseek")

@@ -343,6 +343,10 @@ def save_default_pair(label: str, model: str) -> None:
         if label not in PROVIDER_ENV:
             update_custom_providers(first)
         persist_env({DEFAULT_PROVIDER_ENV: label, provider_env(label)["model"]: model})
+        from ziro.core.ui_prefs import set_setup_pending, setup_pending
+
+        if setup_pending():
+            set_setup_pending(False)
 
 
 def save_own_provider(

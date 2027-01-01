@@ -343,7 +343,7 @@ Typed into a running session and dispatched before the LLM.
 | `/thread [n\|id\|new]` (`/threads`, `/resume`) | List, resume, or start threads |
 | `/new` (Ctrl+N) | Start a fresh thread |
 | `/model [id\|info]` | Switch the model, rebuilding the LLM; `info` shows its capabilities |
-| `/login [provider]` (`/connect`), `/logout [provider]` | Sign in to a provider or out of it, in the plain chat (in the full-screen chat, run `ziro login` in a terminal) |
+| `/login [provider]` (`/connect`), `/logout [provider]` | Sign in, switch providers or sign out in full-screen or plain chat |
 | `/settings` | Edit API key, model, theme, Langfuse, and database |
 | `/think <high\|medium\|low\|off>` | Set reasoning effort live |
 | `/memory` | Show and manage project memory |

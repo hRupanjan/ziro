@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from ziro_cli.tui.path_index import PathIndex
     from ziro_cli.tui.screens.info_modals import SideAnswerModal
     from ziro_cli.onboarding.flow import FlowState
+    from ziro_cli.onboarding.login import SignOutPlan
     from ziro.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
@@ -173,12 +174,7 @@ class ZiroTUI(App):
     CSS_PATH = "styles.tcss"
     _last_ctrl_c: float = 0.0  # monotonic time of the last Ctrl+C (double-tap quit)
     BINDINGS = [
-        # Priority so it reaches the App even while a modal OR a full-screen
-        # (wizard, pickers, approval, MCP panel, …) is on top — a non-priority
-        # binding is excluded from a pushed screen's binding chain, so Ctrl+C
-        # would otherwise be dead exactly where it's needed most (the mandatory
-        # API-key wizard had NO other way out — see WizardScreen's Esc handling
-        # below for the matching fix). Mirrors the ctrl+s precedent 3 lines down.
+        # Non-priority app bindings are excluded while a modal or setup screen is open.
         Binding("ctrl+c", "request_quit", "Quit", priority=True),
         ("ctrl+l", "clear", "Clear"),
         # Stop the in-flight turn at any time (also via the /stop command). Priority so
@@ -590,20 +586,27 @@ class ZiroTUI(App):
             return
         step = steps[0]
         if step is Step.WIZARD:
+            from ziro_cli.tui.screens.login import ProviderListScreen
             from ziro_cli.tui.screens.wizard import WizardScreen
 
             def _wizard_done(result: bool | str | None) -> None:
                 if result == BACK:
-                    self._flow_back()
+                    self._advance_flow()
                     return
                 self._flow_history.append(dataclasses.replace(state))
-                from ziro.state.env_store import api_key_present
-
-                state.key_present = api_key_present()
+                state.key_present = True
                 state.setup_forced = False
                 self._advance_flow()
 
-            self.push_screen(WizardScreen(), _wizard_done)
+            def _provider_done(pair: tuple[str, str] | None) -> None:
+                if pair:
+                    self.push_screen(WizardScreen(pair=pair), _wizard_done)
+                else:
+                    self.exit()
+
+            self.push_screen(ProviderListScreen(mode="setup"), _provider_done)
+            return
+
         elif step is Step.USER:
             from ziro_cli.tui.screens.pickers import UserPickerScreen
 
@@ -2599,9 +2602,21 @@ class ZiroTUI(App):
         if name in ("help", "h"):
             self._show_help()
             return True
-        if name in ("login", "connect", "logout"):  # the registry's handlers read the REPL's terminal
-            log.write(f"Run `ziro {'logout' if name == 'logout' else 'login'}` in a terminal.")
+        if name in ("login", "connect", "logout"):
+            from ziro_cli.tui.screens.login import ProviderListScreen
+
+            assert self.runner is not None
+            active = (self.runner.active_provider or "", self.runner.active_model or "")
+            providers = ProviderListScreen(active=active, start=arg or None,
+                                           mode="logout" if name == "logout" else "login")
+
+            def _picked_provider(pair: tuple[str, str] | None) -> None:
+                if pair or providers.changed or providers.sign_out:
+                    self._apply_login(pair, providers.sign_out)
+
+            self.push_screen(providers, _picked_provider)
             return True
+
         # Past here every command touches the engine; _handle_command is only reached
         # via _dispatch_line when build_ready, so the runner is set.
         assert self.runner is not None
@@ -3002,40 +3017,8 @@ class ZiroTUI(App):
                     return  # visited but not edited → no rebind
                 section = result.section
                 provider = result.provider  # the provider the sub-wizard operated on
-                if section == "key":
-                    notice = "rebinding with the new key"
-                    self.run_worker(self._plaintext_key_notice(), group="secret-notice")
-
-                    async def _apply_key() -> None:
-                        assert self.runner is not None
-                        await self.runner.switch_model(self.runner.active_model, self.runner.active_provider)
-
-                    if self._defer_or_run(
-                        f"[dim]{notice}: queued, applies when this turn "
-                        f"finishes[/dim]",
-                        notice,
-                        lambda: self._switch_worker(_apply_key(), notice, clear=False),
-                    ):
-                        return
-                    self._switch(_apply_key(), notice, clear=False)
-                elif section == "provider":
-                    from ziro.core.config import get_default_model
-
-                    model = get_default_model(provider)  # the SELECTED provider's model
-                    notice = f"provider → {provider} · {model}"
-
-                    async def _apply_provider(p: str = provider, m: str = model) -> None:
-                        assert self.runner is not None
-                        await self.runner.switch_provider(p, m)
-
-                    if self._defer_or_run(
-                        f"[dim]{notice}: queued, applies when this turn "
-                        f"finishes[/dim]",
-                        notice,
-                        lambda: self._switch_worker(_apply_provider(), notice, clear=False),
-                    ):
-                        return
-                    self._switch(_apply_provider(), notice, clear=False)
+                if section == "provider":
+                    self._apply_login((provider, result.model) if result.model else None, result.sign_out)
                 elif section == "model":
                     from ziro.core.config import get_default_model
 
@@ -3658,6 +3641,44 @@ class ZiroTUI(App):
         assert self.runner is not None
         await self.runner.fork(at_message_id=mid, name=name)
         await self.runner._resync_plugin_mcp()
+
+    def _apply_login(self, pair: tuple[str, str] | None, plan: SignOutPlan | None) -> None:
+        from ziro.hooks.model_switch import ModelSwitchRefused
+        from ziro_cli.onboarding import login
+
+        runner = self.runner
+        assert runner is not None
+        console = _LogConsole(self.query_one(TranscriptLog))
+        notice = ("sign out" if plan else f"model → {markup_escape(pair[1])}" if pair else "login updated")
+
+        async def apply() -> None:
+            try:
+                if plan:
+                    if runner.active_provider in plan.labels:
+                        runner.hold_pair()
+                    message = await asyncio.to_thread(login.sign_out, plan, active=runner.active_provider)
+                    console.print(markup_escape(message))
+                if pair:
+                    provider, model = pair
+                    try:
+                        await runner.switch_model(model, provider, source="picker", approve=self._approve_cross)
+                    except ModelSwitchRefused:
+                        runner.keep_pair()
+                        await runner.rebind()
+                        raise
+                    await asyncio.to_thread(login.save_default_pair, provider, model)
+                else:
+                    if not plan or runner.active_provider not in plan.labels:
+                        runner.keep_pair()
+                    await runner.rebind()
+            except login.SignInError as exc:
+                raise ValueError(str(exc)) from None
+
+        if not self._defer_or_run(
+            f"[dim]{notice} queued, applies when this turn finishes[/dim]", notice,
+            lambda: self._switch_worker(apply(), notice, clear=False),
+        ):
+            self._switch(apply(), notice, clear=False)
 
     def _switch(
         self, coro: "Coroutine[Any, Any, None]", notice: str, *,

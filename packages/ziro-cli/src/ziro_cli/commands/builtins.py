@@ -134,6 +134,7 @@ def is_stop_command(line: str) -> bool:
 # ``memory`` is deliberately absent: ``/memory forget`` mutates the store at once,
 # so a mid-turn ``/memory`` queues until the turn ends.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
+    "login", "connect", "logout",
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
     "mode", "tasks", "usage", "lsp", "fork", "side", "steer", "queue",

@@ -155,6 +155,7 @@ def build_initial_state(
     would otherwise surface as a raw traceback on the two interactive call
     sites (TUI launch, REPL fallback). ``last_user()`` never needs this check —
     only ``touch_user`` ever writes it, and that write is already validated."""
+    from ziro.core.ui_prefs import setup_pending
     from ziro.state.env_store import api_key_present
     from ziro.state.users import last_user, validate_user_id
 
@@ -171,7 +172,7 @@ def build_initial_state(
 
     state = FlowState(
         user_flag=user_flag, agent_flag=agent_flag, thread_flag=thread_flag,
-        setup_forced=setup_forced, flavour_forced=flavour_forced,
+        setup_forced=setup_forced or setup_pending(), flavour_forced=flavour_forced,
         key_present=api_key_present(),
     )
     if agent_flag:

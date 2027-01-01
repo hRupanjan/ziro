@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import webbrowser
-from typing import Literal
+from typing import Literal, TypeVar
 
 from rich.text import Text
 from textual import on
@@ -16,6 +16,7 @@ from textual.widgets import Button, Input, OptionList, Select, Static
 from textual.widgets.option_list import Option
 
 from ziro.core.paths import resolve_user_root
+from ziro.core.ui_prefs import set_setup_pending
 from ziro.llm import catalog_models
 from ziro.llm.catalog import CatalogEntry, catalog_entry
 from ziro.llm.custom import entry_model, load_custom_providers
@@ -27,10 +28,12 @@ from ziro_cli.tui.screens.info_modals import FilterInput, ModelPickerModal
 Pair = tuple[str, str]
 
 
-class ProviderListScreen(ModalScreen[Pair | None]):
-    BINDINGS = [("escape", "dismiss", "Close")]
+Result = TypeVar("Result")
+
+
+class LoginModal(ModalScreen[Result]):
     DEFAULT_CSS = """
-    ProviderListScreen, ProviderMenuScreen, SignOutScreen, KeyScreen, OllamaScreen, CustomProviderScreen {
+    LoginModal {
         align: center middle;
     }
     .login-box {
@@ -38,14 +41,19 @@ class ProviderListScreen(ModalScreen[Pair | None]):
         border: round $primary; padding: 0 2; background: $surface;
     }
     .login-box OptionList { height: auto; max-height: 58vh; border: none; padding: 0; }
+    .login-box OptionList > .option-list--option-disabled { color: $text-muted; }
     .login-box Input { margin: 0; }
-    .login-box .modal-title { margin: 0; }
-    .login-box .modal-hint { margin: 0; }
+    .login-box .login-title { text-style: bold; color: $primary; }
+    .login-box .login-hint { color: $text-muted; }
     .login-box #login-status { color: $warning; height: auto; }
     .login-box Horizontal { height: auto; }
-    .login-box Button { margin-right: 1; min-width: 10; }
+    .login-box Button { margin-right: 1; min-width: 10; width: auto; }
     .login-box #key-url { color: $accent; }
     """
+
+
+class ProviderListScreen(LoginModal[Pair | None]):
+    BINDINGS = [("escape", "dismiss", "Close")]
 
     def __init__(self, *, active: Pair | None = None, start: str | None = None,
                  mode: Literal["login", "logout", "setup"] = "login") -> None:
@@ -61,11 +69,11 @@ class ProviderListScreen(ModalScreen[Pair | None]):
     def compose(self) -> ComposeResult:
         title = "Sign out" if self.mode == "logout" else "Connect a provider"
         with Vertical(classes="login-box"):
-            yield Static(title, classes="modal-title", markup=False)
+            yield Static(title, classes="login-title", markup=False)
             yield FilterInput(placeholder="Type to search", classes="login-filter")
             yield OptionList(markup=False)
             yield Static("Reading providers…", id="login-status", markup=False)
-            yield Static("↑↓ move · Enter opens · Esc closes", classes="modal-hint")
+            yield Static("↑↓ move · Enter opens · Esc closes", classes="login-hint")
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
@@ -73,7 +81,7 @@ class ProviderListScreen(ModalScreen[Pair | None]):
 
     async def _load(self) -> None:
         home = await asyncio.to_thread(resolve_user_root)
-        title = self.query_one(".modal-title", Static)
+        title = self.query_one(".login-title", Static)
         title.update(f"{title.content}     home: {home.name.removeprefix('.ziro-').lstrip('.')}")
         rows = await asyncio.to_thread(login.provider_rows, self.active[0] if self.active else None)
         if self.mode == "logout":
@@ -81,14 +89,17 @@ class ProviderListScreen(ModalScreen[Pair | None]):
         self._rows = rows
         self._filter()
         if self.start:
-            row = next((r for r in rows if r.label == self.start), None)
+            start = self.start.lower() if catalog_entry(self.start.lower()) else self.start
+            row = next((r for r in rows if r.label == start), None)
             if row:
                 await self._open(row)
             else:
                 self._status("That provider is not connected." if self.mode == "logout" else "Unknown provider.")
 
     def _status(self, message: str) -> None:
-        self.query_one("#login-status", Static).update(message)
+        status = self.query_one("#login-status", Static)
+        status.update(message)
+        status.display = bool(message)
 
     def on_input_changed(self) -> None:
         self._filter()
@@ -107,11 +118,11 @@ class ProviderListScreen(ModalScreen[Pair | None]):
             detail = row.status or row.note
             if row.own_entry and row.status:
                 detail += ", " + row.note
-            line = Text(f"  {row.name:<16} {detail}")
+            line = Text(f"{row.name:<15} {detail}")
             if row.this_chat:
                 line.append("  ● this chat", style="bold")
             if row.is_default:
-                line.append("  default for new chats")
+                line.append(("\n" + " " * 16 if row.this_chat else "  ") + "default for new chats")
             options.add_option(Option(line, id=str(i)))
         if options.option_count:
             options.highlighted = 1
@@ -153,7 +164,7 @@ class ProviderListScreen(ModalScreen[Pair | None]):
                     if self.active:
                         self.sign_out = plan  # the chat must wait for the running turn
                     else:
-                        self.notify(await asyncio.to_thread(login.sign_out, plan))
+                        self.notify(await asyncio.to_thread(login.sign_out, plan), markup=False)
                     self.dismiss(None)
                 return
         if not label:
@@ -172,7 +183,7 @@ class ProviderListScreen(ModalScreen[Pair | None]):
                    await asyncio.to_thread(_current_model, label, entry))
         if entry and entry.ask_address:
             address = await asyncio.to_thread(_address, entry)
-            ollama = OllamaScreen(entry, address, current, auto=action == "use")
+            ollama = OllamaScreen(entry, address, current, auto=action == "use", setup=self.mode == "setup")
             model = await self.app.push_screen_wait(ollama)
             if ollama.saved:
                 self.changed = True
@@ -183,8 +194,10 @@ class ProviderListScreen(ModalScreen[Pair | None]):
             if not await self.app.push_screen_wait(KeyScreen(row, entry, offer)):
                 return
             self.changed = True
+        if self.mode == "setup" and self.changed:
+            await asyncio.to_thread(set_setup_pending, True)
         if self.changed and (notice := await asyncio.to_thread(secrets_store.plaintext_key_notice)):
-            self.notify(notice)
+            self.notify(notice, severity="warning", timeout=20, markup=False)
         model = await self.app.push_screen_wait(ModelPickerModal(current, label, login=True))
         self.dismiss((label, model) if model else None)
 
@@ -201,7 +214,7 @@ def _address(entry: CatalogEntry) -> str:
     return catalog_models.ollama_root(load_custom_providers().get(entry.id, {}).get("base_url") or entry.base_url)
 
 
-class ProviderMenuScreen(ModalScreen[str | None]):
+class ProviderMenuScreen(LoginModal[str | None]):
     BINDINGS = [("escape", "dismiss", "Back")]
 
     def __init__(self, row: login.ProviderRow, entry: CatalogEntry | None, plan: login.SignOutPlan) -> None:
@@ -213,12 +226,12 @@ class ProviderMenuScreen(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="login-box"):
-            yield Static(f"{self.row.name}  ·  {self.row.status}", classes="modal-title", markup=False)
+            yield Static(f"{self.row.name}  ·  {self.row.status}", classes="login-title", markup=False)
             options = [Option("Use it     pick a model", id="use"), Option(self.new, id="new")]
             if self.can_remove:
                 options.append(Option("Sign out", id="out"))
             yield OptionList(*options)
-            yield Static("Enter opens · Esc goes back", classes="modal-hint")
+            yield Static("Enter opens · Esc goes back", classes="login-hint")
 
     def on_mount(self) -> None:
         if self.row.status == "sign in again":
@@ -228,7 +241,7 @@ class ProviderMenuScreen(ModalScreen[str | None]):
         self.dismiss(event.option.id)
 
 
-class SignOutScreen(ModalScreen[bool]):
+class SignOutScreen(LoginModal[bool]):
     BINDINGS = [("escape", "cancel", "Cancel"), ("left,right,up,down", "move", "Move")]
 
     def __init__(self, plan: login.SignOutPlan) -> None:
@@ -238,11 +251,11 @@ class SignOutScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="login-box"):
-            yield Static(self.plan.question, classes="modal-title", markup=False)
+            yield Static(self.plan.question, classes="login-title", markup=False)
             with Horizontal():
                 yield Button("Sign out", id="sign-out")
                 yield Button("Cancel", id="cancel")
-            yield Static("Enter twice to sign out · Esc goes back", classes="modal-hint")
+            yield Static("Enter twice to sign out · Esc goes back", classes="login-hint")
 
     def on_mount(self) -> None:
         self.query_one(Button).active_effect_duration = 0
@@ -265,7 +278,7 @@ class SignOutScreen(ModalScreen[bool]):
             self.dismiss(True)
         else:
             self.confirm = True
-            event.button.label = "Confirm sign out"
+            event.button.label = "Confirm"
 
 
 class _Secret(Input):
@@ -302,7 +315,7 @@ class _Secret(Input):
         self.value = ""
 
 
-class KeyScreen(ModalScreen[bool]):
+class KeyScreen(LoginModal[bool]):
     BINDINGS = [("escape", "back", "Back")]
 
     def __init__(self, row: login.ProviderRow, entry: CatalogEntry | None, offer: str | None) -> None:
@@ -315,7 +328,7 @@ class KeyScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="login-box"):
-            yield Static(self.row.name, classes="modal-title", markup=False)
+            yield Static(self.row.name, classes="login-title", markup=False)
             if self.entry:
                 yield Static(f"1. Make a key:  {self.entry.key_url}", id="key-url")
                 if self.entry.id == "opencode-go":
@@ -328,7 +341,9 @@ class KeyScreen(ModalScreen[bool]):
             yield _Secret(id="login-key")
             yield Static("", id="login-status", markup=False)
             hint = "Enter checks and saves" if self.entry else "Enter saves"
-            yield Static(hint + " · Esc goes back" + (" · o opens it" if self.entry else ""), classes="modal-hint")
+            link = " · [@click=screen.open_page]o opens it[/]" if self.entry else ""
+            yield Static(f"[@click=screen.submit]{hint}[/] · [@click=screen.back]Esc goes back[/]{link}",
+                         classes="login-hint")
 
     @on(Click, "#key-url")
     def action_open_page(self) -> None:
@@ -346,8 +361,7 @@ class KeyScreen(ModalScreen[bool]):
             self._retry = None
             self.dismiss(False)
 
-    @on(Click, ".modal-hint")
-    def submit_click(self) -> None:
+    def action_submit(self) -> None:
         self.on_input_submitted()
 
     def on_input_submitted(self) -> None:
@@ -400,26 +414,28 @@ class KeyScreen(ModalScreen[bool]):
             self._checking = self._saving = False
 
 
-class OllamaScreen(ModalScreen[str | None]):
+class OllamaScreen(LoginModal[str | None]):
     BINDINGS = [("escape", "back", "Back")]
 
-    def __init__(self, entry: CatalogEntry, address: str, current: str, *, auto: bool = False) -> None:
+    def __init__(self, entry: CatalogEntry, address: str, current: str, *, auto: bool = False, setup: bool = False) -> None:
         super().__init__()
         self.entry = entry
         self.address = address
         self.current = current
         self.auto = auto
+        self.setup = setup
         self.saved = False
         self._phase = "address"
         self._model = ""
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="login-box"):
-            yield Static("Ollama", classes="modal-title")
+            yield Static("Ollama", classes="login-title")
             yield Static("Server address")
             yield Input(self.address)
             yield Static("", id="login-status", markup=False)
-            yield Static("Enter connects · Esc goes back", classes="modal-hint")
+            yield Static("[@click=screen.submit]Enter connects[/] · [@click=screen.back]Esc goes back[/]",
+                         classes="login-hint")
 
     def on_mount(self) -> None:
         if self.auto:
@@ -443,8 +459,7 @@ class OllamaScreen(ModalScreen[str | None]):
             self._phase = "closed"
             self.dismiss(None)
 
-    @on(Click, ".modal-hint")
-    def submit_click(self) -> None:
+    def action_submit(self) -> None:
         self.on_input_submitted()
 
     def on_input_submitted(self) -> None:
@@ -477,6 +492,8 @@ class OllamaScreen(ModalScreen[str | None]):
             self._status(str(exc))
             return
         self.saved = True
+        if self.setup:
+            await asyncio.to_thread(set_setup_pending, True)
         names = [m.id for m in result.models]
         notes = {m.id: " (no tools)" for m in result.models if m.tools is False}
         model = await self.app.push_screen_wait(ModelPickerModal(
@@ -486,7 +503,7 @@ class OllamaScreen(ModalScreen[str | None]):
             return
         self._model = model
         self._phase = "loading"
-        self.query_one(".modal-hint", Static).update("Esc skips loading")
+        self.query_one(".login-hint", Static).update("[@click=screen.back]Esc skips loading[/]")
         self._status(f"Checking {model} in Ollama…")
         length = await asyncio.to_thread(catalog_models.ollama_running_context, self.address, model)
         if length is None and self._phase == "loading":
@@ -508,12 +525,13 @@ class OllamaScreen(ModalScreen[str | None]):
         if warning := login.ollama_window_note(length):
             self._phase = "continue"
             self._status(warning)
-            self.query_one(".modal-hint", Static).update("Enter continues · Esc cancels")
+            self.query_one(".login-hint", Static).update(
+                "[@click=screen.submit]Enter continues[/] · [@click=screen.back]Esc cancels[/]")
         else:
             self.dismiss(self._model)
 
 
-class CustomProviderScreen(ModalScreen[str | None]):
+class CustomProviderScreen(LoginModal[str | None]):
     BINDINGS = [("escape", "back", "Back")]
 
     def __init__(self) -> None:
@@ -522,7 +540,7 @@ class CustomProviderScreen(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="login-box"):
-            yield Static("Something else", classes="modal-title")
+            yield Static("Something else", classes="login-title")
             yield Select([("OpenAI style", "openai"), ("Anthropic style", "anthropic")],
                          value="openai", allow_blank=False)
             yield Input(placeholder="Short name (e.g. acme)", id="custom-label")
@@ -532,7 +550,7 @@ class CustomProviderScreen(ModalScreen[str | None]):
             yield Input(placeholder="Models (comma-separated, first is default)", id="custom-models")
             yield Static("", id="login-status", markup=False)
             yield Button("Save & continue", variant="primary")
-            yield Static("Tab moves · Esc goes back", classes="modal-hint")
+            yield Static("Tab moves · Esc goes back", classes="login-hint")
 
     def action_back(self) -> None:
         if not self._saving:

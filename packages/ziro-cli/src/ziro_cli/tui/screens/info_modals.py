@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from rich.markup import escape
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -71,7 +72,7 @@ class HelpModal(ModalScreen[None]):
                         usage = cmd.usage or f"/{cmd.name}"
                         alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
                         yield Static(
-                            f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]",
+                            f"  [cyan]{escape(usage.ljust(22))}[/cyan] {cmd.help}[dim]{alias}[/dim]",
                             classes="help-entry",
                         )
             hint = (
@@ -372,7 +373,9 @@ class ModelPickerModal(ModalScreen[str | None]):
     DEFAULT_CSS = """
     ModelPickerModal { align: center middle; }
     ModelPickerModal #model-box { width: 70; max-width: 96%; height: auto; max-height: 100%;
-        padding: 1 2; border: round $primary; background: $surface; }
+        padding: 0 2; border: round $primary; background: $surface; }
+    ModelPickerModal #model-title { color: $primary; text-style: bold; }
+    ModelPickerModal #model-hint { color: $text-muted; }
     ModelPickerModal #model-list { height: auto; max-height: 50vh; min-height: 2; margin: 0; }
     """
 
@@ -382,19 +385,19 @@ class ModelPickerModal(ModalScreen[str | None]):
         super().__init__()
         self._current = current
         self._provider = provider
-        self._all_models = models
+        self._all_models = list(dict.fromkeys(models)) if models is not None else None
         self._notes = notes
         self._login = login
 
     def compose(self) -> ComposeResult:
         with Vertical(id="model-box"):
-            yield Static(f"Model · {self._provider or 'current provider'}", markup=False,
-                         id="model-title", classes="modal-title")
+            title = f"Model · {self._provider}" if self._login else f"Model · current: {self._current or 'env default'}"
+            yield Static(title, markup=False, id="model-title")
             yield FilterInput(placeholder="Filter installed models" if self._notes is not None
                               else "Filter, or type a custom model id", id="model-filter",
                               classes="login-filter" if self._login else "")
             yield OptionList(id="model-list", markup=False)
-            yield Static("Loading models…", id="model-hint", classes="modal-hint")
+            yield Static("Loading models…", id="model-hint")
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
@@ -403,31 +406,34 @@ class ModelPickerModal(ModalScreen[str | None]):
         else:
             self._refresh_options("")
 
-    async def _load(self) -> None:
+    def _read_models(self) -> list[str]:
         from ziro.llm.capabilities import list_models
+        from ziro_cli.onboarding.login import usable_model
 
         try:
-            self._all_models = await asyncio.to_thread(list_models, self._provider)
+            models = list_models(self._provider)
         except Exception:  # an offline catalog still allows a typed model
-            self._all_models = []
+            models = []
+        if self._login and self._current:
+            models = [self._current, *models]
+        return [model for model in dict.fromkeys(models) if usable_model(model)]
+
+    async def _load(self) -> None:
+        models = await asyncio.to_thread(self._read_models)
         if self.is_current:
+            self._all_models = models
             self._refresh_options(self.query_one(Input).value)
 
     def _refresh_options(self, filt: str) -> None:
-        from ziro_cli.onboarding.login import usable_model
-
         if self._all_models is None:
             return
         ol = self.query_one(OptionList)
         ol.clear_options()
-        models = self._all_models
-        if self._current and self._notes is None:
-            models = [self._current, *models]
         needle = filt.strip().lower()
-        shown = list(dict.fromkeys(m for m in models if needle in m.lower() and usable_model(m)))
-        ol.add_options(Option(m + (self._notes or {}).get(m, ""), id=m) for m in shown[:200])
+        shown = [model for model in self._all_models if needle in model.lower()][:200]
+        ol.add_options(Option(m + (self._notes or {}).get(m, ""), id=m) for m in shown)
         if shown:
-            ol.highlighted = shown[:200].index(self._current) if self._current in shown[:200] else 0
+            ol.highlighted = shown.index(self._current) if self._current in shown else 0
             ol.scroll_to_highlight()
         self.query_one("#model-hint", Static).update("↑↓ pick · Enter apply · Esc cancel")
 

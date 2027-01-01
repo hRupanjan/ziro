@@ -221,6 +221,12 @@ class _FakeRunner:
         self.profile = _FakeProfile(agent_id=agent_id)
         self.thread_id = f"{agent_id}-thread"
 
+    def keep_pair(self) -> None:
+        pass
+
+    async def rebind(self) -> None:
+        self.switches.append(("rebind", self.active_model))
+
     async def switch_model(
         self, model: str, provider: str | None = None, *, source: str | None = None, approve: object = None,
     ) -> None:
@@ -1608,12 +1614,7 @@ async def test_skills_modal_close_button_dismisses(monkeypatch):
 
 
 async def test_ctrl_c_quits_from_a_pushed_screen(monkeypatch):
-    """Bug fix: Ctrl+C used to die whenever ANY screen was pushed on top (the
-    mandatory API-key wizard included) — a non-priority app binding is excluded
-    from a pushed screen's binding chain. priority=True (mirroring the ctrl+s
-    stop precedent) reaches quit from anywhere, e.g. the wizard's key section,
-    which otherwise has no other way out. Quit is now a double-tap (a single
-    Ctrl+C only warns); both presses must reach the app from the pushed screen."""
+    """Both presses of the double-tap quit must reach the app through a modal."""
     from ziro_cli.tui.screens.wizard import WizardScreen
 
     # two taps a loaded machine stalls apart are still "in quick succession"; the slow-tap test pins the window
@@ -2393,49 +2394,22 @@ async def test_settings_footer_thread_edit_refreshes_footer(monkeypatch):
         assert "thread:" in footer.last_text
 
 
-async def test_settings_provider_edit_calls_switch_provider_with_compatible_model(
-    monkeypatch,
-):
-    """Direct regression test for the reported 404: a /settings → provider
-    edit must call ``runner.switch_provider(provider, model)`` where ``model``
-    belongs to the NEWLY selected provider — never the old buggy
-    ``runner.switch_agent(profile.agent_id)`` (which rebuilt the LLM off the
-    CURRENT agent's own possibly-mismatched pin and could hand the previous
-    provider's model to the new provider, 404-ing). The agent here pins an
-    unrelated (openrouter) model to prove it is never reused verbatim for the
-    switched-to (anthropic) provider."""
+async def test_settings_provider_edit_switches_the_selected_pair(monkeypatch):
+    from ziro_cli.tui.screens.wizard import SettingsResult
 
-    def _fake_default_model(provider: str | None = None) -> str:
-        if provider == "anthropic":
-            return "anthropic/claude-sonnet-4"
-        return "openrouter/x-ai/grok-4"  # wrong-provider control value
-
-    # Global default provider is DIFFERENT from the one the wizard operated on, so a
-    # revert to the old `get_default_provider()` re-read (the bug) would switch to the
-    # wrong provider and fail the assertions below.
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
-    monkeypatch.setattr("ziro.core.config.get_default_model", _fake_default_model)
-
+    saved = []
+    monkeypatch.setattr("ziro_cli.onboarding.login.save_default_pair", lambda *pair: saved.append(pair))
     runner = _FakeRunner(profile=_FakeProfile(model="openrouter/some-pinned-model"))
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
+        await app._handle_command("/settings")
         await pilot.pause()
-
-        assert await app._handle_command("/settings") is True
+        app.screen.dismiss(SettingsResult("provider", "anthropic", "claude-sonnet-4"))
         await pilot.pause()
-        from ziro_cli.tui.screens.wizard import SettingsScreen
-
-        assert isinstance(app.screen, SettingsScreen)
-        from ziro_cli.tui.screens.wizard import SettingsResult
-
-        app.screen.dismiss(SettingsResult("provider", "anthropic"))
         await app.workers.wait_for_complete()
-        await pilot.pause()
-
-        assert ("provider", "anthropic", "anthropic/claude-sonnet-4") in runner.switches
-        # NOT the global default ("openrouter") — proves scoping to result.provider.
-        assert not any(s[:2] == ("provider", "openrouter") for s in runner.switches)
-        assert not any(s[0] == "agent" for s in runner.switches)  # NOT the old switch_agent bug
+        assert (runner.active_provider, runner.active_model) == ("anthropic", "claude-sonnet-4")
+        assert saved == [("anthropic", "claude-sonnet-4")]
+        assert not any(s[0] == "agent" for s in runner.switches)
 
 
 @pytest.mark.parametrize("current", ["anthropic/old-model", "anthropic/new-model"])
@@ -2643,10 +2617,10 @@ async def test_mid_busy_settings_key_rebind_defers_then_applies_on_drain():
         await pilot.pause()
         from ziro_cli.tui.screens.wizard import SettingsResult
 
-        app.screen.dismiss(SettingsResult("key", "openrouter"))
+        app.screen.dismiss(SettingsResult("provider", "openrouter"))
         await pilot.pause()
 
-        assert not any(s[0] == "model" for s in runner.switches)
+        assert not any(s[0] in ("model", "rebind") for s in runner.switches)
         assert "queued" in _transcript_text(app).lower()
         assert len(app._deferred_actions) == 1
 
@@ -2654,7 +2628,7 @@ async def test_mid_busy_settings_key_rebind_defers_then_applies_on_drain():
         await app._drain_deferred_actions()
         await pilot.pause()
 
-        assert any(s == ("model", "fake-model") for s in runner.switches)
+        assert any(s == ("rebind", "fake-model") for s in runner.switches)
 
 
 async def test_mid_busy_voice_install_defers_then_applies_on_drain(monkeypatch):
@@ -2724,17 +2698,17 @@ async def test_deferred_action_drains_automatically_at_turn_end():
         await app._handle_command("/settings")
         from ziro_cli.tui.screens.wizard import SettingsResult
 
-        app.screen.dismiss(SettingsResult("key", "openrouter"))
+        app.screen.dismiss(SettingsResult("provider", "openrouter"))
         await pilot.pause()
         assert len(app._deferred_actions) == 1
-        assert not any(s[0] == "model" for s in runner.switches)
+        assert not any(s[0] in ("model", "rebind") for s in runner.switches)
 
         app.action_stop_turn()  # ends the turn → _drive's finally drains
         await app.workers.wait_for_complete()
         await pilot.pause()
 
         assert app._deferred_actions == []
-        assert any(s == ("model", "fake-model") for s in runner.switches)
+        assert any(s == ("rebind", "fake-model") for s in runner.switches)
 
 
 async def test_deferred_action_drains_at_switch_end_without_a_turn(monkeypatch):

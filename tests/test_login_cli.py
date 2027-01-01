@@ -569,7 +569,7 @@ def test_a_model_cannot_call_login() -> None:
     for name in ("login", "connect", "logout"):
         command = commands.get(name)
         assert command is not None and command.interactive_only and command.category == "config"
-        assert not is_safe_while_busy(f"/{name}")
+        assert is_safe_while_busy(f"/{name}")
 
 
 def test_the_saved_key_is_checked_not_the_exported_one(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
