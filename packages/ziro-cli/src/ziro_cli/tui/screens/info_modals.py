@@ -261,7 +261,7 @@ class UsageModal(ModalScreen[None]):
         self.query_one("#usage-hint", Static).update(hint)
         if self._report and width:
             theme = self.app.current_theme
-            styles = (theme.success or "green", theme.warning or "yellow", theme.accent or "cyan")
+            styles = (theme.success or "green", theme.accent or "yellow", theme.foreground or "cyan")
             body.update(render_usage(self._report, width=width, styles=styles))
 
 
