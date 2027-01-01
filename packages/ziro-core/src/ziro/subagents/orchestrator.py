@@ -341,7 +341,7 @@ def get_child_graph(
     key = (agent_id, fp, provider, model, reasoning_effort, token, version, agent_shell, _project_trust_key(),
            _digest(child_hooks.model_dump_json() if child_hooks is not None else ""),
            _digest(repr(plugin_gate), sorted(active_ids) if active_ids is not None else None), headless,
-           id(code_hooks), id(secret_store), id(on_usage))  # two tenants' stores never share a compiled child
+           id(code_hooks), id(secret_store), id(on_usage))
     if key in _GRAPH_CACHE:
         _GRAPH_CACHE.move_to_end(key)
         return _GRAPH_CACHE[key][0]
@@ -365,7 +365,7 @@ def get_child_graph(
             secret_store=secret_store,
             on_usage=on_usage,
         )
-        _GRAPH_CACHE[key] = (graph, subagents, secret_store, on_usage)  # held so its id() is not reused while cached
+        _GRAPH_CACHE[key] = (graph, subagents, secret_store, on_usage)  # keep ids live while cached
         while len(_GRAPH_CACHE) > _GRAPH_CACHE_MAX:
             _GRAPH_CACHE.popitem(last=False)
     return _GRAPH_CACHE[key][0]

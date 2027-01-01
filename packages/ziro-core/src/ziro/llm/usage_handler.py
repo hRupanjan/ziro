@@ -23,26 +23,27 @@ from ziro.llm.registry import AdapterBuild
 from ziro.usage import UsageEvent, UsageKind, UsageListener, _background_thread, default_usage_listener
 
 
-def running_thread_id() -> str | None:
-    # Metadata can retain the parent's id in a nested graph.
-    try:
-        return get_config().get("configurable", {}).get("thread_id")
-    except RuntimeError:
-        return None
-
-
 def _origin() -> tuple[str | None, UsageKind]:
     try:
         thread = _background_thread.get()
         chat = False
     except LookupError:
-        thread = running_thread_id()
-        chat = thread is not None and get_config().get("metadata", {}).get("langgraph_node") == "agent"
+        try:
+            config = get_config()
+        except RuntimeError:
+            return None, "background"
+        # Metadata can retain the parent's id in a nested graph.
+        thread = config.get("configurable", {}).get("thread_id")
+        chat = config.get("metadata", {}).get("langgraph_node") == "agent"
     if thread and "::sub::" in thread:
         return thread, "subagent"
-    if chat and thread and not thread.startswith("job::"):
+    if chat and not (thread or "").startswith("job::"):
         return thread, "chat"
     return thread, "background"
+
+
+def running_thread_id() -> str | None:
+    return _origin()[0]
 
 
 def _cost(metadata: dict) -> float | None:

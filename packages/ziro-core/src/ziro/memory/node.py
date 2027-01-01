@@ -13,6 +13,7 @@ from ziro.memory.models import MemoryConfig
 from ziro.memory.provider import MaintainableMemoryProvider, MemoryProvider, Scope
 from ziro.memory.scopes import agent_scope, resolve_scopes
 from ziro.sources import ProfileLike
+from ziro.usage import background_call
 
 
 MAINTAIN_TIMEOUT_S = 180.0  # a slow model gets longer than an extraction: nothing waits for it
@@ -20,10 +21,13 @@ MAINTAIN_TIMEOUT_S = 180.0  # a slow model gets longer than an extraction: nothi
 _RUNNING: set[Scope] = set()  # the agent scopes a background consolidation is working on
 
 
-async def _maintain(provider: MaintainableMemoryProvider, scopes: list[Scope], trace: RunnableConfig | None) -> None:
+async def _maintain(
+    provider: MaintainableMemoryProvider, scopes: list[Scope], trace: RunnableConfig | None, thread_id: str,
+) -> None:
     """Consolidate after the turn has ended, traced on its own (the turn's callbacks belong to a closed run)."""
     var_child_runnable_config.set(RunnableConfig(**{**trace, "run_name": "memory_maintenance"}) if trace else None)
-    await provider.maintain(scopes)
+    with background_call(thread_id):
+        await provider.maintain(scopes)
 
 
 def make_reflect_memory_node(
@@ -53,7 +57,7 @@ def make_reflect_memory_node(
                         thread_id = str((config.get("configurable") or {}).get("thread_id") or "")
                         _RUNNING.add(current_agent_scope)
                         task = schedule_extraction(
-                            thread_id, _maintain(provider, scopes, trace_config(config)),
+                            thread_id, _maintain(provider, scopes, trace_config(config), thread_id),
                             timeout=MAINTAIN_TIMEOUT_S)
                         task.add_done_callback(lambda _t: _RUNNING.discard(current_agent_scope))
                 else:
