@@ -110,24 +110,17 @@ def get_default_model(provider: str | None = None) -> str:
     return entry_model(prov) or ("" if linked_entry(prov) else PROVIDER_DEFAULT_MODEL["openrouter"])
 
 
-def compatible_model(pinned: str | None, provider: str) -> str:
-    """The model to use for ``provider``: the pinned model when it belongs to
-    ``provider`` (or an unknown vendor), else the provider's default.
-    ``pinned`` is resolved through the model-tier token map FIRST (e.g.
-    ``"${EXECUTION_MODEL}"`` -> a concrete id for ``provider``), so a tier
-    token in a meta.yaml / AgentSpec.llm model field always resolves against
-    the ACTIVE provider's own tier default before the provider-match check
-    below runs. The single "pin-vs-provider-default" decision shared by
-    ``get_agent_llm`` and the runner — keeps provider+model from desyncing
-    when an agent pins a model for a different provider than the active one.
-    """
-    from ziro.llm.capabilities import provider_of_model
-    from ziro.llm.model_tiers import resolve_model_token
+def compatible_model(pinned: str | None, provider: str, named_with: str | None = None) -> str:
+    """Resolve an agent or policy pin. Native providers still reject another vendor's ids."""
+    from ziro.llm.capabilities import model_owner, provider_of_model
+    from ziro.llm.model_tiers import TIER_TOKENS, resolve_tier_model
 
-    pinned = resolve_model_token(pinned, provider)
-    if pinned and provider_of_model(pinned) in (None, provider):
-        return pinned
-    return get_default_model(provider)
+    if pinned and pinned in TIER_TOKENS:
+        return resolve_tier_model(TIER_TOKENS[pinned], provider)
+    if not pinned or (named_with and named_with != provider):
+        return get_default_model(provider)
+    owner = model_owner(pinned, provider) if named_with else provider_of_model(pinned)
+    return pinned if owner in (None, provider) else get_default_model(provider)
 
 
 def get_reasoning_effort_default() -> str:
@@ -773,6 +766,17 @@ def load_modes_config(path: str | Path | None = None, *, data: dict | None = Non
         return ModesConfig(enabled=False)
 
 
+def _background_model(
+    setting: str | None, model: str | None, provider: str | None, resolved_provider: str,
+) -> str:
+    # A live pair may already be a tier result. Only check standalone model settings.
+    if not setting and model and provider:
+        from ziro.llm.model_tiers import resolve_model_token
+
+        return resolve_model_token(model, provider) or model
+    return compatible_model(setting or model, resolved_provider)
+
+
 def get_reflection_llm(
     cfg,
     model: str | None = None,
@@ -796,7 +800,7 @@ def get_reflection_llm(
     resolved_provider = provider or get_default_provider(secret_store)
     return build_adapter(
         resolved_provider,
-        model=compatible_model(cfg.reflect_model or model, resolved_provider),
+        model=_background_model(cfg.reflect_model, model, provider, resolved_provider),
         max_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
@@ -864,7 +868,7 @@ def get_summary_llm(
     resolved_provider = provider or get_default_provider(secret_store)
     return build_adapter(
         resolved_provider,
-        model=compatible_model(cfg.summary_model or model, resolved_provider),
+        model=_background_model(cfg.summary_model, model, provider, resolved_provider),
         max_tokens=cfg.summary_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
@@ -949,7 +953,7 @@ def get_agent_llm(
     from ziro.compaction.window import resolve_output_budget
 
     provider = profile.provider or get_default_provider(secret_store)
-    model = compatible_model(profile.model, provider)
+    model = compatible_model(profile.model, provider, profile.provider)
     cfg = profile.load_compaction_config()
     max_out = resolve_output_budget(model, cfg, provider)
     effort = (

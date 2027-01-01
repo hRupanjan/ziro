@@ -416,6 +416,8 @@ class TurnRunner:
 
             self.mode = mode or thread_mode(self.thread_id, self.modes_config.start_name())
             self.active_provider, self.active_model = self._resolve_provider_model()
+            if self.model_override:
+                self.provider_override, self.model_override = self.active_provider, self.active_model
             self.attach_cfg = self.profile.load_attachment_config()
             # plugin-config: the plugin policy ceiling for this agent, resolved ONCE
             # here and threaded into every RunnableConfig (configurable["plugin_gate"])
@@ -670,18 +672,14 @@ class TurnRunner:
         else provider-first — provider decides, model follows (agent pin when
         compatible, else the provider default). Mirrors config.get_agent_llm."""
         from ziro.core.config import compatible_model, get_default_provider
-        from ziro.llm.capabilities import provider_of_model
+        from ziro.llm.capabilities import model_owner
+        from ziro.llm.model_tiers import resolve_model_token
 
-        if self.model_override:
-            provider = (
-                self.provider_override
-                or provider_of_model(self.model_override)
-                or self.profile.provider
-                or get_default_provider(self.secret_store)
-            )
-            return provider, self.model_override
         provider = self.provider_override or self.profile.provider or get_default_provider(self.secret_store)
-        return provider, compatible_model(self.profile.model, provider)
+        if self.model_override:
+            provider = self.provider_override or model_owner(self.model_override, provider)
+            return provider, resolve_model_token(self.model_override, provider) or self.model_override
+        return provider, compatible_model(self.profile.model, provider, self.profile.provider)
 
     def _persist_thread_llm(self) -> None:
         """Recompute + expose the active pair; persist it to the thread ONLY when
@@ -1084,7 +1082,7 @@ class TurnRunner:
             message_id=message_id, turn_id=uuid.uuid4().hex)
 
     async def switch_model(
-        self, model: str, *, source: Literal["command", "picker"] | None = None,
+        self, model: str, provider: str | None = None, *, source: Literal["command", "picker"] | None = None,
         approve: Callable[[InterruptRequest], Awaitable[InterruptResponse]] | None = None,
     ) -> None:
         """/model <id>: override the model and rebind the graph to it. The model
@@ -1095,13 +1093,17 @@ class TurnRunner:
         ``source`` marks a switch the user asked for (D78): PreModelSwitch may refuse it
         (``ModelSwitchRefused``) or ask the human via ``approve``, PostModelSwitch follows it.
         ``None`` is an internal rebind (key change, provider default, flavour) and fires nothing."""
+        from ziro.llm.capabilities import model_owner
+        from ziro.llm.model_tiers import resolve_model_token
+
         prev, data = self.active_model, None
         if source is not None:
             from ziro.hooks.model_switch import gate_model_switch
 
             data = _model_switch_data(prev, model, model, source, await self.get_state_messages())
             await gate_model_switch(self._hook_runner, self._config, data, approve)
-        self.model_override = model
+        self.provider_override = provider or model_owner(model, self.active_provider)
+        self.model_override = resolve_model_token(model, self.provider_override) or model
         self._persist_thread_llm()
         self._rebuild_graph()
         if data is not None:
@@ -1536,8 +1538,8 @@ class TurnRunner:
     async def rebuild_for_agent(self, agent_id: str) -> None:
         await self.switch_agent(agent_id)
 
-    async def rebuild_for_model(self, model: str) -> None:
-        await self.switch_model(model)
+    async def rebuild_for_model(self, model: str, provider: str | None = None) -> None:
+        await self.switch_model(model, provider)
 
     async def rebuild_for_effort(self, effort: str) -> None:
         await self.switch_effort(effort)

@@ -101,3 +101,56 @@ def test_compatible_model_tier_token_unset_collapses_to_provider_default(monkeyp
     monkeypatch.delenv("ANTHROPIC_PLANNING_MODEL", raising=False)
     monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
     assert config.compatible_model("${PLANNING_MODEL}", "anthropic") == "claude-sonnet-5"
+
+
+def test_tier_result_is_not_guessed(monkeypatch):
+    from ziro.core.config import compatible_model
+
+    monkeypatch.setenv("OPENCODE_ZEN_EXECUTION_MODEL", "claude-x")
+    assert compatible_model("${EXECUTION_MODEL}", "opencode-zen", "openai") == "claude-x"
+
+
+def test_provider_change_drops_unknown_pin(monkeypatch):
+    from ziro.core.config import compatible_model
+
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-test")
+    assert compatible_model("unknown", "openai", "anthropic") == "gpt-test"
+
+
+def test_agent_that_names_both_keeps_both(monkeypatch):
+    from ziro.core import config
+    from ziro.core.agent_profiles import AgentProfile
+
+    profile = AgentProfile("test", "", "", None, provider="opencode-zen", model="claude-x")
+    monkeypatch.setattr("ziro.compaction.window.resolve_output_budget", lambda *a: 100)
+    monkeypatch.setattr(config, "get_llm", lambda model, **kw: (kw["provider"], model))
+    assert config.get_agent_llm(profile) == ("opencode-zen", "claude-x")
+
+
+def test_summary_and_reflection_keep_the_pair(monkeypatch):
+    from ziro.compaction.models import CompactionConfig
+    from ziro.core.config import get_reflection_llm, get_summary_llm
+    from ziro.memory.models import MemoryConfig
+
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", lambda p, **kw: (p, kw["model"]))
+    monkeypatch.setenv("OPENCODE_ZEN_MODEL", "fallback")
+    zen = "opencode-zen"
+    assert get_summary_llm(CompactionConfig(), "claude-x", provider=zen) == (zen, "claude-x")
+    assert get_reflection_llm(MemoryConfig(), "gpt-5", provider=zen) == (zen, "gpt-5")
+    cfg = CompactionConfig(summary_model="gpt-4o-mini")
+    assert get_summary_llm(cfg, "claude-x", provider=zen) == (zen, "fallback")
+    memory = MemoryConfig(reflect_model="gpt-4o-mini")
+    assert get_reflection_llm(memory, "claude-x", provider=zen) == (zen, "fallback")
+
+
+def test_native_tier_result_survives_background_calls(monkeypatch):
+    from ziro.compaction.models import CompactionConfig
+    from ziro.core.config import compatible_model, get_reflection_llm, get_summary_llm
+    from ziro.memory.models import MemoryConfig
+
+    monkeypatch.setenv("OPENAI_EXECUTION_MODEL", "vendor/slug")
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", lambda p, **kw: (p, kw["model"]))
+    model = compatible_model("${EXECUTION_MODEL}", "openai", "openai")
+    assert model == "vendor/slug"
+    assert get_summary_llm(CompactionConfig(), model, provider="openai") == ("openai", model)
+    assert get_reflection_llm(MemoryConfig(), model, provider="openai") == ("openai", model)
