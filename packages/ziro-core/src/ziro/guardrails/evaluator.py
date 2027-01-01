@@ -8,6 +8,7 @@ from ziro.guardrails.models import GuardrailDecision, PolicyConfig, PolicyRule
 if TYPE_CHECKING:
     from ziro.guardrails.models import GuardrailBackend
     from ziro.secrets import SecretStore
+    from ziro.usage import UsageListener
 
 
 class GuardrailEvaluator:
@@ -21,6 +22,7 @@ class GuardrailEvaluator:
         policies: PolicyConfig,
         extra_backends: "Mapping[str, GuardrailBackend] | None" = None,
         secret_store: "SecretStore | None" = None,
+        on_usage: "UsageListener | None" = None,
     ) -> GuardrailEvaluator:
         """``extra_backends`` (monorepo phase 3) are consumer-supplied backend
         OBJECTS keyed by rule-backend name — merged over the config-built ones so
@@ -28,7 +30,7 @@ class GuardrailEvaluator:
         from ziro.guardrails.backends import make_backend
 
         built: "dict[str, GuardrailBackend]" = {
-            name: cast("GuardrailBackend", make_backend(cfg, secret_store))
+            name: cast("GuardrailBackend", make_backend(cfg, secret_store=secret_store, on_usage=on_usage))
             for name, cfg in policies.backends.items()
         }
         if extra_backends:

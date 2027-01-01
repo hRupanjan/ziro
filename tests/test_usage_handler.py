@@ -80,6 +80,7 @@ def test_custom_provider_cost_ignored(gateway, monkeypatch):
 
 
 def test_rebuilt_adapter_keeps_the_listener(gateway, monkeypatch):
+    monkeypatch.setattr("ziro.llm.capabilities.mark_rejected", lambda *_: None)
     monkeypatch.setattr("ziro.llm.capabilities.get_max_completion_tokens", lambda *_: None)
     events = []
     model = build_adapter(None, model="m", max_tokens=10, reasoning_effort="high", on_usage=events.append)

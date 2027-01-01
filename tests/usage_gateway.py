@@ -15,7 +15,7 @@ def _anthropic(stream: bool) -> httpx.Response:
                "content": [text], "stop_reason": "end_turn", "usage": usage}
     if not stream:
         return httpx.Response(200, json=message)
-    chunks = [
+    chunks: list[dict] = [
         {"type": "message_start", "message": dict(message, content=[], usage=dict(usage, output_tokens=0))},
         {"type": "content_block_start", "index": 0, "content_block": dict(text, text="")},
         {"type": "content_block_delta", "index": 0, "delta": dict(text, type="text_delta")},
@@ -29,6 +29,9 @@ def _anthropic(stream: bool) -> httpx.Response:
 
 @pytest.fixture
 def gateway(monkeypatch):
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_MODEL", "m")
+    monkeypatch.setattr("ziro.core.embeddings.EmbeddingsProvider.start_warming", lambda *a, **k: None)
     for provider in ("OPENAI", "OPENROUTER", "ANTHROPIC"):
         monkeypatch.setenv(f"{provider}_API_KEY", "test")
     monkeypatch.setattr("ziro.llm.providers.openrouter.catalog._catalog", lambda: {})
@@ -38,7 +41,13 @@ def gateway(monkeypatch):
     def respond(request):
         if request.url.path.endswith("/messages"):
             return _anthropic(json.loads(request.content).get("stream", False))
-        return server.respond(request)
+        response = server.respond(request)
+        if json.loads(request.content).get("response_format"):
+            body = response.json()
+            body["choices"][0]["message"]["content"] = json.dumps(
+                {"allowed": True, "reason": "ok", "category": "safe"})
+            return httpx.Response(200, json=body)
+        return response
 
     transport = httpx.MockTransport(respond)
     for client in (httpx.Client, httpx.AsyncClient):

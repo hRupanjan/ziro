@@ -10,6 +10,7 @@ from pydantic import SecretStr
 
 from ziro.core.config import OPENROUTER_HEADERS
 from ziro.secrets import SecretStore, get_secret
+from ziro.usage import UsageListener
 from ziro.guardrails.models import (
     AnyBackendConfig,
     BackendConfig,
@@ -613,7 +614,9 @@ class LLMGuardrailRunnable(Runnable):
             ) for _ in inputs]
 
 
-def make_backend(cfg: AnyBackendConfig, secret_store: SecretStore | None = None) -> Runnable:
+def make_backend(
+    cfg: AnyBackendConfig, secret_store: SecretStore | None = None, on_usage: UsageListener | None = None,
+) -> Runnable:
     """Factory — returns Runnable[str, GuardrailDecision] for any backend type."""
     if isinstance(cfg, RegexInjectionConfig):
         return RegexInjectionRunnable(cfg)
@@ -625,11 +628,22 @@ def make_backend(cfg: AnyBackendConfig, secret_store: SecretStore | None = None)
         return LlamaGuardRunnable(cfg)
 
     # OpenAI-compatible (OpenRouter, Ollama, LM Studio, vLLM)
+    from urllib.parse import urlsplit
+
     from langchain_openai import ChatOpenAI
+    from langchain_openai.chat_models import ChatOpenAI as NativeChatOpenAI
+
+    from ziro.llm.usage_handler import UsageHandler, attach_usage
 
     assert isinstance(cfg, BackendConfig)
     api_key = SecretStr(get_secret(cfg.api_key_env, secret_store) or "no-key")
-    llm = ChatOpenAI(
+    takes_cost = urlsplit(cfg.base_url).hostname == "openrouter.ai"
+    chat_cls = ChatOpenAI
+    if takes_cost and chat_cls is NativeChatOpenAI:
+        from ziro.llm.providers.openrouter.caching_chat import OpenRouterChatOpenAI
+
+        chat_cls = OpenRouterChatOpenAI
+    llm = chat_cls(
         model=cfg.model,
         api_key=api_key,
         base_url=cfg.base_url,
@@ -637,6 +651,7 @@ def make_backend(cfg: AnyBackendConfig, secret_store: SecretStore | None = None)
         max_completion_tokens=cfg.max_tokens,
         default_headers=OPENROUTER_HEADERS,
     )
+    attach_usage(llm, UsageHandler("guardrail", cfg.model, on_usage, takes_cost=takes_cost))
     return LLMGuardrailRunnable(
         llm.with_structured_output(GuardrailDecision),
         cfg.max_concurrency,
