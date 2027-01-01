@@ -1,5 +1,6 @@
 """One event for each provider call that completed."""
 import dataclasses
+from unittest.mock import MagicMock
 
 import openai
 import pytest
@@ -142,3 +143,21 @@ def test_unknown_adapter_warns_once():
     finally:
         logger.remove(sink)
     assert "".join(log).count("Unknown cannot report token usage") == 1
+
+
+def test_no_listener_skips_event_construction(gateway, monkeypatch):
+    origin = MagicMock()
+    monkeypatch.setattr("ziro.llm.usage_handler._origin", origin)
+    assert build_adapter(None, model="m").invoke("hi").content == "ok"
+    origin.assert_not_called()
+
+
+async def test_refused_stream_options_only_report_the_finished_call(gateway):
+    gateway.costs = ()
+    gateway.refusals = ("include_usage",)
+    events = []
+    adapter = build_adapter("openai", model="m", on_usage=events.append)
+    assert [chunk.content async for chunk in adapter.astream("hi")][0] == "ok"
+    assert len(gateway.requests) == 2
+    event, = events
+    assert event.input_tokens is event.output_tokens is None

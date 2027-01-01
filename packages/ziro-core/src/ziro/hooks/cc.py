@@ -30,6 +30,7 @@ from ziro.core.safepath import which_on_path
 from ziro.hooks.models import (
     HONORED_VERBS, TOOL_EVENTS, CcHandler, HookContext, HookDecision, HookEvent, HooksConfig, HookSpec, is_http_url,
 )
+from ziro.usage import background_call
 
 if TYPE_CHECKING:
     import httpx
@@ -1174,7 +1175,9 @@ def _run_prompt(spec: HookSpec, ctx: HookContext, h: CcHandler) -> CcHookResult:
 
     def call() -> None:
         try:
-            box["reply"] = _prompt_llm(provider, secret_store=agent_store, on_usage=listener).invoke(messages)
+            with background_call(ctx.config.get("thread_id")):
+                llm = _prompt_llm(provider, secret_store=agent_store, on_usage=listener)
+                box["reply"] = llm.invoke(messages)
         except Exception as exc:  # noqa: BLE001 - only the type survives: a provider error can echo a key
             box["error"] = type(exc).__name__
 

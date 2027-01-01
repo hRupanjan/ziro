@@ -16,6 +16,7 @@ from ziro.code.config import usable_mode
 from ziro.graph.nodes import model_input, render_system_prompt
 from ziro.graph.state import extract_text
 from ziro.state.snapshot import latest_values
+from ziro.usage import background_call
 
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
@@ -74,5 +75,6 @@ async def side_question(thread_id: str, question: str, *, prior: Sequence[tuple[
     request = side_request(system, messages, prior, question, model=model, provider=provider, thread_id=thread_id)
     cfg = RunnableConfig({**config, "run_name": "ziro-side", "tags": [*(config.get("tags") or []), "side"]})
     # The checkpointer is bound to the graph loop; the blocking model call runs off it.
-    resp = await asyncio.to_thread(llm.invoke, request, cfg)
+    with background_call(thread_id):
+        resp = await asyncio.to_thread(llm.invoke, request, cfg)
     return extract_text(resp.content)
