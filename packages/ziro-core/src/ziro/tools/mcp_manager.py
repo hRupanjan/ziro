@@ -30,6 +30,7 @@ import contextvars
 import functools
 from typing import TYPE_CHECKING, Any
 
+from langchain_core.tools import ToolException
 from loguru import logger
 
 from ziro.tools.bootstrap import _from_plugin, _reserved_namespace, reingest_mcp_server
@@ -384,10 +385,10 @@ class McpManager:
         is healed transparently: on a raised transport error, reconnect the server
         once and retry the call on the freshly-ingested tool.
 
-        Safe to retry because MCP adapter tools run with ``handle_tool_errors=True``
-        — a tool's *own* error comes back as content, so a raised exception is a
-        transport/protocol failure, not bad arguments. Our own ``TimeoutError`` and
-        ``CancelledError`` are never retried (a timeout already bounded the wait)."""
+        A tool's *own* error is never retried: it did run, and may have changed something.
+        The adapter raises it as a ``ToolException`` here and turns it into content only
+        further out. Our own ``TimeoutError`` and ``CancelledError`` are never retried
+        either (a timeout already bounded the wait)."""
         own_call = getattr(tool, "coroutine", None)
         if own_call is None:  # sync-only tool (no async path) — nothing to wrap
             return tool
@@ -401,7 +402,7 @@ class McpManager:
                 return await own_call(*args, **kwargs)
             try:
                 return await own_call(*args, **kwargs)
-            except (asyncio.CancelledError, TimeoutError):
+            except (asyncio.CancelledError, TimeoutError, ToolException):
                 raise
             except Exception as exc:  # transport/protocol failure → heal + retry once
                 fresh = await mgr._reconnect_for_retry(server_name, tool_name, bound_gen, exc)
