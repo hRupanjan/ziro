@@ -350,6 +350,9 @@ async def test_first_run(leave: bool, monkeypatch: pytest.MonkeyPatch) -> None:
         assert provider_ready("openrouter") and "ZIRO_LLM_PROVIDER" not in read_env_file()
         if leave:
             await pilot.press("escape")
+            await app.workers.wait_for_complete()
+            assert isinstance(app.screen, ProviderListScreen) and "Connected" in app.export_screenshot()
+            await pilot.press("escape")
         else:
             await until(pilot, lambda: app.screen.query_one(OptionList).option_count)
             await pilot.press("enter")
@@ -536,3 +539,48 @@ async def test_ollama_picker_requires_an_installed_model() -> None:
         assert result == []
         await pilot.press("ctrl+u", *"qw", "enter")
         assert result == ["qwen"]
+
+
+async def test_setup_sign_out_reloads_the_list() -> None:
+    from ziro_cli.secrets_store import save_credential
+
+    save_credential("OPENAI_API_KEY", MARKER)
+    app = Host(ProviderListScreen(mode="setup"))
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ProviderMenuScreen))
+        await pilot.press("down", "down", "enter")
+        await until(pilot, lambda: isinstance(app.screen, SignOutScreen))
+        await pilot.press("enter", "enter")
+        await app.workers.wait_for_complete()
+        assert app.screen is app.providers and not app.results
+        assert not provider_ready("openai") and "Connected" not in app.export_screenshot()
+        assert "Esc quits" in app.screen.query_one(".login-hint", Static).content
+        await pilot.press("escape")
+        assert app.results == [None]
+
+
+async def test_exit_setup_with_an_existing_default_does_not_force_setup_again() -> None:
+    from ziro.llm.catalog import catalog_entry
+    from ziro_cli.onboarding.flow import Step, build_initial_state, compute_steps
+
+    entry = catalog_entry("deepseek")
+    assert entry
+    login.save_sign_in(entry, key=MARKER)
+    login.save_default_pair("deepseek", "one")
+    app = Host(ProviderListScreen(mode="setup"))
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.press(*"openr", "enter")
+        await until(pilot, lambda: isinstance(app.screen, KeyScreen))
+        app.screen.query_one(Input).value = MARKER
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ModelPickerModal))
+        await pilot.press("escape")
+        await app.workers.wait_for_complete()
+        assert app.screen is app.providers
+        await pilot.press("escape")
+    state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
+    assert Step.WIZARD not in compute_steps(state)
+    assert provider_ready("openrouter") and provider_ready("deepseek")

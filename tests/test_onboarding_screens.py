@@ -937,3 +937,23 @@ async def test_wizard_discovers_themes_off_the_ui_loop(iso, monkeypatch):
         await app.workers.wait_for_complete()
         assert called and threading.main_thread() not in called
         await pilot.press("escape")
+
+
+@pytest.mark.parametrize("settings", [False, True])
+async def test_wizard_opens_on_active_theme_and_reverts_on_escape(iso, monkeypatch, settings):
+    from textual.widgets import OptionList
+
+    from ziro_cli.tui import theme
+    from ziro_cli.tui.screens.wizard import WizardScreen
+
+    monkeypatch.setattr(theme, "_ACTIVE", theme.discover_palettes()["nord"])
+    app = _Host(lambda: WizardScreen(settings_mode=settings))
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        options = app.screen.query_one(OptionList)
+        assert options.get_option_at_index(options.highlighted).id == theme.active().name == "nord"
+        await pilot.press("down")
+        assert theme.active().name != "nord"
+        await pilot.press("escape")
+        assert theme.active().name == "nord"

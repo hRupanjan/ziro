@@ -20,7 +20,7 @@ from ziro.core.ui_prefs import set_setup_pending
 from ziro.llm import catalog_models
 from ziro.llm.catalog import CatalogEntry, catalog_entry
 from ziro.llm.custom import entry_model, load_custom_providers
-from ziro.state.env_store import provider_env
+from ziro.state.env_store import PROVIDER_ENV, provider_env
 from ziro_cli import secrets_store
 from ziro_cli.onboarding import login
 from ziro_cli.tui.screens.info_modals import FilterInput, ModelPickerModal
@@ -73,7 +73,8 @@ class ProviderListScreen(LoginModal[Pair | None]):
             yield FilterInput(placeholder="Type to search", classes="login-filter")
             yield OptionList(markup=False)
             yield Static("Reading providers…", id="login-status", markup=False)
-            yield Static("↑↓ move · Enter opens · Esc closes", classes="login-hint")
+            escape = "Esc quits Ziro" if self.mode == "setup" else "Esc closes"
+            yield Static(f"↑↓ move · Enter opens · {escape}", classes="login-hint")
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
@@ -83,18 +84,30 @@ class ProviderListScreen(LoginModal[Pair | None]):
         home = await asyncio.to_thread(resolve_user_root)
         title = self.query_one(".login-title", Static)
         title.update(f"{title.content}     home: {home.name.removeprefix('.ziro-').lstrip('.')}")
+        await self._refresh_rows()
+        if self.start:
+            start = self.start.lower() if catalog_entry(self.start.lower()) else self.start
+            row = next((r for r in self._rows if r.label == start), None)
+            if row:
+                await self._open(row)
+            else:
+                self._status("That provider is not connected." if self.mode == "logout" else "Unknown provider.")
+
+    async def _refresh_rows(self) -> None:
         rows = await asyncio.to_thread(login.provider_rows, self.active[0] if self.active else None)
         if self.mode == "logout":
             rows = [r for r in rows if r.status]
         self._rows = rows
         self._filter()
-        if self.start:
-            start = self.start.lower() if catalog_entry(self.start.lower()) else self.start
-            row = next((r for r in rows if r.label == start), None)
-            if row:
-                await self._open(row)
-            else:
-                self._status("That provider is not connected." if self.mode == "logout" else "Unknown provider.")
+
+    async def _finish(self, pair: Pair | None) -> None:
+        if self.mode == "setup" and not pair:
+            self.changed = False
+            self.query_one(Input).value = ""
+            await self._refresh_rows()
+            self.query_one(Input).focus()
+        else:
+            self.dismiss(pair)
 
     def _status(self, message: str) -> None:
         status = self.query_one("#login-status", Static)
@@ -165,8 +178,9 @@ class ProviderListScreen(LoginModal[Pair | None]):
                         self.sign_out = plan  # the chat must wait for the running turn
                     else:
                         self.notify(await asyncio.to_thread(login.sign_out, plan), markup=False)
-                    self.dismiss(None)
+                    await self._finish(None)
                 return
+        resume_setup = self.mode == "setup" and not await asyncio.to_thread(_has_default_pair, self._rows)
         if not label:
             custom = await self.app.push_screen_wait(CustomProviderScreen())
             if not custom:
@@ -183,23 +197,28 @@ class ProviderListScreen(LoginModal[Pair | None]):
                    await asyncio.to_thread(_current_model, label, entry))
         if entry and entry.ask_address:
             address = await asyncio.to_thread(_address, entry)
-            ollama = OllamaScreen(entry, address, current, auto=action == "use", setup=self.mode == "setup")
+            ollama = OllamaScreen(entry, address, current, auto=action == "use", resume_setup=resume_setup)
             model = await self.app.push_screen_wait(ollama)
             if ollama.saved:
                 self.changed = True
-                self.dismiss((label, model) if model else None)
+                await self._finish((label, model) if model else None)
             return
         if row.label and action == "new":
             offer = await asyncio.to_thread(login.offered_key, entry) if entry and not row.status else None
             if not await self.app.push_screen_wait(KeyScreen(row, entry, offer)):
                 return
             self.changed = True
-        if self.mode == "setup" and self.changed:
+        if resume_setup and self.changed:
             await asyncio.to_thread(set_setup_pending, True)
         if self.changed and (notice := await asyncio.to_thread(secrets_store.plaintext_key_notice)):
             self.notify(notice, severity="warning", timeout=20, markup=False)
         model = await self.app.push_screen_wait(ModelPickerModal(current, label, login=True))
-        self.dismiss((label, model) if model else None)
+        await self._finish((label, model) if model else None)
+
+
+def _has_default_pair(rows: list[login.ProviderRow]) -> bool:
+    # Rows mark only connected defaults. The three native providers ship a model.
+    return any(row.is_default and (row.label in PROVIDER_ENV or entry_model(row.label)) for row in rows)
 
 
 def _own_blocker(label: str) -> str | None:
@@ -417,13 +436,13 @@ class KeyScreen(LoginModal[bool]):
 class OllamaScreen(LoginModal[str | None]):
     BINDINGS = [("escape", "back", "Back")]
 
-    def __init__(self, entry: CatalogEntry, address: str, current: str, *, auto: bool = False, setup: bool = False) -> None:
+    def __init__(self, entry: CatalogEntry, address: str, current: str, *, auto: bool = False, resume_setup: bool = False) -> None:
         super().__init__()
         self.entry = entry
         self.address = address
         self.current = current
         self.auto = auto
-        self.setup = setup
+        self.resume_setup = resume_setup
         self.saved = False
         self._phase = "address"
         self._model = ""
@@ -492,7 +511,7 @@ class OllamaScreen(LoginModal[str | None]):
             self._status(str(exc))
             return
         self.saved = True
-        if self.setup:
+        if self.resume_setup:
             await asyncio.to_thread(set_setup_pending, True)
         names = [m.id for m in result.models]
         notes = {m.id: " (no tools)" for m in result.models if m.tools is False}

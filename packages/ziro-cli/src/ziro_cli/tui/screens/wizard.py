@@ -204,8 +204,11 @@ class WizardScreen(ModalScreen[bool | str]):
         palettes = await asyncio.to_thread(discover_palettes)
         if self._section() == "theme" and choices.is_mounted:
             self._theme_palettes = dict(palettes)
-            choices.add_options(Option(name, id=name) for name, _ in theme_choices(palettes))
-            choices.highlighted = 0
+            names = [name for name, _ in theme_choices(palettes)]
+            choices.add_options(Option(name, id=name) for name in names)
+            active = self._theme_before
+            choices.highlighted = names.index(active.name) if active and active.name in names else 0
+            choices.scroll_to_highlight()
 
     def _commit(self) -> None:
         if self._pair:
