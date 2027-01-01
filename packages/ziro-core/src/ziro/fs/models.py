@@ -32,6 +32,7 @@ SENSITIVE_DENY_DEFAULTS: list[str] = [
     "secrets.enc",    # F57 encrypted secret store, in any ZIRO_HOME (not only one named .ziro)
     "ziro-home.json", # F57 home id: deleting it loses the home's keyring entries and secrets
     "secrets.salt",   # F57 passphrase key salt: changing it makes secrets.enc unreadable
+    "custom_providers.json",  # F61 provider addresses and headers, in any ZIRO_HOME
 ]
 
 

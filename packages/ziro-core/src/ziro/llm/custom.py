@@ -26,9 +26,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ziro.core.paths import resolve_user_data_dir, resolve_user_root
+from ziro.llm.catalog import CATALOG, CatalogEntry, catalog_entry
 from ziro.llm.models import Connection, ProviderSpec
 from ziro.secrets import SecretStore, get_secret
 from ziro.state.env_store import persist_env, provider_env
+from ziro.state.fileio import atomic_write_text, file_lock, load_json, read_text_retry
 
 _CACHE_TTL_S = 24 * 3600
 
@@ -47,14 +49,35 @@ def custom_providers_file() -> Path:
 _BUILTIN_LABELS = {"openrouter", "anthropic", "openai"}
 
 
+class ProvidersFileError(ValueError):
+    """The providers file exists but cannot be read as entries, so nothing was written."""
+
+
 def load_custom_providers() -> dict[str, dict]:
     """Read + parse the custom-providers file. Missing file, unreadable file,
-    or non-dict JSON all degrade to ``{}`` — never raise."""
-    try:
-        data = json.loads(custom_providers_file().read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
+    or non-dict JSON all degrade to ``{}``, and an entry that is not an object is
+    dropped — never raise."""
+    return {label: cfg for label, cfg in load_json(custom_providers_file()).items() if isinstance(cfg, dict)}
+
+
+def update_custom_providers(change: Callable[[dict[str, dict]], None]) -> None:
+    """Read, ``change`` and write the file under its lock. Raises ``ProvidersFileError``
+    and leaves the file alone when it is not a JSON object: writing over it would
+    lose every entry in it."""
+    path = custom_providers_file()
+    with file_lock(path):
+        try:
+            data = json.loads(read_text_retry(path))
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError) as exc:
+            raise ProvidersFileError(f"{path} cannot be read as JSON. Fix or move the file, then try again.") from exc
+        if not isinstance(data, dict):
+            raise ProvidersFileError(f"{path} does not hold a JSON object. Fix or move the file, then try again.")
+        before = json.dumps(data)
+        change(data)
+        if json.dumps(data) != before:
+            atomic_write_text(path, json.dumps(data, indent=2), secret=True)  # extra headers can hold a credential
 
 
 def save_custom_provider(
@@ -64,14 +87,57 @@ def save_custom_provider(
     base_url: str,
     headers: dict[str, str],
     models: list[str],
+    catalog: str = "",
+    context_length: int | None = None,
 ) -> None:
-    """Write/merge one label's entry into the custom-providers file (used by
-    the wizard, Task 5)."""
-    data = load_custom_providers()
-    data[label] = {"style": style, "base_url": base_url, "headers": headers, "models": models}
-    path = custom_providers_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    """Write one label's whole entry into the custom-providers file. ``catalog``
+    links it to its catalog row (see ``linked_entry``)."""
+    entry: dict[str, object] = {"catalog": catalog} if catalog else {}
+    entry |= {"style": style, "base_url": base_url, "headers": headers, "models": models}
+    if context_length is not None:
+        entry["context_length"] = context_length
+    update_custom_providers(lambda data: data.update({label: entry}))
+
+
+def remove_custom_provider(label: str) -> bool:
+    """Drop one label's entry. True when there was one."""
+    removed: list[dict] = []
+
+    def change(data: dict[str, dict]) -> None:
+        if label in data:
+            removed.append(data.pop(label))
+
+    update_custom_providers(change)
+    return bool(removed)
+
+
+def linked_entry(label: str) -> CatalogEntry | None:
+    """The catalog row ``label``'s entry in this home's file is linked to. None for
+    the user's own entry: no ``catalog`` field, or one that is not the label itself."""
+    row = catalog_entry(label)
+    if row is None or row.builtin:
+        return None
+    return row if load_custom_providers().get(label, {}).get("catalog") == label else None
+
+
+def _host(base_url: object) -> str:
+    try:
+        return urlparse(str(base_url or "")).hostname or ""
+    except ValueError:
+        return ""
+
+
+def key_name_conflict(label: str, key_env: str, base_url: str) -> str | None:
+    """Another provider that reads ``key_env`` on a different host, where ``label``
+    would then send that provider's key. The native three count too."""
+    if not key_env:
+        return None
+    others = {row.id: (row.key_env, row.base_url) for row in CATALOG if row.builtin}
+    for other, cfg in load_custom_providers().items():
+        others.setdefault(other, (provider_env(other)["key"], cfg.get("base_url", "")))
+    host = _host(base_url)
+    return next((other for other, (name, url) in others.items()
+                 if other != label and name == key_env and (not host or _host(url) != host)), None)
 
 
 def commit_custom_provider(
@@ -110,8 +176,16 @@ def commit_custom_provider(
     if not models:
         raise ValueError("at least one model required")
 
-    save_custom_provider(label, style=style, base_url=base_url.strip(),
-                          headers=headers, models=models)
+    base_url = base_url.strip()
+    existing = load_custom_providers().get(label)
+    if existing is None and catalog_entry(label) is not None:
+        raise ValueError(f"'{label}' is in the provider list. Pick it there, or use another name.")
+    if existing is None or _host(existing.get("base_url")) != _host(base_url):
+        key_env = provider_env(label)["key"]
+        if other := key_name_conflict(label, key_env, base_url):
+            raise ValueError(f"'{other}' already uses {key_env} on another address. Use another name.")
+
+    save_custom_provider(label, style=style, base_url=base_url, headers=headers, models=models)
     env = provider_env(label)
     persist_env({env["key"]: api_key, env["model"]: models[0]})
 
