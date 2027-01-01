@@ -27,7 +27,7 @@ from ziro_cli.onboarding.login import (
     offered_key, ollama_address, plan_sign_out, provider_name, provider_rows, save_default_pair, save_own_key,
     save_own_provider, save_sign_in, sign_out, usable_model,
 )
-from ziro_cli.secrets_store import CliSecretStore, plaintext_key_notice, sign_in_blocker
+from ziro_cli.secrets_store import plaintext_key_notice, sign_in_blocker, stored_login
 
 Ask = Callable[[str, bool], str]  # prompt, hidden; raises EOFError to cancel
 Say = Callable[[str], None]
@@ -156,7 +156,10 @@ def _get_key(
         if not typed and unchecked:
             return None if keep else value
         keep = not typed and there is not None
-        value = (CliSecretStore().get(entry.key_env) if keep else clean_key(typed)) or ""
+        if keep:  # the key the offer names: an exported one can differ from the saved one
+            value = stored_login(entry.key_env) if there == "saved" else os.environ.get(entry.key_env, "")
+        else:
+            value = clean_key(typed) or ""
         result = asyncio.run(check_sign_in(entry, key=value))
         if result.ok:
             if result.message:

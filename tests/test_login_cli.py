@@ -565,3 +565,13 @@ def test_a_model_cannot_call_login() -> None:
         command = commands.get(name)
         assert command is not None and command.interactive_only and command.category == "config"
         assert not is_safe_while_busy(f"/{name}")
+
+
+def test_the_saved_key_is_checked_not_the_exported_one(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    default_store().set("DEEPSEEK_API_KEY", KEY)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", NEW)
+    talk = Talk("", MODEL)
+    assert talk.login("deepseek") == ("deepseek", MODEL)
+    assert "Enter = use the saved DEEPSEEK_API_KEY" in talk.text
+    sent = [r.headers.get("authorization") or r.headers.get("x-api-key") or "" for r in server.seen]
+    assert sent and all(KEY in value and NEW not in value for value in sent)
