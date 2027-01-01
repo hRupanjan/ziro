@@ -599,6 +599,18 @@ class ChatSession:
 
         set_thread_llm(self.thread_id, self.active_provider, self.active_model or None)
 
+    def keep_pair(self) -> None:
+        """Hold the pair of a chat that had a provider, when the defaults moved or its provider is
+        signed out. Twin of ``TurnRunner.keep_pair``."""
+        from ziro.llm.custom import connection_problem
+        from ziro.llm.not_connected import NotConnectedAdapter
+
+        if self.llm is None or not self.active_provider or isinstance(self.llm, NotConnectedAdapter):
+            return
+        pair = (self.active_provider, self.active_model or "")
+        if self._thread_pair()[:2] != pair or connection_problem(*pair):
+            self.hold_pair()
+
     async def rebind(self) -> None:
         """Build the adapter and the graph again after a login changed. Stores nothing."""
         self.active_provider, self.active_model, _ = self._thread_pair()
@@ -611,6 +623,7 @@ class ChatSession:
         from ziro.llm.custom import connection_problem, sync_custom_provider
         from ziro.llm.registry import login_changed
 
+        self.keep_pair()
         provider, model, _ = self._thread_pair()
         problem = connection_problem(provider, model)
         if problem is None and login_changed(self.llm, provider):
@@ -628,6 +641,7 @@ class ChatSession:
         provider, so it's threaded through unchanged, never re-derived here."""
         from ziro.core.config import get_default_model
 
+        self.keep_pair()
         self.reasoning_effort = effort
         model = self.active_model or self.profile.model or get_default_model(self.active_provider)
         self._build_override_llm(model, self.active_provider)

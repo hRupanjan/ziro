@@ -298,6 +298,71 @@ async def test_other_chats_follow_the_default(monkeypatch: pytest.MonkeyPatch, s
     await _in_chat(waits, thread_id="chose")
 
 
+def _save_elsewhere(name: str, value: str) -> None:
+    """Another ziro process saves a key: this one is told nothing."""
+    from ziro_cli.secrets_store import default_store
+
+    default_store().set(name, value)
+
+
+async def test_a_login_elsewhere_does_not_move_an_open_chat(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    _agent()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", OLD)
+
+    async def body(runner: TurnRunner) -> None:
+        pair = (runner.active_provider, runner.active_model)
+        assert pair[0] == "anthropic" and await _say(runner, "one") == "ok"
+        _save_elsewhere("OPENROUTER_API_KEY", "made-up-openrouter")
+        assert env_store.default_provider() == "openrouter"  # the defaults did move
+        await runner.switch_effort("high")
+        assert (runner.active_provider, runner.active_model) == pair
+        assert await runner.waits_for() is None and await _say(runner, "two") == "ok"
+        assert (runner.active_provider, runner.active_model) == pair == threads_index.thread_llm(runner.thread_id)
+        _save_elsewhere("ANTHROPIC_API_KEY", NEW)  # a new key for its own provider still counts
+        assert await runner.waits_for() is None and await _say(runner, "three") == "ok"
+
+    await _in_chat(body)
+    assert {r.url.host for r in server.chats} == {"api.anthropic.com"} and server.keys()[-1] == NEW
+
+
+@pytest.mark.parametrize("effort", [None, "high"])
+async def test_a_sign_out_elsewhere_does_not_move_an_open_chat(
+    effort: str | None, server: Server, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ziro_cli.secrets_store import default_store
+
+    _agent()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", OLD)
+    _save_elsewhere("OPENROUTER_API_KEY", "made-up-openrouter")
+
+    async def body(runner: TurnRunner) -> None:
+        pair = (runner.active_provider, runner.active_model)
+        assert pair[0] == "openrouter" and await runner.waits_for() is None
+        default_store().delete("OPENROUTER_API_KEY")
+        assert env_store.default_provider() == "anthropic"
+        if effort:
+            await runner.switch_effort(effort)
+        for _ in range(2):
+            assert "uses OpenRouter, which is not connected" in str(await runner.waits_for())
+        assert (runner.active_provider, runner.active_model) == pair == threads_index.thread_llm(runner.thread_id)
+
+    await _in_chat(body)
+    assert server.chats == []
+
+
+async def test_a_first_login_elsewhere_gets_the_chat_going(server: Server) -> None:
+    _agent()
+
+    async def body(runner: TurnRunner) -> None:
+        assert "not connected" in str(await runner.waits_for())
+        _save_elsewhere("ANTHROPIC_API_KEY", NEW)
+        assert await runner.waits_for() is None and await _say(runner, "hi") == "ok"
+        assert runner.active_provider == "anthropic" and threads_index.thread_llm(runner.thread_id) == (None, None)
+
+    await _in_chat(body)
+    assert set(server.keys()) == {NEW}
+
+
 # -- headless ---------------------------------------------------------------------------------------
 
 
@@ -518,3 +583,44 @@ async def test_repl_waits_and_goes_on(
     assert WAITS in text and "DeepSeek refused the saved login. Run `/login deepseek`." in text
     assert server.keys()[-1] == NEW
     assert OLD not in text and NEW not in text
+
+
+async def test_repl_chat_stays_when_another_process_signs_in_or_out(
+    server: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ziro_cli.secrets_store import default_store
+
+    _agent()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", OLD)
+    sent: list[int] = []
+
+    def sign_in() -> None:
+        _save_elsewhere("OPENROUTER_API_KEY", "made-up-openrouter")
+        assert env_store.default_provider() == "openrouter"
+
+    def count() -> None:
+        sent.append(len(server.chats))
+
+    def new_key() -> None:
+        count()
+        _save_elsewhere("ANTHROPIC_API_KEY", NEW)
+
+    def sign_out() -> None:
+        count()
+        default_store().delete("ANTHROPIC_API_KEY")
+        monkeypatch.delenv("ANTHROPIC_API_KEY")
+
+    await _repl(monkeypatch, [
+        "one", sign_in, "two", new_key, "three", sign_out, "/think high", "four", "five", "/quit"])
+    assert {r.url.host for r in server.chats} == {"api.anthropic.com"}
+    assert 1 <= sent[0] < sent[1] == len(server.chats) and server.keys()[-1] == NEW
+    assert capsys.readouterr().out.count("uses Anthropic, which is not connected") == 2
+
+
+async def test_repl_chat_that_never_had_a_provider_follows_the_first_login(
+    server: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    _agent()
+    await _repl(monkeypatch, ["one", lambda: _save_elsewhere("ANTHROPIC_API_KEY", NEW), "two", "/quit"])
+    assert "not connected" in capsys.readouterr().out
+    assert server.chats and set(server.keys()) == {NEW}
