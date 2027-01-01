@@ -1063,6 +1063,14 @@ def _install_lsp_process_hooks() -> None:
     install_process_hooks()
 
 
+def _route_usage_logging(log_dir: "Path") -> int:
+    from loguru import logger
+
+    # A full disk can break the log too. Let record() handle it instead of Loguru printing to stderr.
+    return logger.add(log_dir / "usage.log", level="TRACE", filter="ziro_cli.usage_store",
+                      format="{message}", delay=True, catch=False, diagnose=False)
+
+
 def _route_autoupdate_logging() -> None:
     """Keep the plugin auto-update, LSP and lease-renewal log lines off the REPL's (and a ``-p`` run's) console.
 
@@ -1096,6 +1104,7 @@ def _route_autoupdate_logging() -> None:
     log_dir = resolve_workspace_data_dir() / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
+        _route_usage_logging(log_dir)
         logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO", diagnose=False,
                    filter=lambda r: r["thread"].name == THREAD_NAME)
         logger.add(str(log_dir / "lsp.log"), level="INFO", diagnose=False, filter=_lsp)
@@ -1125,6 +1134,7 @@ def _silence_console_logging() -> None:
     log_file = str(log_dir / "tui.log")
     logger.remove()  # drop loguru's default stderr sink
     logger.add(log_file, level="INFO", enqueue=True, diagnose=False)
+    _route_usage_logging(log_dir)
     # stdlib logging (httpx, langchain, mcp, …) → same file, off the console.
     root = logging.getLogger()
     for h in list(root.handlers):
@@ -1523,8 +1533,10 @@ def main() -> None:
     # F57: the CLI is a host like any SDK embedder. It decides where secret values come from (env,
     # ZIRO_SECRET_STORES sources, the encrypted home store) before anything reads a key.
     from ziro_cli.secrets_store import install as install_secret_store
+    from ziro_cli.usage_store import install as install_usage_store
 
     install_secret_store()
+    install_usage_store()
 
     # Subcommand router (F19b): `ziro init` / `ziro agents ...`. Anything else is
     # the chat session (the common case), parsed by the argparse below.
