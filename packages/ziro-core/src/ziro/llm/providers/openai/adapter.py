@@ -68,7 +68,7 @@ class OpenAIAdapter(LLMAdapter):
         self._routing_hints = routing_hints
         self._cache_key_state = {"rejected": False}
 
-    def _call_kwargs(self, config: RunnableConfig | None) -> dict:
+    def _call_options(self, config: RunnableConfig | None) -> tuple[dict, bool]:
         kwargs: dict = {}
         if self._header_templates:
             kwargs["extra_headers"] = session_headers(
@@ -76,17 +76,25 @@ class OpenAIAdapter(LLMAdapter):
             )
         if self._routing_hints and not self._cache_key_state["rejected"]:
             kwargs["prompt_cache_key"] = cache_routing_key(config, self._fallback_session)
-        return kwargs
+        # Another in-flight call can disable usage while this request waits.
+        return kwargs, bool(getattr(self._chat_model, "stream_usage", False))
 
-    def _drop_cache_key(self, exc: BaseException, kwargs: dict) -> bool:
-        """Drop a rejected ``prompt_cache_key`` for this adapter; ``True`` to retry once."""
-        if "prompt_cache_key" not in kwargs or not _rejects_cache_key(exc):
-            return False
-        kwargs.pop("prompt_cache_key")
-        if not self._cache_key_state["rejected"]:
-            self._cache_key_state["rejected"] = True
-            logger.warning("{}: gateway rejected prompt_cache_key; sending requests without it", self.model)
-        return True
+    def _drop_rejected_option(self, exc: BaseException, kwargs: dict, stream_usage: bool) -> bool:
+        """Each retry removes one option that was still enabled for this request."""
+        if "prompt_cache_key" in kwargs and _rejects_cache_key(exc):
+            if not self._cache_key_state["rejected"]:
+                self._cache_key_state["rejected"] = True
+                logger.warning("{}: gateway rejected prompt_cache_key; sending requests without it", self.model)
+            return True
+        if stream_usage and getattr(exc, "status_code", None) in (400, 422):
+            message = str(exc).lower()
+            if "stream_options" in message or "include_usage" in message:
+                # Tool bindings share the model. A per-call stream_usage kwarg leaks into plain invoke.
+                if self._chat_model.stream_usage:
+                    self._chat_model.stream_usage = False
+                    logger.warning("{}: gateway rejected stream_options; sending requests without it", self.model)
+                return True
+        return False
 
     @classmethod
     def build(
@@ -121,6 +129,7 @@ class OpenAIAdapter(LLMAdapter):
             api_key=SecretStr(connection.api_key),
             base_url=connection.base_url,
             default_headers=static,
+            stream_usage=True,
             **kwargs,
         )
         return cls(chat_model, retry_cfg, templates, routing_hints=routing_hints_enabled())
@@ -143,53 +152,54 @@ class OpenAIAdapter(LLMAdapter):
     def invoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        kwargs = self._call_kwargs(config)
-        try:
-            return self._runnable.invoke(messages, config, **kwargs)
-        except Exception as exc:
-            if not self._drop_cache_key(exc, kwargs):
-                raise
-            return self._runnable.invoke(messages, config, **kwargs)
+        while True:
+            kwargs, stream_usage = self._call_options(config)
+            try:
+                return self._runnable.invoke(messages, config, **kwargs)
+            except Exception as exc:
+                if not self._drop_rejected_option(exc, kwargs, stream_usage):
+                    raise
 
     async def ainvoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        kwargs = self._call_kwargs(config)
-        try:
-            return await self._runnable.ainvoke(messages, config, **kwargs)
-        except Exception as exc:
-            if not self._drop_cache_key(exc, kwargs):
-                raise
-            return await self._runnable.ainvoke(messages, config, **kwargs)
+        while True:
+            kwargs, stream_usage = self._call_options(config)
+            try:
+                return await self._runnable.ainvoke(messages, config, **kwargs)
+            except Exception as exc:
+                if not self._drop_rejected_option(exc, kwargs, stream_usage):
+                    raise
 
     def stream(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> Iterator[BaseMessageChunk]:
-        kwargs = self._call_kwargs(config)
         started = False
-        try:
-            for chunk in self._runnable.stream(messages, config, **kwargs):
-                started = True
-                yield chunk
-        except Exception as exc:
-            if started or not self._drop_cache_key(exc, kwargs):
-                raise
-            yield from self._runnable.stream(messages, config, **kwargs)
+        while True:
+            kwargs, stream_usage = self._call_options(config)
+            try:
+                for chunk in self._runnable.stream(messages, config, **kwargs):
+                    started = True
+                    yield chunk
+                return
+            except Exception as exc:
+                if started or not self._drop_rejected_option(exc, kwargs, stream_usage):
+                    raise
 
     async def astream(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> AsyncIterator[BaseMessageChunk]:
-        kwargs = self._call_kwargs(config)
         started = False
-        try:
-            async for chunk in self._runnable.astream(messages, config, **kwargs):
-                started = True
-                yield chunk
-        except Exception as exc:
-            if started or not self._drop_cache_key(exc, kwargs):
-                raise
-            async for chunk in self._runnable.astream(messages, config, **kwargs):
-                yield chunk
+        while True:
+            kwargs, stream_usage = self._call_options(config)
+            try:
+                async for chunk in self._runnable.astream(messages, config, **kwargs):
+                    started = True
+                    yield chunk
+                return
+            except Exception as exc:
+                if started or not self._drop_rejected_option(exc, kwargs, stream_usage):
+                    raise
 
     def bind_tools(self, tools: list[BaseTool]) -> "OpenAIAdapter":
         return self._bound(tools)
