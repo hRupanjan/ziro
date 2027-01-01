@@ -1,11 +1,9 @@
 """Agent node, DynamicToolNode, and memory tools."""
 
 import asyncio
-import copy
 import json
 import re
 import random
-import threading
 import time
 import weakref
 from collections import Counter
@@ -19,10 +17,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
-from ziro.graph.approvals import OWNS_KEY
-from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer, ToolCall
-from ziro.graph.journal import INTERRUPTED, PROMPT_TOOLS, REATTACH_TOOLS, CallJournal
-from ziro.graph.journal import replay as journal_replay
+from ziro.graph.journal import REATTACH_TOOLS, CallJournal  # noqa: F401  # tool_call reads REATTACH_TOOLS here, where tests patch it
 from ziro.graph.time_budget import time_left_note
 from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_boundary_human, is_turn_start  # noqa: F401
 from ziro.graph.steer import steer_message
@@ -1434,7 +1429,8 @@ def make_dynamic_tool_node(
     from langchain_core.messages import AIMessage, ToolMessage
     from langgraph.types import Command
 
-    from ziro.hooks import HookContext, HookEvent
+    from ziro.graph.tool_call import CallRequest, Planned, Refused, RoundContext, execute, judge
+    from ziro.hooks import HookEvent
     from ziro.hooks.models import hook_context
 
     _runner = runner
@@ -1451,6 +1447,9 @@ def make_dynamic_tool_node(
     # #221: a built-in keeps its bare name. A same-named MCP tool, loaded or not, must
     # neither take its calls nor make the name ambiguous, which gated it as the bare name.
     _core_qnames = core_qualified_names(registry, core_tools)
+
+    async def _error_text(exc: Exception) -> str:
+        return await asyncio.to_thread(redactor, str(exc)) if redactor is not None else str(exc)
 
     async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
         active_names = state.get("active_tools", [])
@@ -1497,7 +1496,6 @@ def make_dynamic_tool_node(
         media_artifacts: list[dict[str, object]] = []
         state_update: dict = {}
         notices: list[str] = []  # hook notices for the user, folded into turn_notices once
-        todos_now: list = list(state.get("todos") or [])  # the list as this round's task tools leave it
 
         # F06: fetch durable allow-always grants once per turn (one store.search),
         # not per call. Skipped entirely when the gate is off.
@@ -1535,596 +1533,66 @@ def make_dynamic_tool_node(
         if fmt is not None:
             from ziro.subagents.structured import SUBMIT_RESULT, failed_submissions, submission_message
 
-        # Per-call helpers; they read the current call's name, qname, tool_source and call_id.
-        def _hctx(event: HookEvent, **kw) -> HookContext:
-            return hook_context(
-                event, config, state=state, modes_config=_modes_config, tool_name=name, qualified_name=qname,
-                bare_name=invoke_name_map.get(name), tool_source=tool_source, tool_use_id=call_id, **kw)
-
-        async def _policy_denial(reason: str, call_args: dict) -> str:
-            """The denial text. A PermissionDenied hook may say a retry is fine; the denial still stands and
-            a retry is a new call that re-enters the whole gate."""
-            text = f"Tool '{qname}' is not permitted by policy ({reason})."
-            try:
-                pd = await _runner.arun(HookEvent.permission_denied, _hctx(
-                    HookEvent.permission_denied, tool_args=copy.deepcopy(call_args),
-                    event_data={"reason": reason, **({"mcp_server": qname.rsplit(":", 1)[0]} if tool_source == "mcp" else {})}))
-            except Exception as exc:  # noqa: BLE001 - a hook never turns a denial into a crash
-                logger.debug("PermissionDenied hook failed: {}", type(exc).__name__)
-                return text
-            notices.extend(pd.notices)
-            if (pd.payload or {}).get("retry") is not True or _retry_offered(state.get("messages") or [], name, call_args):
-                return text
-            return text + _RETRY_HINT
-
-        def _recheck(strict: bool):
-            """Hook-modified args are a new call: re-run the gate on them (worker thread). ``strict`` also
-            refuses an `ask`, since nobody approved the changed call."""
-            def check(hctx: HookContext) -> str | None:
-                g = _f06_verdict(_perm_policy, _modes_config, config, state, qname, tool_source,
-                                 dict(hctx.tool_args or {}), grants_now, durable_grants,
-                                 frozenset(session_grants), recheck=True, load_shell_config=load_shell_config)
-                if g.decision.action == "deny":
-                    return f"A hook changed this call and policy does not permit it ({g.decision.reason})."
-                if strict and g.decision.action == "ask":
-                    return "A hook changed this call and the changed call needs approval it did not get."
-                return None
-            return check if _perm_policy is not None else None
-
         # Gate pass: every call of the round is judged and every prompt answered before any call runs, and
         # grants are saved only once the round has run. A resume re-runs this pass with the same state, so
         # each replayed answer lands on the call it was given for, and no call of the round runs twice.
-        plans: list = []  # per call, in order: a finished ToolMessage, or a tuple for the run pass
+        plans: list[ToolMessage | Planned] = []  # per call, in order: a finished ToolMessage, or a plan for the run pass
         new_durable: list[str] = []
         new_session: dict[str, str] = {}
-        journal = CallJournal.open(_perm_store, config, state["messages"]) if queue_path else None
-        revalidate_git: set[str] = set()
+        ctx = RoundContext(
+            state=state, config=config, registry=registry, tool_map=tool_map, invoke_name_map=invoke_name_map,
+            qualified_name_map=qualified_name_map, runner=_runner, error_text=_error_text, redactor=redactor,
+            excluded=excluded, policy=_perm_policy, modes_config=_modes_config, store=_perm_store,
+            load_shell_config=load_shell_config, perm_user=perm_user, perm_agent=perm_agent, queue_path=queue_path,
+            lsp_manager=lsp_manager, lsp_budget=lsp_budget, durable_grants=durable_grants, session_grants=session_grants,
+            journal=CallJournal.open(_perm_store, config, state["messages"]) if queue_path else None,
+            notices=notices, state_update=state_update, new_durable=new_durable, new_session=new_session,
+            todos_now=list(state.get("todos") or []))
         for tc in last.tool_calls:
             name = tc["name"]
-            git_check = None
-            command: "CommandVerdict | None" = None
-            args = dict(tc.get("args", {}))
             call_id = tc.get("id", "")
 
             if call_id and call_id in answered:
                 continue
 
             if fmt is not None and name == SUBMIT_RESULT:
-                prior = failed_submissions(state["messages"]) + failed_submissions([m for m in plans if not isinstance(m, tuple)])
+                prior = failed_submissions(state["messages"]) + failed_submissions([m for m in plans if not isinstance(m, Planned)])
                 plans.append(submission_message(tc, fmt, prior))
                 continue
 
-            if name not in tool_map:
-                plans.append(
-                    ToolMessage(
-                        f"Tool '{name}' is not active. "
-                        "Use search_tools() to find it, then load_tools() to activate.",
-                        tool_call_id=call_id,
-                        status="error",
-                    )
-                )
-                continue
-
-            # Resolve qualified name + source now; used by both the permission gate
-            # and the state-injection guard below (MCP tools must not receive state).
-            qname = (
-                qualified_name_map.get(name)
-                or registry.resolve_qualified_name(name)
-                or name
-            )
-            tool_source = registry.source_of(qname)
-            gate_key = journal.gate_key(call_id, name) if queue_path and journal is not None else ""
-            run_key = journal.key(call_id, name) if queue_path and journal is not None else ""
-
-            if run_key and journal is not None:
-                run_entry = journal.entry(run_key)
-                if run_entry is not None:
-                    if run_entry["state"] == "started" and qname not in REATTACH_TOOLS:
-                        plans.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
-                    else:
-                        plans.append((name, call_id, qname, tool_source, args, None, None, None))
-                    continue
-
-            saved_answer = None
-            saved_command = ""
-            if gate_key and journal is not None:
-                gate_entry = journal.gate_entry(gate_key)
-                if gate_entry is not None and gate_entry["state"] == "denied":
-                    plans.append(ToolMessage(gate_entry["message"], tool_call_id=call_id, status="error"))
-                    continue
-                if gate_entry is not None and gate_entry["state"] == "planned":
-                    args = dict(gate_entry["args"])
-                    pre_context = gate_entry.get("pre_context")
-                    git_check = gate_entry.get("git_check")
-                    if isinstance(git_check, tuple) and len(git_check) == 2:
-                        git_check = (Path(git_check[0]), str(git_check[1]))
-                    if _perm_policy is not None:
-                        current_gate = await asyncio.to_thread(
-                            _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                            args, set(state_update.get("tool_permissions", [])), durable_grants,
-                            frozenset(session_grants), recheck=True, load_shell_config=load_shell_config)
-                        if current_gate.decision.action == "deny":
-                            message = await _policy_denial(current_gate.decision.reason, args)
-                            await asyncio.to_thread(journal.denied, gate_key, message)
-                            plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                            continue
-                        if current_gate.command_changed(gate_entry.get("command", "")):
-                            message = _COMMAND_CHANGED.format(qname)
-                            await asyncio.to_thread(journal.denied, gate_key, message)
-                            plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                            continue
-                        command = current_gate.command
-                    plans.append((name, call_id, qname, tool_source, args, pre_context, git_check, command))
-                    if git_check is not None:
-                        revalidate_git.add(call_id)
-                    continue
-                if gate_entry is not None and gate_entry["state"] == "asked":
-                    from ziro.graph.interrupts import InterruptResponse
-
-                    saved_answer = InterruptResponse(**gate_entry["answer"])
-                    saved_command = gate_entry.get("command", "")
-
-            if qname in excluded:  # D87: checked before the F06 gate, never widens it
-                plans.append(
-                    ToolMessage(
-                        f"Tool '{name}' is disallowed for this turn by the skill that started it.",
-                        tool_call_id=call_id,
-                        status="error",
-                    )
-                )
-                continue
-
-            grants_now = set(state_update.get("tool_permissions", []))
-            if saved_answer is not None and _perm_policy is not None:
-                gate = await asyncio.to_thread(
-                    _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                    args, grants_now, durable_grants, frozenset(session_grants), recheck=True, load_shell_config=load_shell_config)
-                decision, command = gate.decision, gate.command
-                approved = saved_answer.action in ("allow", "allow_always", "allow_session")
-                if approved and decision.action != "deny" and gate.command_changed(saved_command):
-                    message = _COMMAND_CHANGED.format(qname)
-                    if journal is not None:
-                        await asyncio.to_thread(journal.denied, gate_key, message)
-                    plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                    continue
-                if decision.action == "deny" or not approved:
-                    message = (await _policy_denial(decision.reason, args) if decision.action == "deny"
-                               else _refusal_message(qname, gate, saved_answer))
-                    if journal is not None:
-                        await asyncio.to_thread(journal.denied, gate_key, message)
-                    plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                    continue
-                if gate.every_time or saved_answer.source != "human":
-                    pass  # an answer no person gave runs its own call but grants nothing
-                elif gate.command_asks:
-                    state_update["tool_permissions"] = [
-                        *dict.fromkeys([*state_update.get("tool_permissions", []), *gate.command_grants])]
-                elif saved_answer.action == "allow_always" and _perm_store is not None:
-                    from ziro.permissions.store import save_durable_grant
-
-                    await asyncio.to_thread(save_durable_grant, _perm_store, perm_user, perm_agent, gate.grant_key)
-                    durable_grants = await asyncio.to_thread(
-                        load_durable_grants, _perm_store, perm_user, perm_agent)
-                elif saved_answer.action == "allow_session" and saved_answer.source == "human":
-                    session_grants.add(gate.grant_key)
-                    new_session[gate.grant_key] = perm_agent
-                elif decision.scope == "thread":
-                    state_update.setdefault("tool_permissions", [])
-                    if gate.grant_key not in state_update["tool_permissions"]:
-                        state_update["tool_permissions"].append(gate.grant_key)
-            elif _perm_policy is not None:
-                from ziro.permissions.gate import redact_args
-
-                gate = await asyncio.to_thread(
-                    _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                    args, grants_now, durable_grants, frozenset(session_grants), load_shell_config=load_shell_config)
-                decision, command = gate.decision, gate.command
-                if decision.action == "deny":
-                    if gate_key and journal is not None:
-                        message = await _policy_denial(decision.reason, args)
-                        await asyncio.to_thread(journal.denied, gate_key, message)
-                        plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                        continue
-                    plans.append(
-                        ToolMessage(
-                            await _policy_denial(decision.reason, args),
-                            tool_call_id=call_id,
-                            status="error",  # SAME shape as the "not active" path
-                        )
-                    )
-                    continue
-                if decision.action == "ask":
-                    # A permission hook may answer for the human, but only inside what policy would ask about.
-                    pr = await _runner.arun(
-                        HookEvent.permission_request, _hctx(HookEvent.permission_request, tool_args=copy.deepcopy(args)),
-                        recheck=_recheck(False))
-                    notices.extend(pr.notices)
-                    if pr.verb == "deny":
-                        if gate_key and journal is not None:
-                            message = f"Tool '{qname}' was denied by a permission hook ({pr.reason or 'no reason given'})."
-                            await asyncio.to_thread(journal.denied, gate_key, message)
-                            plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                            continue
-                        plans.append(
-                            ToolMessage(
-                                f"Tool '{qname}' was denied by a permission hook ({pr.reason or 'no reason given'}).",
-                                tool_call_id=call_id,
-                                status="error",
-                            )
-                        )
-                        continue
-                    if pr.context is not None and pr.context.tool_args is not None and pr.context.tool_args != args:
-                        # The changed call is judged afresh: its git class, its verdict, its prompt.
-                        args = pr.context.tool_args
-                        gate = await asyncio.to_thread(
-                            _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                            args, grants_now, durable_grants, frozenset(session_grants), load_shell_config=load_shell_config)
-                        decision = gate.decision
-                        if decision.action == "deny":
-                            if gate_key and journal is not None:
-                                message = await _policy_denial(decision.reason, args)
-                                await asyncio.to_thread(journal.denied, gate_key, message)
-                                plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                                continue
-                            plans.append(
-                                ToolMessage(
-                                    await _policy_denial(decision.reason, args),
-                                    tool_call_id=call_id,
-                                    status="error",
-                                )
-                            )
-                            continue
-                    git_kind, grant_key = gate.git_kind, gate.grant_key
-                    command = gate.command
-                    # One shot: no grant is kept, and what must be asked every time is never answered by a hook.
-                    by_hook = (pr.payload or {}).get("behavior") == "allow" and not gate.every_time
-                    if decision.action == "ask" and not by_hook:
-                        # Raise the shared F02 HITL interrupt. The driver loop renders
-                        # the request and resumes with the human's decision; chat_once
-                        # auto-denies (fail-closed) so a single-shot run never hangs.
-                        from ziro.graph.interrupts import arequest_permission, request_permission
-
-                        shown = redact_args(args)
-                        granted = ((getattr(tool_map.get(name), "metadata", None) or {}).get("granted_secrets"))
-                        if granted:  # F57 item 8: the user sees which secret values the command will get
-                            shown = {**shown, "secrets granted": ", ".join(map(str, granted))}
-                        if gate.command_asks and gate.command is not None:
-                            shown = {**shown, "matched part": gate.command.judgement.part}
-                        if git_kind is not None:
-                            from ziro.core.paths import resolve_workspace_root
-                            from ziro.permissions.git import change_summary
-
-                            ws = Path(config["configurable"].get("workspace") or resolve_workspace_root())
-                            # Two git subprocesses: off the event loop, so a stuck
-                            # git can't stall the turn (or the TUI's loop).
-                            git_path = ws / str(args.get("cwd") or ".")
-                            summary = await asyncio.to_thread(change_summary, git_path)
-                            shown = {**shown, "uncommitted_changes": summary}
-                            git_check = (git_path, summary)
-                        # An answer given for what the command was then does not fit what it is now.
-                        stage = f"permission/{gate.command_token}" if gate.command_asks else "permission"
-                        try:
-                            if queue_path:
-                                resp = await arequest_permission(
-                                    qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id,
-                                    stage=stage, config=config)
-                            else:
-                                resp = request_permission(
-                                    qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id,
-                                    stage=stage)
-                        except MisroutedAnswer:
-                            plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
-                            continue
-                        if gate_key and journal is not None:
-                            await asyncio.to_thread(journal.asked, gate_key, resp.model_dump(), gate.command_token)
-                            if _perm_store is not None:
-                                from ziro.permissions.store import load_durable_grants
-
-                                try:
-                                    durable_grants = await asyncio.to_thread(
-                                        load_durable_grants, _perm_store, perm_user, perm_agent)
-                                except Exception:
-                                    durable_grants = set()
-                        approved = resp.action in ("allow", "allow_always", "allow_session")
-                        if not approved:
-                            if gate_key and journal is not None:
-                                await asyncio.to_thread(journal.denied, gate_key, _refusal_message(qname, gate, resp))
-                            plans.append(
-                                ToolMessage(
-                                    _refusal_message(qname, gate, resp),
-                                    tool_call_id=call_id,
-                                    status="error",
-                                )
-                            )
-                            continue
-                        # Persist the grant per the chosen scope. "allow_always" →
-                        # durable store; otherwise honor the policy's default thread
-                        # scope so the rest of the thread skips the prompt.
-                        # An approval that must be asked every time is for this one call, never kept.
-                        if gate.every_time or resp.source != "human":
-                            pass  # an answer no person gave runs its own call but grants nothing
-                        elif gate.command_asks:
-                            state_update["tool_permissions"] = [
-                                *dict.fromkeys([*state_update.get("tool_permissions", []), *gate.command_grants])]
-                        elif resp.action == "allow_session" and _perm_store is not None:
-                            session_grants.add(grant_key)
-                            new_session[grant_key] = perm_agent
-                        elif resp.action == "allow_always" and _perm_store is not None:
-                            if not queue_path:
-                                new_durable.append(grant_key)
-                            durable_grants.add(grant_key)
-                            if queue_path:
-                                from ziro.permissions.store import save_durable_grant
-
-                                await asyncio.to_thread(save_durable_grant, _perm_store, perm_user, perm_agent, grant_key)
-                        elif decision.scope == "thread":
-                            state_update.setdefault("tool_permissions", [])
-                            if grant_key not in state_update["tool_permissions"]:
-                                state_update["tool_permissions"].append(grant_key)
-                        grants_now = set(state_update.get("tool_permissions", []))
-
-            # ── pre_tool hook (deny / modify / interrupt) ──
-            outcome = await _runner.arun(
-                HookEvent.pre_tool, _hctx(HookEvent.pre_tool, tool_args=copy.deepcopy(args)), recheck=_recheck(True))
-            notices.extend(outcome.notices)
-            pre_context = outcome.context_text
-            if outcome.verb == "deny":
-                message = (outcome.payload or {}).get(
-                    "message", outcome.reason or f"Tool '{name}' was blocked by policy.")
-                if gate_key and journal is not None:
-                    await asyncio.to_thread(journal.denied, gate_key, message)
-                    plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                    continue
-                plans.append(
-                    ToolMessage(
-                        message,
-                        tool_call_id=call_id,
-                        status="error",
-                    )
-                )
-                continue
-            if outcome.verb == "interrupt":
-                if (outcome.payload or {}).get("hitl") is True:
-                    # A plugin hook asks the human (Claude Code `permissionDecision: "ask"`).
-                    from ziro.graph.interrupts import arequest_permission, request_permission
-                    from ziro.permissions.gate import redact_args
-
-                    try:
-                        if queue_path:
-                            resp = await arequest_permission(
-                                qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
-                                options=["allow", "deny"], call_id=call_id, stage="hook", config=config)
-                        else:
-                            resp = request_permission(
-                                qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
-                                options=["allow", "deny"], call_id=call_id, stage="hook")
-                    except MisroutedAnswer:
-                        plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
-                        continue
-                    if resp.action not in ("allow", "allow_always"):
-                        if gate_key and journal is not None:
-                            message = _not_approved_message(qname, resp.action)
-                            await asyncio.to_thread(journal.denied, gate_key, message)
-                            plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                            continue
-                        plans.append(
-                            ToolMessage(
-                                _not_approved_message(qname, resp.action),
-                                tool_call_id=call_id,
-                                status="error",
-                            )
-                        )
-                        continue
-                else:
-                    # A native hook's interrupt degrades to a deny with a notice.
-                    if gate_key and journal is not None:
-                        message = outcome.reason or f"Tool '{name}' requires confirmation."
-                        await asyncio.to_thread(journal.denied, gate_key, message)
-                        plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
-                        continue
-                    plans.append(
-                        ToolMessage(
-                            outcome.reason or f"Tool '{name}' requires confirmation.",
-                            tool_call_id=call_id,
-                            status="error",
-                        )
-                    )
-                    continue
-            elif outcome.context is not None and outcome.context.tool_args is not None:
-                changed = args != outcome.context.tool_args
-                args = outcome.context.tool_args  # apply arg modifications (re-checked against policy by the runner)
-                if changed and _perm_policy is not None:
-                    command = (await asyncio.to_thread(
-                        _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                        args, grants_now, durable_grants, frozenset(session_grants), recheck=True,
-                        load_shell_config=load_shell_config)).command
-
-            plans.append((name, call_id, qname, tool_source, args, pre_context, git_check, command))
-            if gate_key and journal is not None:
-                await asyncio.to_thread(journal.planned, gate_key, args, pre_context, git_check,
-                                        command.token if command is not None else "")
+            verdict = await judge(ctx, CallRequest(name, dict(tc.get("args", {})), call_id))
+            plans.append(ToolMessage(verdict.message, tool_call_id=call_id, status="error") if isinstance(verdict, Refused)
+                         else verdict)
 
         # Run pass: the allowed calls, in order. The journal keeps a call that already ran (before a crash,
         # or before a later call of the round paused) from running again when the round re-runs.
-        ran_any = False
-        if not queue_path and any(isinstance(p, tuple) for p in plans):
-            journal = CallJournal.open(_perm_store, config, state["messages"])
+        if not queue_path and any(isinstance(p, Planned) for p in plans):
+            ctx.journal = CallJournal.open(_perm_store, config, state["messages"])
         for plan in plans:
-            if not isinstance(plan, tuple):
+            if not isinstance(plan, Planned):
                 out_messages.append(plan)
                 continue
-            name, call_id, qname, tool_source, args, pre_context, git_check, command = plan
-            prompt_tool = qname in PROMPT_TOOLS or name in {
-                "ask_user_question", "request_handoff", "exit_plan_mode"}
-            jkey = journal.key(call_id, name) if journal is not None else ""
-            saved = journal.entry(jkey) if journal is not None else None
-            if saved is not None and saved["state"] == "started":
-                if qname not in REATTACH_TOOLS:
-                    out_messages.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
-                    continue
-                saved = None  # a cut-off spawn runs again and attaches to its child (6.3)
-            if git_check is not None and (ran_any or call_id in revalidate_git) and saved is None:
-                # The prompt showed the tree before this round's earlier calls ran; if they changed it, the
-                # approval no longer matches what the call would commit.
-                from ziro.permissions.git import change_summary
-
-                if await asyncio.to_thread(change_summary, git_check[0]) != git_check[1]:
-                    if call_id in revalidate_git and journal is not None:
-                        await asyncio.to_thread(journal.denied, journal.gate_key(call_id, name), _GIT_CHANGED.format(qname))
-                    out_messages.append(ToolMessage(_GIT_CHANGED.format(qname), tool_call_id=call_id, status="error"))
-                    continue
-            if command is not None and ran_any and saved is None:
-                # An earlier call of this round may have written the script this one runs.
-                current_gate = await asyncio.to_thread(
-                    _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source, args,
-                    set(state_update.get("tool_permissions", [])), durable_grants, frozenset(session_grants),
-                    recheck=True, load_shell_config=load_shell_config)
-                if current_gate.command_changed(command.token):
-                    out_messages.append(ToolMessage(_COMMAND_CHANGED.format(qname), tool_call_id=call_id, status="error"))
-                    continue
-                command = current_gate.command
-            ran_any = True
-            if not prompt_tool and callable(owns := (config.get("configurable") or {}).get(OWNS_KEY)) and not owns():
-                from ziro.subagents.leases import LeaseLost
-
-                raise LeaseLost(call_id)  # a recovered child whose lease was taken runs no more calls
-
-            # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
-            # reads 'state' from args for local tools that declare it. MCP tools receive
-            # only their declared args — injecting state into an MCP call sends the full
-            # AgentState as a tool argument to the remote server, which breaks the call.
-            invoke_args = {**args}
-            if tool_source == "local":
-                invoke_args["state"] = state
-            call_config = config
-            if command is not None and command.action == "sandbox":
-                from ziro.permissions.commands import FORCE_SANDBOX_KEY
-
-                call_config = {**config, "configurable": {**config["configurable"], FORCE_SANDBOX_KEY: True}}
-            try:
-                invoke_name = invoke_name_map.get(name, name)
-                current = CURRENT_CALL.set(ToolCall(call_id))  # an interrupt inside the tool names its call
-                try:
-                    if not prompt_tool:
-                        from ziro.graph.approvals import CHILD_TOOL_RAN_KEY
-
-                        marker = (config.get("configurable") or {}).get(CHILD_TOOL_RAN_KEY)
-                        if isinstance(marker, threading.Event):
-                            marker.set()
-                    if saved is not None:
-                        result = journal_replay(saved)
-                    else:
-                        if journal is not None and not prompt_tool:
-                            await asyncio.to_thread(journal.started, jkey)
-                        result = await tool_map[name].ainvoke(
-                            {
-                                "type": "tool_call",
-                                "name": invoke_name,
-                                "id": call_id,
-                                "args": invoke_args,
-                            },
-                            call_config,
-                        )
-                    if journal is not None and saved is None:
-                        await asyncio.to_thread(journal.finished, jkey, result)
-                finally:
-                    CURRENT_CALL.reset(current)
-            except GraphBubbleUp:
-                if journal is not None and saved is None:
-                    await asyncio.to_thread(journal.forget, jkey)  # paused for an answer: it runs again on resume
-                # GraphInterrupt (raised by interrupt() inside a tool — F02/F07/F-ask)
-                # must propagate uncaught so the graph pauses and returns
-                # __interrupt__; swallowing it here would silently convert every
-                # in-tool interrupt() call into an error ToolMessage instead of a
-                # real pause. Mirrors langgraph.prebuilt.tool_node.ToolNode's own
-                # `except GraphBubbleUp: raise` guard.
-                raise
-            except MisroutedAnswer:
-                if journal is not None:
-                    await asyncio.to_thread(journal.failed, jkey, _MISROUTED_TOOL.format(qname))
-                out_messages.append(ToolMessage(_MISROUTED_TOOL.format(qname), tool_call_id=call_id, status="error"))
-                continue
-            except Exception as exc:
-                # F57: an exception message can quote a token (an HTTP error echoing a header)
-                exc_text = await asyncio.to_thread(redactor, str(exc)) if redactor is not None else str(exc)
-                if journal is not None and saved is None:
-                    await asyncio.to_thread(journal.failed, jkey, exc_text)
-                logger.warning("Tool '{}' raised {}: {}", name, type(exc).__name__, exc_text)
-                # Failure event: plugin PostToolUseFailure hooks see it, native and code hooks do not.
-                failed = await _runner.arun(HookEvent.post_tool, _hctx(
-                    HookEvent.post_tool, tool_args=copy.deepcopy(args), tool_result=exc_text, tool_error=True))
-                notices.extend(failed.notices)
-                out_messages.append(
-                    ToolMessage(
-                        f"Error: {exc_text}" + (f"\n\n{data}" if (data := _hook_data([failed.context_text], max_tool_message_tokens, f"Error: {exc_text}")) else ""),
-                        tool_call_id=call_id, status="error")
-                )
-                continue
-
-            # ── post_tool hook (may modify the result before it becomes a ToolMessage) ──
-            tool_answer = result  # the tool's own answer; a post_tool hook may rewrite `result` below
-            post = await _runner.arun(HookEvent.post_tool, _hctx(
-                HookEvent.post_tool, tool_args=copy.deepcopy(args), tool_result=result))
-            notices.extend(post.notices)
-            # A `modify` decision is folded into the outcome context and surfaced
-            # as `allow` by the runner; pick up any rewritten result from there.
-            if post.verb in ("allow", "modify") and post.context is not None:
-                result = post.context.tool_result
-
-            if tool_source == "local" and qname.rsplit(":", 1)[-1] in _SKILL_READ_TOOLS:
-                # D35: a plugin skill's own hooks start with its first successful read (the tool's artifact says so)
-                art = getattr(result, "artifact", None)
-                for sid in (art.get("skills_loaded") if isinstance(art, dict) else None) or []:
-                    await asyncio.to_thread(
-                        _runner.register_skill_hooks, config.get("configurable") or {}, skill_id=str(sid))
-
-            if isinstance(result, Command):
-                if qname in _TASK_TOOLS:
-                    result = await _apply_task_hooks(
-                        _runner, result, prev=todos_now, qname=qname, config=config, state=state,
-                        modes_config=_modes_config, notices=notices)
-                    if "todos" in (result.update or {}):  # a second task call in this round must not re-fire for these
-                        from ziro.tasks.reducer import _merge_todos
-
-                        todos_now = _merge_todos(todos_now, result.update["todos"])
-                # Collect ack ToolMessage(s) from Command; accumulate state updates. A Command result has no
-                # text to append to, so the pre/post hook context of this call is not delivered (notices are).
-                cmd_update = result.update or {}
-                out_messages.extend(cmd_update.get("messages", []))
-                for k, v in cmd_update.items():
-                    if k == "messages":
-                        continue
-                    # Multiple Command-returning tools in ONE batch may patch the
-                    # SAME reducer-backed list key (e.g. two update_todo calls).
-                    # Concatenate list patches so EVERY patch reaches the state
-                    # reducer (_merge_todos / _merge_unique); last-write-wins here
-                    # would silently drop all but the final tool's patch. Sentinel
-                    # / scalar values (ReplaceTodos, ReplaceActiveTools, strings)
-                    # keep replacement semantics.
-                    if (
-                        k in state_update
-                        and isinstance(state_update[k], list)
-                        and isinstance(v, list)
-                    ):
-                        state_update[k] = state_update[k] + v
-                    else:
-                        state_update[k] = v
+            call_id = plan.request.call_id
+            outcome = await execute(ctx, plan)
+            if outcome.failed:
+                data = _hook_data([outcome.hook_text], max_tool_message_tokens, outcome.text)
+                out_messages.append(ToolMessage(outcome.text + (f"\n\n{data}" if data else ""), tool_call_id=call_id, status="error"))
+            elif isinstance(outcome.result, Command):
+                out_messages.extend((outcome.result.update or {}).get("messages", []))
             else:
                 # ainvoke(tool_call) returns a ToolMessage; use its .content (the
                 # real result text/blocks). str(result) would bury that under a
                 # `content='...'`/`content=[{...}]` repr that then reaches BOTH the
                 # model AND the ⎿ feed line. A raw non-message return (defensive) is
                 # flattened the same way.
-                raw = result.content if isinstance(result, ToolMessage) else result
                 # F57: secrets out before the cap, so a truncation cannot leave half a key behind
-                text = _tool_content_text(raw)
+                text = outcome.text
                 if redactor is not None:  # off the loop: a refresh reads every secret source
                     text = await asyncio.to_thread(redactor, text)
                 text = _cap_tool_text(text, max_tool_message_tokens)
-                if data := _hook_data([pre_context, post.context_text], max_tool_message_tokens, text):
+                if data := _hook_data([outcome.hook_text], max_tool_message_tokens, text):
                     text += f"\n\n{data}"
-                if lsp_manager is not None and lsp_budget is not None and (lsp_block := await _lsp_after_tool(
-                        lsp_manager, qname, tool_source, tool_map[name], args, tool_answer, lsp_budget)):
+                if lsp_block := outcome.diagnostics:
                     # last, after any hook output; never decides success; capped like hook data, so the
                     # message (and what PostToolBatch hooks see of it) stays near max_tool_message_tokens
                     room = (max(_HOOK_DATA_FLOOR_TOKENS, max_tool_message_tokens - len(text) // 4)
@@ -2133,8 +1601,7 @@ def make_dynamic_tool_node(
                 if redactor is not None and text is not None:  # hook and LSP text appended above
                     text = await asyncio.to_thread(redactor, text)
                 out_messages.append(ToolMessage(text, tool_call_id=call_id))
-                # a post_tool rewrite replaces `result` with plain text: the tool's own artifact is the media
-                art = getattr(result, "artifact", None) or getattr(tool_answer, "artifact", None)
+                art = outcome.artifact
                 if isinstance(art, dict) and is_media_block(art):
                     media_artifacts.append(art)
 
