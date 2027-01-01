@@ -37,6 +37,7 @@ The ones you will use most:
 | `/clear` | The same. The old chat is kept |
 | `/fork [pick\|<n>] [name]` | Copy this chat and go on in the copy |
 | `/side [question]` | Ask something about this chat without adding it to the chat |
+| `/usage [today\|7d\|30d\|all]` | Show [token and cost stats](#token-and-cost-stats) for this chat or a period |
 | `/compact [instructions]` | Shorten the chat now, with advice on what to keep |
 | `/steer <message>` | Correct the running turn |
 | `/queue [drop <id\|all> \| edit <id> <text> \| up <id>]` | List what waits for the next turn, or change it |
@@ -65,6 +66,47 @@ The ones you will use most:
   the answer. Nothing is saved in the chat. In the terminal UI it works during a turn. `/side`
   alone shows the last answer again.
 </Accordion>
+
+### Token and cost stats
+
+Run `/usage` to see completed model calls in this chat, including its subagents. A fork starts
+at zero. You can check the numbers while a reply is running. In the terminal UI, click a period
+or use the arrow keys to change it, press **r** to refresh and **Esc** to close.
+
+Use `/usage today`, `/usage 7d`, `/usage 30d` or `/usage all` for all projects and users in the
+current Ziro home. Days start at local midnight. The last seven days include today and the six
+days before it. Outside a chat, [`ziro usage`](/reference/cli#commands) defaults to 30 days.
+
+The bar divides tokens into three parts.
+
+- **Cached** is input the provider read from its cache.
+- **New input** is the rest of the input, including tokens written to the cache.
+- **Output** includes thinking tokens.
+
+If a provider gives no cache breakdown, the table marks cached input with `?` and includes all
+that model's input under new input. Calls without token counts still count as calls. Their
+tokens are missing from the totals.
+
+**Chat** counts replies, **subagents** counts calls made by subagents and **background** includes
+summaries, titles, memory extraction, side questions, prompt hooks, model-based checks and replies
+to separate background jobs. A job submitted to an existing chat uses that chat's ID.
+
+The cost column shows only US dollar amounts the provider reports. Ziro never estimates cost.
+A blank cell means no cost was reported. A `+` marks a partial sum. If no model reports cost,
+the column disappears.
+
+Ziro keeps this history locally in `usage.db` in your Ziro home (usually `~/.ziro`). It contains
+times, chat IDs, provider and model names, counts and reported costs. Deleting a chat keeps its
+usage in the totals. To clear the history, close Ziro and delete that file. Recording starts
+again with the next completed call. Ziro cannot fill in earlier usage.
+
+Keep these limits in mind.
+
+- A stopped or failed reply may still cost money even though Ziro never receives the counts.
+- With your own provider key behind OpenRouter, the cost shown is OpenRouter's charge. Your
+  provider bills you separately.
+- Voice and local guardrail models are excluded.
+- If the numbers differ from your provider's bill, use the bill.
 
 ### Steering a running turn
 
@@ -206,14 +248,14 @@ To add a file to your message, type `@path`. See [File references](/interfaces/f
 
   ```text
   /help  /settings  /user  /agent  /model  /mode  /thread  /new
-  /side  /steer  /queue  /stop  /quit  /tasks
+  /side  /steer  /queue  /stop  /quit  /tasks  /usage
   /mcp  /lsp  /skills  /capability  /voice  /sidebar
   ```
 
   Panels open at once. What you choose in one, such as another model, counts when the turn ends.
   `/mode`, `/steer`, `/stop` and `/queue` act at once. `/fork` is refused. Any other command waits.
 
-  In the plain chat only `/stop`, `/steer` and `/queue` work during a turn.
+  In the plain chat, `/stop`, `/steer`, `/queue` and `/usage` work during a turn.
 
   <Visibility for="agents">
     During a turn, choose from the picker instead of typing an id after the command.

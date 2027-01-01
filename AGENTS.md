@@ -596,6 +596,9 @@ instant shell. `ziro setup` re-opens the wizard.
 - **Live streaming** `ziro/io/turn_stream.py` (`TurnStream`, pure, textual/torch-free so any front-end can share it): runner `token`/`state` events →
   reasoning/answer deltas + `tool_start`/`tool_end`. `ziro_cli/tui/app.py::_on_event` streams into `LiveTurn`; finished
   spans commit into `TranscriptLog`. `_finalize_turn` reconciles with `res.reply`. TUI-only.
+- **F62** `ziro_cli/usage_report.py` reads usage and formats one report for the TUI, REPL and
+  `ziro usage`. Keep `/usage` safe while busy. The REPL producer awaits `print_usage` directly
+  during a turn because the command queue drains only between turns.
 - **`ContextMeter`** (F16, `widgets.py`) reveals at ≥50% of usable input budget, shades toward the
   compaction trigger line. Hidden when usage unknown. The mode badge reads `ModeSpec.badge_color`.
 - **Themes** `ziro_cli/tui/theme.py` (8-slot `Palette`): ziro (default, brand palette byte-identical to
