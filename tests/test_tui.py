@@ -4973,3 +4973,32 @@ async def test_tui_usage_reflows_on_resize(monkeypatch):
             assert cell_len(str(hint.render())) <= hint.content_size.width
             assert app.screen.query_one("#usage-periods").region.contains_region(
                 app.screen.query_one("#usage-all").region)
+
+
+async def test_tui_usage_bar_has_distinct_theme_colours(monkeypatch):
+    from unittest.mock import Mock
+
+    from tests.test_usage_report import sketch
+    from ziro_cli import usage_report
+    from ziro_cli.tui import theme
+    from ziro_cli.tui.screens.info_modals import UsageModal
+
+    render = Mock(wraps=usage_report.render_usage)
+    monkeypatch.setattr(usage_report, "read_usage", lambda *args, **kwargs: sketch())
+    monkeypatch.setattr(usage_report, "render_usage", render)
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/usage")
+        assert await _until(pilot, lambda: render.called)
+        modal = app.screen
+        assert isinstance(modal, UsageModal)
+        bundled = [theme.load_palette(path) for path in theme.BUNDLED_THEMES.glob("*.yaml")]
+        for palette in (theme.BUILTIN_ZIRO, theme.BUILTIN_CARBON, *bundled):
+            colours = theme.to_textual_theme(palette)
+            app.register_theme(colours)
+            app.theme = colours.name
+            modal._paint()
+            styles = render.call_args.kwargs["styles"]
+            assert len(set(styles)) == 3, palette.name
+            assert styles == (colours.success, colours.accent, colours.foreground)
