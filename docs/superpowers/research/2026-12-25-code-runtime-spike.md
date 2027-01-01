@@ -7,8 +7,8 @@ Run on 2026-12-29. Plans: [F60](../plans/2026-12-25-f60-programmatic-tool-callin
 **Gate on Linux: PASS, on one condition.** Every must-pass row passes on Python 3.11 and 3.14, **but only with the
 settings and the wrapper below**. The library used on its own fails C8 and S10, and fails C5 with the plan's 64 MB.
 
-- **C7 (paid, and with it S12) was not run**: no API key was available to this worker. It is not in the must-pass list, but
-  how well models write these scripts is still unknown. Its script is ready.
+- **C7 (paid, and with it S12): PASS**, run on 2027-01-01 for $0.26. Four models wrote 40 scripts: 38 ran first try, 39 after one
+  retry. The script counts only 28 answers as right, but 11 of the 12 misses come from the test, not the model (see C7 notes).
 - **macOS and Windows were not run.** The wrapper is a POSIX shell script, so C8 and S10 have **no known answer on Windows**.
   Do not switch the feature on there before both rows pass.
 
@@ -30,7 +30,7 @@ Numbers are 3.11 / 3.14. macOS and Windows: not run, for every row.
 | C4 | | PASS | clock, `random`, unseeded `random.Random()`, set order and `hash()` are equal in two runs. `datetime` and `random` can stay |
 | C5 | yes | PASS with new constants | 50 results, 16 MB of text, 100,000 parsed values: at most 0.54 / 0.50 s over six shapes. With 64 MB it fails |
 | C6 | | PASS | 42 signatures (41 tools and `task`), new process each time: worst 107 / 123 ms |
-| C7 | | **not run** | reference answers for all 10 tasks and the description's example pass |
+| C7 | | PASS | 38/40 first try (needs 32), 39/40 after one retry (needs 38) |
 | C8 | yes | PASS with the wrapper | 0 bytes on both descriptors over 19 cases, 5 of them hard memory kills. Without the wrapper the text appears |
 | C9 | yes | PASS with the pool settings | pinned to one CPU: 1, 3 and 3x3 nested scripts end in at most 0.22 s. One worker without a timeout hangs |
 
@@ -49,7 +49,7 @@ Numbers are 3.11 / 3.14. macOS and Windows: not run, for every row.
 | S9 | yes | PASS | `MontyCrashedError`, next script works; worker busy or waiting |
 | S10 | yes | PASS with the wrapper | gone in at most 0.46 s in 6 states. **Without it a busy worker was still alive 12 s after ziro was killed** (run limit 60 s in that check) |
 | S11 | yes | PASS | empty environment, nothing in the command line, only descriptors 0 to 2 |
-| S12 | | not run | covered by C7 |
+| S12 | | PASS | covered by C7 |
 
 ### Extra rows
 
@@ -153,6 +153,12 @@ $P $R/check_features.py             # the list above
 $P $R/c7_models.py --reference      # tasks and fake tools, free
 $P $R/c7_models.py --selftest       # the paid path against a fake local server, free
 ```
+
+**C7 notes.** First try / after retry / right: Haiku 5.5 10/10/8, GPT-6.1 Terra 9/10/5, Gemini 4 Hydrogen 9/9/7, DeepSeek V4.1 Flash 10/10/8.
+Misses caused by the test: task 7 four times (the fake `package.json` uses a `deps` key the task never names; models read `dependencies`),
+six scripts that used `run_shell` (the fake shell prints pytest output for any command), and one that also listed files with a count of 0.
+The real miss: Haiku ended task 9 with its value inside an `if/else`, so the script returned `None`.
+GPT-6.1 Terra used the shell instead of the file tools in 4 of 10 tasks.
 
 **C7, paid.** With `OPENROUTER_API_KEY` in the environment: `$P $R/c7_models.py --out c7-results.json`. Four models (`claude-haiku-5.5`,
 `gpt-6.1-terra`, `gemini-4-hydrogen`, `deepseek-v4.1-flash-1214`), 10 tasks each, 3 with `task()`, one retry. It books the worst case of each request before sending it, and stops at $2.50 over

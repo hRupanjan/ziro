@@ -115,6 +115,11 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 - **Progressive tool loading**: tools are deferred by default. The LLM discovers
   and activates only what it needs via `search_tools` / `load_tools`, so a large
   registry costs no context until it is used.
+- **Tools called from code** (optional, off by default): with `code.mode: mixed`, the
+  agent can write a Python script that calls its tools and returns only what matters.
+  Permissions apply to every call. Needs `pip install "ziro[code]"`; tested on
+  Linux, untested on macOS, off on Windows, and not yet measured with real models. See
+  [the guide](https://github.com/hRupanjan/ziro/blob/master/docs/programmatic-tool-calling.md).
 - **Filesystem**: `read_file`, `grep`, and `glob_files` as always-on core tools,
   plus `write_file` / `edit_file`, which the permission policy can gate. Pure stdlib, identical on Windows and
   POSIX, confined to the project root.

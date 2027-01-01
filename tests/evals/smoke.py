@@ -12,7 +12,7 @@ bounded. --claude-judge rides Claude Code auth ($0 API, burns Claude quota) inst
 
 The single source of truth for scripts/eval-smoke.ps1 and scripts/eval-smoke.sh, which
 only forward their arguments here:
-    uv run --group evals python -m tests.evals.smoke [tier] [--model M] [--claude-judge]
+    uv run --group evals python -m tests.evals.smoke [tier] [--model M] [--code off|mixed|only] [--claude-judge]
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def _drive_and_score() -> int:
     return rc if rc else _py("-m", "tests.evals.trace_score")
 
 
-def run(tier: str, model: str, judge: str) -> int:
+def run(tier: str, model: str, judge: str, code: str = "off") -> int:
     env = os.environ
     env["ZIRO_EVAL_JUDGE"] = judge
 
@@ -60,6 +60,7 @@ def run(tier: str, model: str, judge: str) -> int:
     # --- shared env for live tiers -------------------------------------------
     env["ZIRO_EVALS"] = "1"
     env["ZIRO_EVAL_MODEL"] = model
+    env["ZIRO_EVAL_CODE"] = code  # tui_driver writes it to each golden's settings
     # Cap flailing turns: recursion_limit returns a partial instead of burning
     # dozens of tool steps (the $30/day failure mode). Runner honors this env.
     env.setdefault("ZIRO_RECURSION_LIMIT", "18")
@@ -126,8 +127,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default="@preset/ziro-test")
     ap.add_argument("--claude-judge", action="store_true",
                     help="use the Claude Code session judge ($0 API) instead of OpenRouter flash")
+    ap.add_argument("--code", choices=["off", "mixed", "only"], default="off",
+                    help="call tools from code (F60); tiers tui and harness only, needs the `code` extra")
     a = ap.parse_args(argv)
-    return run(a.tier, a.model, "claude" if a.claude_judge else "openrouter")
+    if a.code != "off" and a.tier not in ("tui", "harness"):
+        ap.error("--code works with the tiers tui and harness: the others run on your own agent settings")
+    return run(a.tier, a.model, "claude" if a.claude_judge else "openrouter", a.code)
 
 
 if __name__ == "__main__":

@@ -15,13 +15,16 @@ param(
   [string]$Tier = 'tier1',
   # Agent-under-test model. Default = user's cheap OpenRouter preset.
   [string]$Model = '@preset/ziro-test',
+  # Call tools from code (F60); tiers tui and harness only.
+  [ValidateSet('off', 'mixed', 'only')]
+  [string]$Code = 'off',
   # Use the Claude Code session judge ($0 API) instead of OpenRouter flash.
   [switch]$ClaudeJudge,
   [switch]$Help
 )
 
 Set-Location (Split-Path -Parent $PSScriptRoot)
-$smokeArgs = if ($Help) { @('--help') } else { @($Tier, '--model', $Model) }
+$smokeArgs = if ($Help) { @('--help') } else { @($Tier, '--model', $Model, '--code', $Code) }
 if ($ClaudeJudge) { $smokeArgs += '--claude-judge' }
 uv run --group evals python -m tests.evals.smoke @smokeArgs
 exit $LASTEXITCODE

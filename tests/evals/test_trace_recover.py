@@ -178,3 +178,19 @@ def test_skill_path_only_from_path_args_and_actions_skip_discovery():
     assert t.skills_used == {"docx"}  # free-text mentions of pdf/xlsx do not count
     assert "import reportlab" in t.actions
     assert "reportlab pdf" not in t.actions  # a search query is not an action
+
+
+def test_calls_from_code_count_like_direct_calls():
+    from ziro.code.config import CODE_CALLS
+
+    made = [{"name": "fs:read_file", "args": '{"path": "a.txt"}', "ok": True, "reason": "", "result": ""},
+            {"name": "shell:run_shell", "args": "python skills/pdf/scripts/x.py", "ok": True, "reason": "", "result": ""}]
+    t = normalize_messages([
+        HumanMessage(content="go"),
+        AIMessage(content="", tool_calls=[{"name": "run_code", "args": {"code": "..."}, "id": "1"}]),
+        ToolMessage(content="2", tool_call_id="1", additional_kwargs={CODE_CALLS: made}),
+        AIMessage(content="done"),
+    ])
+    assert t.tool_names == ["read_file", "run_shell"]
+    assert t.skills_used == {"pdf"}
+    assert "a.txt" in t.actions and "x.py" in t.actions

@@ -1,6 +1,7 @@
 import zipfile
 from pathlib import Path
 
+import pytest
 import tui_driver
 from cascade import UNREADABLE
 
@@ -119,3 +120,18 @@ def test_each_golden_gets_its_own_ziro_home_kept_across_a_new_thread(monkeypatch
     first, relaunch, other = (h for _, h in homes)
     assert first and first == relaunch and other and other != first
     assert not Path(first).exists() and not Path(other).exists()  # cleaned up
+
+
+def test_the_code_arm_is_written_to_the_goldens_own_home(monkeypatch, tmp_path):
+    from ziro.code import runtime
+
+    monkeypatch.setattr(tui_driver, "_tuitest", lambda *a, **k: 0)
+    tui_driver._launch({}, "t", "u", str(tmp_path))
+    assert not list(tmp_path.iterdir())  # off: the agent as it ships
+    monkeypatch.setattr(tui_driver, "_CODE", "only")
+    monkeypatch.setattr(runtime, "unavailable_reason", lambda: None)
+    tui_driver._launch({}, "t", "u", str(tmp_path))
+    assert (tmp_path / "agents" / "default" / "settings.yaml").read_text() == "code:\n  mode: only\n"
+    monkeypatch.setattr(runtime, "unavailable_reason", lambda: "no interpreter")
+    with pytest.raises(RuntimeError, match="no interpreter"):
+        tui_driver._launch({}, "t", "u", str(tmp_path))

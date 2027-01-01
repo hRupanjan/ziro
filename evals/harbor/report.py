@@ -32,14 +32,23 @@ def message_stats(msgs: list[Any]) -> tuple[int, int]:
     return tokens, spawns
 
 
-def thread_stats(db: Path) -> dict[str, tuple[int, int]]:
-    """(tokens, spawn calls) per thread id, read from each thread's latest checkpoint."""
-    seen: dict[str, tuple[int, int]] = {}
+def turn_stats(msgs: list[Any]) -> tuple[int, int, int]:
+    """(model turns, input tokens read from the provider's cache, ``run_code`` scripts) over one thread's messages."""
+    usages = [u for m in msgs if (u := getattr(m, "usage_metadata", None))]
+    cached = sum((u.get("input_token_details") or {}).get("cache_read") or 0 for u in usages)
+    scripts = sum(tc.get("name") == "run_code" for m in msgs for tc in (getattr(m, "tool_calls", None) or []))
+    return len(usages), cached, scripts
+
+
+def thread_stats(db: Path) -> dict[str, tuple[int, int, int, int, int]]:
+    """``message_stats`` and ``turn_stats`` per thread id, read from each thread's latest checkpoint."""
+    seen: dict[str, tuple[int, int, int, int, int]] = {}
     with SqliteSaver.from_conn_string(str(db)) as saver:
         for cp in saver.list(None):  # newest first per thread
             tid = cp.config["configurable"]["thread_id"]
             if tid not in seen:
-                seen[tid] = message_stats(cp.checkpoint.get("channel_values", {}).get("messages", []))
+                msgs = cp.checkpoint.get("channel_values", {}).get("messages", [])
+                seen[tid] = (*message_stats(msgs), *turn_stats(msgs))
     return seen
 
 
@@ -73,7 +82,7 @@ def trial_row(trial: Path) -> dict[str, Any]:
     rewards = (result.get("verifier_result") or {}).get("rewards") or {}
     agent = trial / "agent"
     exit_file = agent / "exit_code"
-    stats: dict[str, tuple[int, int]] = {}
+    stats: dict[str, tuple[int, int, int, int, int]] = {}
     children: list[tuple[str, int | None]] = []
     for db in (agent / "ziro-home").rglob("checkpoints.db"):
         stats.update(thread_stats(db))
@@ -92,6 +101,10 @@ def trial_row(trial: Path) -> dict[str, Any]:
         "spawns": len(children),
         "child_status": dict(Counter(status for status, _ in children)),
         "parent_tokens": parent_tokens,
+        # the parent's only, as the next two: a child's thread is dropped when it finishes
+        "cached_tokens": sum(v[3] for v in stats.values()),  # part of parent_tokens, billed at a lower price
+        "model_turns": sum(v[2] for v in stats.values()),
+        "scripts": sum(v[4] for v in stats.values()),
         # None when a child ran on a build that did not record its tokens
         "child_tokens": sum(known) if len(known) == len(children) else None,
         "tokens": parent_tokens + sum(known),
@@ -103,6 +116,7 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for r in rows:
         by_task[r["task"]].append(r["reward"] or 0.0)
     n = len(rows)
+    times = [r["agent_s"] for r in rows if r.get("agent_s") is not None]
     return {
         "trials": n,
         "mean_reward": sum(r["reward"] or 0.0 for r in rows) / n if n else 0.0,
@@ -112,6 +126,11 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "step_limit": sum(r["exit"] == "3" for r in rows),
         "errors": sum(r["error"] is not None for r in rows),
         "mean_tokens": sum(r["tokens"] for r in rows) / n if n else 0.0,
+        "mean_cached_tokens": sum(r.get("cached_tokens", 0) for r in rows) / n if n else 0.0,
+        "mean_model_turns": sum(r.get("model_turns", 0) for r in rows) / n if n else 0.0,
+        "mean_agent_s": sum(times) / len(times) if times else None,
+        # trials that called tools from code; 0 in a `code=mixed|only` arm means it measured nothing
+        "scripted_trials": sum(r.get("scripts", 0) > 0 for r in rows),
         "mean_spawns": sum(r["spawns"] for r in rows) / n if n else 0.0,
         # trials where the parent delegated at all; 0 means the arm never used subagents
         "delegated_trials": sum(r["spawns"] > 0 for r in rows),

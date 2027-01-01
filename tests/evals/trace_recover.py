@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from cascade import Trajectory
+from ziro.code.config import CODE_CALLS, RUN_CODE
 from ziro.graph.state import is_synthetic_human
 from ziro.memory.checkpointer import get_checkpointer
 
@@ -43,6 +44,8 @@ def normalize_messages(messages: list) -> Trajectory:
         for c in calls:
             name = c.get("name") if isinstance(c, dict) else getattr(c, "name", None)
             args = (c.get("args") if isinstance(c, dict) else getattr(c, "args", None)) or {}
+            if name == RUN_CODE:
+                continue  # the calls its script made count instead, so all `code` arms are scored alike
             if name:
                 tool_names.append(name)
             call_id = c.get("id") if isinstance(c, dict) else getattr(c, "id", None)
@@ -55,6 +58,12 @@ def normalize_messages(messages: list) -> Trajectory:
                     used.update(_SKILL_PATH.findall(args[key]))
             if name not in _NOT_ACTIONS:
                 actions.extend(v for v in args.values() if isinstance(v, str))
+        for made in (getattr(m, "additional_kwargs", None) or {}).get(CODE_CALLS) or []:
+            name = made["name"].rpartition(":")[2]  # goldens have the names the model is offered
+            tool_names.append(name)
+            # shortcut: the saved arguments are cut at 200 characters, use the journal when a golden needs more
+            used.update(_SKILL_PATH.findall(made["args"]) if name == "run_shell" else ())
+            actions.append(made["args"])
         content = getattr(m, "content", None)
         tcid = getattr(m, "tool_call_id", None) if getattr(m, "type", None) == "tool" else None
         if tcid in search_ids:

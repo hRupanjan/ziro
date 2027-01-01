@@ -180,17 +180,19 @@ def task_text(instruction: str, network_closed: bool, workflow: bool = False) ->
     return instruction + (OFFLINE_NOTE if network_closed else "") + (WORKFLOW_NOTE if workflow else "")
 
 
-def settings_overlay(subagents: bool) -> str:
+def settings_overlay(subagents: bool, code: str = "off") -> str:
     """User-layer ``agents/coder/settings.yaml``; deep-merged over the bundled one."""
-    return "" if subagents else "subagents:\n  enabled: false\n"
+    return ("" if subagents else "subagents:\n  enabled: false\n") + (
+        "" if code == "off" else f"code:\n  mode: {code}\n")
 
 
-def install_command(wheel_names: list[str], python: str) -> str:
+def install_command(wheel_names: list[str], python: str, code: str = "off") -> str:
     # `uv tool install` takes one package: the CLI wheel (`ziro-*`), the rest via --with.
     cli = [w for w in wheel_names if w.startswith("ziro-")]
     if len(cli) != 1:
         raise ValueError(f"expected one ziro-*.whl, got {wheel_names}")
-    wheels = shlex.quote(f"{WHEELS}/{cli[0]}") + "".join(
+    extra = "" if code == "off" else "[code]"  # without the interpreter the setting would do nothing
+    wheels = shlex.quote(f"{WHEELS}/{cli[0]}{extra}") + "".join(
         f" --with {shlex.quote(f'{WHEELS}/{w}')}" for w in wheel_names if w != cli[0]
     )
     return (
@@ -203,14 +205,14 @@ def install_command(wheel_names: list[str], python: str) -> str:
     )
 
 
-def run_command(subagents: bool) -> str:
+def run_command(subagents: bool, code: str = "off") -> str:
     """Run one headless turn in the task's working directory.
 
     The instruction arrives in ``$ZIRO_INSTRUCTION`` (no quoting of task text).
     A non-zero exit (3 = step limit) must not stop the verifier from grading
     whatever the agent left behind, so the exit code is recorded, not raised.
     """
-    overlay = settings_overlay(subagents)
+    overlay = settings_overlay(subagents, code)
     write_overlay = (
         f'mkdir -p "$ZIRO_HOME/agents/coder" && printf %s {shlex.quote(overlay)} '
         '> "$ZIRO_HOME/agents/coder/settings.yaml"; '

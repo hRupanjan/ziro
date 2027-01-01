@@ -179,6 +179,12 @@ the extra, or in a host without an approval queue, the tools stay as they are an
 - Rules, modes, hooks and limits apply to every call in a script. `run_code` itself is allowed, unless a rule names
   it: `permissions.deny: ["code:*"]`.
 - A subagent has its own setting, in `agents/<subagent id>/settings.yaml`. It does not inherit this one.
+- `script` gives something up: the person approves the code, not the final values, which may come from a file or page the
+  script read. Say so, and do not set it unless they ask for it. Destructive git, commands the command rules ask about
+  and calls a hook wants confirmed still ask each time.
+- Not good for one or two calls, or where the agent must read each result first. No real model was measured with it yet.
+- A script has no files, network or processes of its own, and cannot ask the user, start subagents or load tools.
+- Known secrets are taken out of results before code gets them, but not in another encoding, such as base64.
 
 ## `system_info` (system_info_policy.yaml)
 
