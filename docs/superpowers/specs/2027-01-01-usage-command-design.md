@@ -1,6 +1,7 @@
-# `/usage`: token and cost stats
+# `/usage`: token and cost stats (F62)
 
 Status: draft for approval (2027-01-01).
+Issue: [#334](https://github.com/hRupanjan/ziro/issues/334).
 Follows: #208 (Claude prompt caching, which made cache reads worth showing). Independent of
 provider login (F61): either can ship first.
 Code paths are relative to `packages/ziro-core/src/ziro/` unless they start with `packages/`,
@@ -22,8 +23,10 @@ chats and models use up their tokens, and whether caching helps.
   estimates a cost.
 - R4. A call whose provider reports no token counts is shown as "not reported", never as zero.
 - R5. Only counts are stored. No message text, tool names, file names or keys.
-- R6. Recording never fails, delays or changes a reply.
+- R6. Recording never fails or changes a reply. At worst, a locked file delays it by one second.
 - R7. Deleting a chat keeps its counts in the totals.
+- R8. The SDK only tells its host about usage. It stores nothing and shows nothing. The ziro CLI is
+  one host and gets its numbers the same way as any other.
 
 ### Non-goals
 
@@ -39,11 +42,16 @@ shortened and deleted chats lost their counts, and background calls were never s
 
 ## 2. Approaches
 
-1. **Record each model call as it ends** (picked). One listener is attached where ziro builds its
-   models, and writes one row per call. Complete from the day it ships.
+1. **Report each model call to the host as it ends** (picked). The SDK calls a function the host
+   passed in. The CLI's function writes one row per call. Complete from the day it ships.
 2. **Add up the saved chats.** No new storage, and it covers some old chats. It undercounts:
    compaction and deletion remove messages, and background calls are not in a chat.
-3. **Read the numbers from Langfuse.** Only works for users who set it up, and sends data away.
+3. **Let the SDK write the file itself**, behind a switch. Less code, but an app would get a file it
+   did not ask for instead of the numbers, and could not send them to its own database.
+4. **Use the existing `agent.events`.** It drops events when a listener is slow, which is fine for
+   progress and wrong for counts. It also carries tool and turn events only, and knows nothing of
+   calls made outside a turn.
+5. **Read the numbers from Langfuse.** Only works for users who set it up, and sends data away.
 
 ## 3. Decisions
 
@@ -53,8 +61,9 @@ shortened and deleted chats lost their counts, and background calls were never s
   not reported.)
 - **D2.** One bar, over the whole selected period. (Owner decision: a bar, not only numbers.)
 - **D3.** One file per ziro home, shared by all projects, next to the other per-user data.
-- **D4.** The CLI turns recording on. An app that embeds the SDK records nothing unless it asks to,
-  because it may serve many people from one process.
+- **D4.** The SDK notifies, the host decides. It follows the `secret_store` pattern: one argument per
+  agent, and a process-wide default that the CLI sets. With neither, nothing happens. (Owner
+  decision.)
 - **D5.** Rows are kept until the user deletes the file. A row is about 150 bytes, so 1,000 calls a
   day is roughly 55 MB a year.
 
@@ -148,40 +157,68 @@ before the fork belong to the first chat.
 
 ## 5. Recording
 
-### 5.1 Where
+### 5.1 What the host sees
 
-`build_adapter` (`llm/registry.py:109`) builds every chat, subagent, summary, title, memory and hook
-model. After building, it attaches a listener to the adapter's model object. `bind_tools` copies keep
-that object, so they keep the listener. The one model built elsewhere is the guardrail judge
-(`guardrails/backends.py:632`), which attaches the same listener with the provider name `guardrail`.
+```python
+from ziro.usage import UsageEvent
 
-The listener is a LangChain callback handler. On the start of a call it keeps the call's metadata, on
-the end it writes one row, and on an error it forgets the call.
+def on_usage(event: UsageEvent) -> None:
+    billing.add(event.root_thread, event.model, event.input_tokens, event.output_tokens, event.cost_usd)
 
-Without D4's switch nothing is attached, so the SDK behaves as today. The CLI switches it on beside
-`install_secret_store()` in `packages/ziro-cli/src/ziro_cli/main.py` and `cli/chat_once.py`. Background
-jobs run in the same process and need nothing more. The test and scenario runners do not switch it on.
+agent = create_agent(on_usage=on_usage)
+```
 
-A third-party adapter with no known model object is not counted. It logs one warning.
+A new module, `usage.py`, holds the event and the process default:
 
-### 5.2 One row per call
+- `UsageEvent`, read-only, with the fields in 5.2.
+- `set_default_usage_listener(fn)`, for a host that runs one person per process, like the CLI.
+  `None` removes it.
 
-| Column | Content |
+Rules for the function:
+
+- An agent's own `on_usage` replaces the default. A call is reported once, to one listener.
+- It is called once per finished model call, on whatever thread the call ended, and calls may overlap.
+  It must be thread-safe and return quickly. A slow host should queue the work itself.
+- It is a plain function. An `async` one is refused with a clear error when it is set.
+- If it raises, ziro logs the type of the error, never its text, and the reply goes on.
+
+A call knows its chat but not its user (tested 2027-01-01). So a host that serves several people
+passes one `on_usage` per agent, as it already does with `secret_store`.
+
+### 5.2 One event per call
+
+| Field | Content |
 |---|---|
 | `ts` | End of the call, UTC seconds |
-| `thread_id` | The chat, or the subagent's own id. Empty when unknown |
+| `thread_id` | The chat, or the subagent's own id. `None` when unknown |
 | `root_thread` | The part of `thread_id` before the first `::sub::` |
 | `kind` | `chat`, `subagent` or `background` |
 | `provider`, `model` | The pair ziro asked for, not the name the server answered with |
-| `input_tokens`, `cached_tokens`, `cache_write_tokens`, `output_tokens` | Empty when not reported |
-| `cost_usd` | Empty when not reported |
+| `input_tokens`, `cached_tokens`, `cache_write_tokens`, `output_tokens` | `None` when not reported |
+| `cost_usd` | `None` when not reported |
 
 - **Kind.** `subagent` when the id contains `::sub::`. Otherwise `chat` when the call came from the
   graph's `agent` node. Everything else is `background`.
 - **Cache numbers** come from the existing `cache_usage` (`llm/cache.py:101`).
 - LangChain's `input_tokens` already includes cached tokens for both API styles.
 
-### 5.3 Calls that do not know their chat
+### 5.3 How the SDK notices a call
+
+`build_adapter` (`llm/registry.py:109`) builds every chat, subagent, summary, title, memory and hook
+model. It gets the listener next to `secret_store`, which already reaches all of these places, and
+attaches a LangChain callback handler to the model it built. `bind_tools` copies keep that model, so
+they keep the handler. `AdapterBuild` carries the listener too, so a rebuilt adapter keeps it. The
+guardrail judge (`guardrails/backends.py:632`) is built elsewhere and gets the handler there, with the
+provider name `guardrail`.
+
+The handler keeps a call's metadata when it starts, reports when it ends, and forgets it on an error.
+
+An adapter the host built and passed as `llm=` reports to the agent's `on_usage` as well. Ziro then
+works on a copy with the handler, so the host's own object is not changed and two agents sharing it do
+not count each other's calls. The copy keeps the same connection (tested). An adapter class ziro does
+not know cannot be reported. It logs one warning.
+
+### 5.4 Calls that do not know their chat
 
 A local test on 2027-01-01 showed that a call made inside a turn carries the chat's id, even when the
 caller passes no config, as the summarizer does. Three calls run outside a turn and need the id passed:
@@ -194,7 +231,7 @@ caller passes no config, as the summarizer does. Three calls run outside a turn 
 The id must not go under `configurable` in these calls. It would change their cache routing key.
 It goes in `metadata`.
 
-### 5.4 Two gaps to close first
+### 5.5 Two gaps to close first
 
 The same test, against a local fake server, found that a chat turn streams its reply, and there:
 
@@ -212,10 +249,15 @@ The same test, against a local fake server, found that a chat turn streams its r
 
 OpenRouter always sends counts and cost, and ignores the option to ask for them.
 
-### 5.5 Storage
+### 5.6 The CLI's listener
+
+The storage is part of the CLI, not the SDK: `packages/ziro-cli/src/ziro_cli/usage_store.py`. The CLI
+sets it as the process default beside `install_secret_store()` in `main.py` and `cli/chat_once.py`.
+Background jobs run in the same process and need nothing more. The test and scenario runners do not
+set it.
 
 SQLite, `usage.db` in `resolve_user_data_dir()`, created with owner-only access. Several ziro windows
-can write at once: WAL mode, one short insert per call, and a wait of at most one second for a lock.
+can write at once: WAL mode, one row per event, one short insert each, and a wait of at most one second for a lock.
 A failed write is logged once per session and the row is lost. Reading opens the file read-only and
 adds up in SQL, in a worker thread in the TUI.
 
@@ -247,7 +289,10 @@ All without network.
 - **Refused option:** an endpoint that refuses `stream_options` still answers, and is asked once.
 - **Never in the way:** a locked, read-only and corrupt file each leave the reply unchanged.
 - **Privacy:** a marker in the prompt, the reply and the key is nowhere in the file.
-- **Off by default:** an SDK agent creates no file.
+- **SDK:** without a listener nothing is called and no file is created. An agent's listener wins over
+  the default. Two agents with one shared `llm=` each get only their own calls. A listener that
+  raises leaves the reply unchanged, and its error text is not logged. An `async` listener is refused.
+  Subagents, titles, guardrails and a rebuilt adapter report to the agent's listener.
 - **Numbers:** periods across midnight and a daylight-saving change, percentages that add up to 100,
   a bar with a tiny part, partial cost, no cost, a deleted chat and a fork.
 - **Front ends:** `/usage` in the TUI and the REPL, also during a turn. `ziro usage` with `--json`,
@@ -259,9 +304,10 @@ All without network.
 
 | PR | Content | The user sees |
 |---|---|---|
-| 1 | The two gaps in 5.4 | Nothing new, but the context meter also works with custom providers |
-| 2 | The listener, the file, the ids in 5.3, and the CLI switch | Nothing yet, but history starts |
-| 3 | Adding up, `/usage`, `ziro usage`, docs and README | The full feature |
+| 1 | The two gaps in 5.5 | Nothing new, but the context meter also works with custom providers |
+| 2 | The SDK part: `UsageEvent`, `on_usage`, the default, the ids in 5.4, and the SDK page | SDK apps get usage events |
+| 3 | The CLI's listener and file | Nothing yet, but history starts |
+| 4 | Adding up, `/usage`, `ziro usage`, docs and README | The full feature |
 
 They build on each other in this order. F61 touches the same adapters in its PRs 2 and 4, so the two
 features should not change those files at the same time.
