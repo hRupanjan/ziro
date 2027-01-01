@@ -1,12 +1,13 @@
 from dataclasses import dataclass
 from typing import Annotated, Union
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.graph.message import add_messages
 from typing_extensions import TypedDict
 
 # F08 (Task Execution): reducer + schema live in their owning package; state.py
 # stays a thin wiring point (mirrors the active_tools / _merge_unique precedent).
+from ziro.code.config import CODE_CALLS
 from ziro.tasks.models import Todo
 from ziro.tasks.reducer import _merge_todos
 from ziro.context import ContextPin
@@ -170,6 +171,21 @@ def is_turn_start(messages: list[BaseMessage]) -> bool:
     return False
 
 
+def _latest_turn(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """Every message after the last one that started a turn."""
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], HumanMessage) and is_turn_boundary_human(messages[i]):
+            return messages[i + 1:]
+    return messages
+
+
+def collect_code_calls(messages: list[BaseMessage]) -> list[dict[str, object]]:
+    """The tool calls this turn's scripts made (F60), as the thread keeps them: in order and without secrets. What
+    a compaction took out of the thread during the turn is not in it."""
+    return [{"parent_call_id": msg.tool_call_id, **call} for msg in _latest_turn(messages) if isinstance(msg, ToolMessage)
+            for call in msg.additional_kwargs.get(CODE_CALLS) or []]
+
+
 def collect_turn_reply(messages: list[BaseMessage]) -> str:
     """Assemble the user-visible reply from *all* assistant text produced this turn.
 
@@ -190,13 +206,8 @@ def collect_turn_reply(messages: list[BaseMessage]) -> str:
     message: a steer (F58) arrives mid-turn, and the answer text the model gave
     before it is part of the same reply.
     """
-    start = 0
-    for i in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[i], HumanMessage) and is_turn_boundary_human(messages[i]):
-            start = i + 1
-            break
     parts: list[str] = []
-    for msg in messages[start:]:
+    for msg in _latest_turn(messages):
         if isinstance(msg, AIMessage):
             text = extract_text(msg.content).strip()
             if text:

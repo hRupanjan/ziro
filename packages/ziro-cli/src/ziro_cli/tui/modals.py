@@ -42,7 +42,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, RadioButton, Static
 
 from ziro.graph.approvals import ApprovalQueue, Pending
-from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse, prompt_details, script_code
+from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse, prompt_details, prompt_reason, script_code
 
 ButtonVariant = Literal["default", "primary", "success", "warning", "error"]
 
@@ -148,7 +148,7 @@ class ApprovalModal(QueueModal):
             chip = self.req.payload.get("chip") if isinstance(self.req.payload, dict) else None
             if chip:
                 yield Static(markup_escape(str(chip).upper()), id="chip", classes="approval-chip")
-            yield Static(markup_escape(self.req.reason), id="reason")
+            yield Static(markup_escape(prompt_reason(self.req)), id="reason")
             code = script_code(self.req)
             if detail := prompt_details(self.req):
                 yield Static(markup_escape(str(detail)), id="detail", classes="beside-code" if code else None)

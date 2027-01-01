@@ -21,7 +21,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, OptionList, Static
+from textual.widgets import Button, Collapsible, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 if TYPE_CHECKING:
@@ -198,6 +198,37 @@ class TasksModal(ModalScreen[None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(None)
+
+
+class CodeModal(ModalScreen[None]):
+    """The code of each ``run_code`` call in the transcript (F60), one of them open. Read-only."""
+
+    BINDINGS = [("escape", "dismiss", "Close"), ("f2", "dismiss", "Close")]
+
+    DEFAULT_CSS = """
+    CodeModal { align: center middle; }
+    #code-box { width: 110; max-width: 96%; height: auto; max-height: 90%;
+                border: round $primary; background: $surface; padding: 1 2; }
+    #code-list { height: auto; max-height: 60vh; margin-top: 1; }
+    """
+
+    def __init__(self, scripts: "Sequence[str]", opened: int) -> None:
+        super().__init__()
+        self._scripts, self._opened = list(scripts), opened
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="code-box"):
+            yield Static("Code the agent ran", id="code-title", classes="modal-title")
+            with VerticalScroll(id="code-list"):
+                for i, code in enumerate(self._scripts):
+                    with Collapsible(title=f"Script {i + 1}, {len(code.splitlines())} lines", collapsed=i != self._opened):
+                        yield Static(code, classes="script-text", markup=False)
+            yield Static("Tab moves · Enter opens and closes · Esc closes", classes="modal-hint")
+
+    def on_mount(self) -> None:
+        chosen = list(self.query(Collapsible))[self._opened]
+        chosen.query_one("CollapsibleTitle").focus()
+        self.call_after_refresh(chosen.scroll_visible, top=True, animate=False)
 
 
 class ModelPickerModal(ModalScreen[str | None]):

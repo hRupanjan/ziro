@@ -88,6 +88,7 @@ from ziro_cli.tui.modals import ApprovalModal, PlanApprovalModal, QuestionModal,
 from ziro_cli.tui.queue_panel import QueuePanel
 from ziro_cli.tui.store import UIStore
 from ziro_cli.tui.theme import apply_theme
+from ziro.code.config import CODE_CALLS, RUN_CODE, load_code_config
 from ziro.io.turn_stream import StreamEvent, TurnStream  # torch/config-free
 from ziro_cli.tui.widgets import (
     ChatInput,
@@ -212,6 +213,7 @@ class ZiroTUI(App):
         # above, which are priority precisely BECAUSE they must reach the App
         # from a modal.
         Binding("ctrl+n", "new_thread", "New thread", show=False),
+        Binding("f2", "show_code", "Code", show=False),  # F60: what run_code ran; nothing happens without a script
         # Session-only: hidden by default every launch, no persistence (Task 6).
         Binding("ctrl+g", "toggle_sidebar", "Sidebar", show=False),
         # Scroll the transcript from anywhere — the input always holds focus, so the
@@ -1614,12 +1616,13 @@ class ZiroTUI(App):
         looked exactly like a brand-new, empty one. Reuses the SAME rendering
         ``add_user``/``add_agent`` already give a live turn (see ``TranscriptLog``
         in ``ziro_cli/tui/widgets.py`` and ``_drive`` above) — no new rendering path.
-        Skips tool/system messages and empty (tool-call-only) AIMessages. Caps at
+        Skips system messages, empty (tool-call-only) AIMessages and tool results
+        other than a script's (F60: its calls are nowhere else). Caps at
         the most recent 100 messages. A no-op on an empty/new thread (writes
         nothing) and fail-open on any read error (never wedges the caller)."""
         if self.runner is None:  # F26: boot mode — no session yet
             return
-        from langchain_core.messages import AIMessage, HumanMessage
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
         from ziro.graph.state import extract_text, is_steer, is_synthetic_human
         from ziro.graph.steer import strip_steer_note
@@ -1646,6 +1649,7 @@ class ZiroTUI(App):
             )
         from ziro_cli.commands.prompt_macros import plugin_command_label
 
+        code: dict[str, str] = {}  # by call id
         for m in capped:
             if isinstance(m, HumanMessage):
                 if is_synthetic_human(m):
@@ -1669,7 +1673,26 @@ class ZiroTUI(App):
                 text = extract_text(m.content)
                 if text:  # skip tool-call-only AIMessages (no text)
                     log.add_agent(text)
-            # ToolMessage / SystemMessage / anything else: skipped.
+                code.update({str(tc["id"]): str(tc["args"].get("code", "")) for tc in m.tool_calls if tc["name"] == RUN_CODE})
+            elif isinstance(m, ToolMessage) and CODE_CALLS in m.additional_kwargs:  # a script and its calls (F60)
+                from ziro.graph.tool_call import shown_code
+                from ziro.redact import Redactor
+
+                log.commit_tool_start(RUN_CODE, "")
+                if script := code.get(m.tool_call_id):  # its call may be older than the messages shown
+                    log.commit_code(await asyncio.to_thread(
+                        shown_code, script, Redactor(getattr(self.runner, "secret_store", None))))
+                for se in TurnStream().on_state({"messages": [m]}):  # its calls, then its result
+                    self._dispatch_stream_event(se)
+            # Any other ToolMessage / SystemMessage / anything else: skipped.
+
+    def action_show_code(self, index: int | None = None) -> None:
+        """F2, or a click on a script's line: the code of the scripts in the transcript, this one (the latest) open."""
+        scripts = self.query_one(TranscriptLog).scripts
+        if scripts:
+            from ziro_cli.tui.screens.info_modals import CodeModal
+
+            self.push_screen(CodeModal(scripts, len(scripts) - 1 if index is None else index))
 
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
@@ -3887,7 +3910,8 @@ class ZiroTUI(App):
         # tool/answer events — never replay prior turns. get_state_messages is
         # fail-safe ([] on miss), so a fresh thread just starts with an empty baseline.
         prior = await self.runner.get_state_messages() if self.runner is not None else []
-        self._stream = TurnStream(baseline=prior)
+        code_mode = self.runner is not None and load_code_config(self.runner.profile).mode != "off"
+        self._stream = TurnStream(baseline=prior, code_mode=code_mode)
         self._reasoning_t0 = None
         self._answer_committed = False
         self.query_one(WorkingIndicator).start("Agent working…  ·  Ctrl+S to stop")
@@ -4022,6 +4046,9 @@ class ZiroTUI(App):
                 return
             for se in stream.on_state(values):
                 self._dispatch_stream_event(se)
+        elif kind == "custom" and stream is not None:
+            for se in stream.on_custom(ev.get("data")):
+                self._dispatch_stream_event(se)
 
     def _dispatch_stream_event(self, se: "StreamEvent") -> None:
         """Apply one high-level display event, honouring commit boundaries so
@@ -4050,6 +4077,12 @@ class ZiroTUI(App):
         elif se.kind == "tool_end":
             log.commit_tool_end(se.status, se.preview)
             self._sync_mode_badge(se)
+        elif se.kind == "code_start":
+            log.commit_code(se.text)
+        elif se.kind == "code_call_start":
+            self._set_phase(f"Using {se.name} from code…")
+        elif se.kind == "code_call_end":
+            log.commit_code_call(se.name, se.args, se.status, se.text)
 
     def _sync_mode_badge(self, se: "StreamEvent") -> None:
         """Repaint the mode badge when a tool transitioned the thread's mode

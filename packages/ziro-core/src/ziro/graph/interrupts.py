@@ -495,16 +495,23 @@ def script_code(req: InterruptRequest) -> str:
     return code if isinstance(code, str) else ""
 
 
+def prompt_reason(req: InterruptRequest) -> str:
+    """The request in one line, and where the call comes from when a script makes it (F60)."""
+    origin = req.payload.get("origin") if req.kind == InterruptKind.TOOL_PERMISSION else None
+    return f"{req.reason} ({origin})" if isinstance(origin, str) else req.reason
+
+
 def prompt_details(req: InterruptRequest) -> dict[str, Any]:
-    """The payload as a person should see it: without the ids, which are for the graph, and the script's code."""
-    hidden = {"call_id", "request_id", *(["code"] if script_code(req) else [])}
+    """The payload as a person should see it: without the ids, which are for the graph, and what is shown elsewhere."""
+    hidden = {"call_id", "request_id", *(["code"] if script_code(req) else []),
+              *(["origin"] if prompt_reason(req) != req.reason else [])}
     return {k: v for k, v in req.payload.items() if k not in hidden}
 
 
 def _format_prompt(req: InterruptRequest) -> str:
     lines = [
         f"\n[bold yellow]⏸ {req.kind.value}: action required[/bold yellow]",
-        req.reason,
+        prompt_reason(req),
     ]
     if detail := prompt_details(req):
         lines.append(f"  details: {detail}")

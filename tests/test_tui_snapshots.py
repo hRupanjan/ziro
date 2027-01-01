@@ -428,3 +428,30 @@ def test_side_overlay(snap_compare):
         await pilot.pause()
         await pilot.pause()
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)
+
+
+def test_calls_from_code(snap_compare):
+    """F60: a script is one line, its calls are under it, and the two that did not work say why."""
+    async def run_before(pilot):
+        from ziro.io.turn_stream import TurnStream
+
+        app = pilot.app
+        await pilot.pause()
+        app._stream = TurnStream(code_mode=True)
+        ai = _StreamMsg(type="ai", id="m1", tool_calls=[{"id": "c1", "name": "run_code", "args": {"code": "1"}}])
+        calls = [
+            {"name": "fs:grep", "args": '{"pattern": "TODO", "path": "src"}', "ok": True, "reason": "", "result": ""},
+            {"name": "fs:read_file", "args": '{"path": "src/gone.py"}', "ok": False, "reason": "[error: file not found]", "result": ""},
+            {"name": "shell:run_shell", "args": "git push", "ok": False, "result": "",
+             "reason": "Tool 'shell:run_shell' is not permitted by policy (denied by rule 'shell:*')."},
+        ]
+        result = _StreamMsg(type="tool", id="m2", tool_call_id="c1", name="run_code", status="success",
+                            content="2 files have a TODO", additional_kwargs={"ziro_code_calls": calls})
+        app._on_event({"type": "state", "values": {"messages": [ai], "todos": [], "active_tools": [], "usage": {}}})
+        app._on_event({"type": "custom", "data": {"type": "code_start", "parent_call_id": "c1", "code": "x = 1\n" * 9}})
+        for i, call in enumerate(calls):
+            app._on_event({"type": "custom", "data": {"type": "code_call_end", "parent_call_id": "c1", "index": i, **call}})
+        app._on_event({"type": "state", "values": {"messages": [ai, result], "todos": [], "active_tools": [], "usage": {}}})
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)

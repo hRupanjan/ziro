@@ -66,7 +66,8 @@ from ziro.graph.interrupts import (
     render_non_interactive,
     resume_value,
 )
-from ziro.graph.state import TURN_OVERRIDES_KEY, collect_turn_reply, extract_text
+from ziro.code.config import CODE_EVENTS
+from ziro.graph.state import TURN_OVERRIDES_KEY, collect_code_calls, collect_turn_reply, extract_text
 from ziro.hooks.model_switch import ModelSwitchRefused  # noqa: F401 - re-exported: the TUI prints it in red
 from ziro.hooks.model_switch import model_switch_data as _model_switch_data
 from ziro.io.attachments import build_turn
@@ -223,7 +224,9 @@ class TurnResult:
     undelivered_steers: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
-        """The chat_once contract. Keys are append-only so consumers keep working."""
+        """The chat_once contract. Keys are append-only so consumers keep working. ``code_calls`` is there only
+        when a script called tools (F60)."""
+        code_calls = collect_code_calls(self.raw.get("messages") or [])
         return {
             "thread_id": self.thread_id,
             "agent_id": self.agent_id,
@@ -235,6 +238,7 @@ class TurnResult:
             "interrupts": self.interrupts,
             "recursion_limited": self.recursion_limited,
             "notices": self.notices,
+            **({"code_calls": code_calls} if code_calls else {}),
         }
 
 
@@ -1861,13 +1865,17 @@ class TurnRunner:
             return await self.graph.ainvoke(invoke_input, config=self._config, durability="sync")
         final: dict = {}
         async for mode, chunk in self.graph.astream(
-            invoke_input, config=self._config, stream_mode=["messages", "values"], durability="sync"
+            invoke_input, config=self._config, stream_mode=["messages", "values", "custom"], durability="sync"
         ):
             if mode == "values":
                 # values-mode chunk is the full state dict (astream's union return
                 # also admits the messages-mode tuple, which this branch excludes).
                 final = cast(dict, chunk)  # latest full state (todos, active_tools, messages)
                 on_event({"type": "state", "values": chunk})
+            elif mode == "custom":
+                # A script's calls (F60). Anything else here is a host tool's own, which was never passed on.
+                if isinstance(chunk, dict) and chunk.get("type") in CODE_EVENTS:
+                    on_event({"type": "custom", "data": chunk})
             else:  # ("messages", (msg, metadata)) token stream
                 on_event({"type": "token", "chunk": chunk})
         return final
@@ -2026,13 +2034,16 @@ async def print_once(
     for t in turns:
         for n in t.notices:
             print(f"[ziro] {n}", file=sys.stderr)
-    out = turns[-1].to_json()
+    results = [t.to_json() for t in turns]
+    out = results[-1]
     out["reply"] = "\n\n".join(t.reply for t in turns if t.reply)
     out["display_reply"] = "\n\n".join(s for s in shown if s)
     out["notices"] = [n for t in turns for n in t.notices]
     out["recursion_limited"] = any(t.recursion_limited for t in turns)
     out["interrupted"] = any(t.interrupted for t in turns)
     out["interrupts"] = [i for t in turns for i in t.interrupts]
+    if code_calls := [c for r in results for c in r.get("code_calls", [])]:
+        out["code_calls"] = code_calls
     return out
 
 

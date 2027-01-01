@@ -13,7 +13,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 
@@ -43,6 +43,7 @@ MAX_PARALLEL_READS = 8
 MAX_CALLS_CEILING = 200
 _MAX_DEPTH = 100
 _MAX_SHOWN_COMMAND = 10_000
+_KEPT_ARGS, _KEPT_TEXT = 2_000, 200  # characters per call, in the thread and in the events
 
 # Ziro's own tools here only read. Everything else runs one at a time, in the order code called it.
 PARALLEL_NAMESPACES = frozenset({"fs", "rag", "webfetch", "websearch", "lsp", "system"})
@@ -67,6 +68,10 @@ class CallRecord:
     reason: str  # why it is not ok
     result: str  # a shell call's exit line and the line that names the failure
 
+    def kept(self) -> dict[str, object]:
+        """The call as the thread and the front-ends get it. The full reason is in the message."""
+        return {**asdict(self), "args": self.args[:_KEPT_ARGS], "reason": self.reason[:_KEPT_TEXT]}
+
 
 @dataclass(frozen=True)
 class _Offered:
@@ -81,6 +86,17 @@ def nested_call_id(parent: str, qname: str, args: Mapping[str, object], occurren
     the approvals are keyed on it."""
     blob = json.dumps([parent, qname, args, occurrence], sort_keys=True)
     return f"code_{hashlib.sha256(blob.encode()).hexdigest()[:40]}"
+
+
+def _event_writer() -> Callable[[dict[str, object]], None]:
+    """LangGraph's ``custom`` stream, which reaches the front-end as every other event does. Nothing is written to
+    stdout, and a turn that nobody streams drops the events."""
+    from langgraph.config import get_stream_writer
+
+    try:
+        return get_stream_writer()
+    except (RuntimeError, KeyError):  # not in a graph
+        return lambda _event: None
 
 
 def _plain(value: object, text: Callable[[str], str], depth: int = 0) -> object:
@@ -187,6 +203,7 @@ class CodeBridge:
         self._ctx = replace(ctx, state_update={"tool_permissions": list(granted)} if granted else {},
                             ran_any=True, script=script, code_calls=lambda: self.records)
 
+        self._write = _event_writer()
         self._closed = False
         self._started = 0
         self._denials = 0
@@ -229,6 +246,17 @@ class CodeBridge:
         digest = hashlib.sha256(f"{self._parent}\0{started.isoformat()}".encode()).digest()
         return started, int.from_bytes(digest[:6], "big")
 
+    def show(self, kind: Literal["code_start", "code_call_start", "code_call_end"], **data: object) -> None:
+        """Tell the front-end, at once. ``data`` must have no secrets in it."""
+        try:
+            self._write({"type": kind, "parent_call_id": self._parent, **data})
+        except Exception as exc:  # noqa: BLE001 - a call must not fail because it could not be shown
+            logger.debug("a script's event was not shown: {}", type(exc).__name__)
+
+    def _keep(self, index: int, record: CallRecord) -> None:
+        self._records[index] = record
+        self.show("code_call_end", index=index, **record.kept())
+
     async def close(self) -> None:
         """End every call that still runs or waits, and refuse new ones. Safe to call twice."""
         self._closed = True
@@ -253,6 +281,7 @@ class CodeBridge:
                 return _refusal(f"Not run: a script may make at most {self.max_calls} calls.")
             index = self._started
             self._started += 1
+            self.show("code_call_start", index=index, name=offered.qname)  # no arguments: to redact them takes a wait
             task = asyncio.current_task()
             if task is not None:
                 self._tasks.add(task)
@@ -269,7 +298,7 @@ class CodeBridge:
             args, blob = self._arguments(offered, positional, given)
         except ValueError as exc:
             reason, shown = await asyncio.to_thread(lambda: (self.hide(str(exc)), self.hide(", ".join(given))))
-            self._records[index] = CallRecord(offered.qname, shown[:200], False, reason, "")
+            self._keep(index, CallRecord(offered.qname, shown[:200], False, reason, ""))
             return _refusal(reason)
         same = f"{offered.qname}\0{blob}"
         occurrence = self._seen.get(same, 0)
@@ -456,7 +485,7 @@ class CodeBridge:
 
         summary = _shell_summary(text) if shell else text[:200]
         reason = "" if ok else summary if shell and text.startswith("exit_code=") else text[:4_000]
-        self._records[index] = CallRecord(offered.qname, await asyncio.to_thread(shown), ok, reason, summary)
+        self._keep(index, CallRecord(offered.qname, await asyncio.to_thread(shown), ok, reason, summary))
 
 
 def _refusal(text: str) -> ToolResult:
