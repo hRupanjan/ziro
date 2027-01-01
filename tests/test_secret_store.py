@@ -81,14 +81,16 @@ def test_corrupt_file_and_bad_name() -> None:
         EncryptedFileStore(_home()).names()
 
 
-def test_get_secret_env_wins_and_unreadable_reads_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    default_store().set("OPENAI_API_KEY", "from-store")
-    assert get_secret("OPENAI_API_KEY") == "from-store"
-    monkeypatch.setenv("OPENAI_API_KEY", "from-env")
-    assert get_secret("OPENAI_API_KEY") == "from-env"
-    monkeypatch.delenv("OPENAI_API_KEY")
+@pytest.mark.parametrize(("name", "winner"), [("OPENAI_API_KEY", "from-store"), ("BRAVE_API_KEY", "from-env")])
+def test_get_secret_order_and_unreadable_reads_unset(name: str, winner: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(name, raising=False)
+    default_store().set(name, "from-store")
+    assert get_secret(name) == "from-store"
+    monkeypatch.setenv(name, "from-env")
+    assert get_secret(name) == winner  # a provider key: the stored login; any other name: the environment
+    monkeypatch.delenv(name)
     default_store().path.write_text("garbage")
-    assert get_secret("OPENAI_API_KEY") == ""
+    assert get_secret(name) == ""
 
 
 def test_persist_env_routes_api_keys_to_store(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,6 +106,15 @@ def test_persist_env_routes_api_keys_to_store(monkeypatch: pytest.MonkeyPatch) -
     persist_env({"OPENROUTER_API_KEY": ""})
     assert provider_api_key("openrouter") == ""
 
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-exported")
+    persist_env({"OPENROUTER_API_KEY": "sk-2"})
+    assert provider_api_key("openrouter") == "sk-2" and os.environ["OPENROUTER_API_KEY"] == "sk-exported"
+    persist_env({"OPENROUTER_API_KEY": ""})
+    assert provider_api_key("openrouter") == "sk-exported"
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "lf-exported")
+    persist_env({"LANGFUSE_SECRET_KEY": "lf-new"})  # not a provider key: the file and the environment, as before
+    assert read_env_file()["LANGFUSE_SECRET_KEY"] == os.environ["LANGFUSE_SECRET_KEY"] == "lf-new"
+
 
 def test_persist_env_falls_back_to_file_without_store(monkeypatch: pytest.MonkeyPatch) -> None:
     from ziro.state.env_store import persist_env, read_env_file
@@ -111,8 +122,15 @@ def test_persist_env_falls_back_to_file_without_store(monkeypatch: pytest.Monkey
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     keyring.set_keyring(fail.Keyring())
     persist_env({"OPENROUTER_API_KEY": "sk-plain"})
-    assert read_env_file()["OPENROUTER_API_KEY"] == "sk-plain"
-    monkeypatch.delenv("OPENROUTER_API_KEY")
+    assert read_env_file()["OPENROUTER_API_KEY"] == get_secret("OPENROUTER_API_KEY") == "sk-plain"
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-exported")
+    persist_env({"OPENROUTER_API_KEY": "sk-plain-2"})
+    assert get_secret("OPENROUTER_API_KEY") == "sk-plain-2"
+    persist_env({"OPENROUTER_API_KEY": ""})
+    assert get_secret("OPENROUTER_API_KEY") == "sk-exported" and "OPENROUTER_API_KEY" not in read_env_file()
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "lf-exported")
+    persist_env({"LANGFUSE_SECRET_KEY": ""})  # any other name still leaves both
+    assert "LANGFUSE_SECRET_KEY" not in os.environ
 
 
 def test_cli_set_list_delete_migrate(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -204,7 +222,7 @@ def _entry_points(monkeypatch: pytest.MonkeyPatch, factories: dict[str, object])
     monkeypatch.setattr(md, "entry_points", fake)
 
 
-def test_sources_are_read_in_order_after_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sources_are_read_in_order_around_env(monkeypatch: pytest.MonkeyPatch) -> None:
     homes: list[Path] = []
 
     def vault(home: Path) -> _DictSource:
@@ -220,7 +238,9 @@ def test_sources_are_read_in_order_after_env(monkeypatch: pytest.MonkeyPatch) ->
     assert get_secret("OPENAI_API_KEY") == "from-file"
     assert get_secret("X_API_KEY") == "vault-x"  # the file has none, the next source does
     monkeypatch.setenv("OPENAI_API_KEY", "from-env")
-    assert get_secret("OPENAI_API_KEY") == "from-env"
+    assert get_secret("OPENAI_API_KEY") == "from-file"  # a provider key: the sources before the environment
+    monkeypatch.setenv("X_API_KEY", "from-env")
+    assert get_secret("X_API_KEY") == "from-env"  # any other name: the environment first
     assert homes == [_home()]  # built once per home, with the home
 
 
