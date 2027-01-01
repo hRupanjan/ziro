@@ -20,7 +20,7 @@ from ziro_cli.secrets_store import check_secrets, default_store, key_override_no
 
 NAME = "OPENROUTER_API_KEY"
 NOTICE = (f"OpenRouter: ziro now uses the login stored in this home, not the exported `{NAME}`. "
-          f"To use the exported key, run `ziro secrets delete {NAME}`.")
+          f"To use the exported key, run `ziro logout openrouter`.")
 
 
 @pytest.fixture(autouse=True)

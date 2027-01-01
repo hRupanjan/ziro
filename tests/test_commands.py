@@ -967,7 +967,7 @@ def test_both_entry_points_use_register_builtins():
         "capability", "user", "secrets", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
         "mode", "tasks", "usage", "clear", "compact", "output-style", "theme", "lsp", "fork", "side",
-        "steer", "queue",
+        "steer", "queue", "login", "logout",
     }
 
 

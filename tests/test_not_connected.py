@@ -419,6 +419,30 @@ async def test_tui_keeps_the_text_and_still_runs_commands() -> None:
         assert len(runner.runs) == 1
 
 
+@pytest.mark.parametrize(("line", "command"), [
+    ("/login", "ziro login"), ("/connect deepseek", "ziro login"), ("/logout deepseek", "ziro logout")])
+async def test_tui_sends_the_user_to_a_terminal(line: str, command: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without its own branch the TUI would run the REPL's handler, which reads the terminal."""
+    from ziro_cli.cli import login as cli_login
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.widgets import ChatInput
+
+    def no_handler(*_: object, **__: object) -> None:
+        raise AssertionError("the REPL's handler ran")
+
+    monkeypatch.setattr(cli_login, "run_login", no_handler)
+    monkeypatch.setattr(cli_login, "run_logout", no_handler)
+    runner = _WaitingRunner()
+    app = ZiroTUI(runner=runner)  # type: ignore[arg-type]
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.pause()
+        app.query_one(ChatInput).value = line
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        assert f"Run `{command}` in a terminal." in _transcript_text(app).replace("\n", "")
+        assert runner.runs == []
+
+
 async def test_tui_offers_a_cut_off_turn_after_the_sign_in() -> None:
     from ziro_cli.tui.app import ZiroTUI
     from ziro_cli.tui.widgets import ChatInput

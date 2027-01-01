@@ -22,134 +22,88 @@ def iso(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_wizard_console_persists_provider_key_model(iso, monkeypatch):
-    """Console-wizard provider parity: provider → key → model, provider-aware
-    persistence (mirrors WizardScreen's provider/key/model section order)."""
-    import os
-
-    from ziro_cli.onboarding import env_store, prompts
-    from ziro_cli.onboarding.flow import FlowState
-
-    inputs = iter(["anthropic", "sk-ant", "claude-sonnet-5"])
-    monkeypatch.setattr("builtins.input", lambda *a: next(inputs))
-    monkeypatch.setattr(prompts.getpass, "getpass", lambda *a: next(inputs))
-
-    async def _ok(provider, key, *, transport=None):
-        return "ok"
-    monkeypatch.setattr(prompts, "check_provider_key", _ok)
-    monkeypatch.setattr(prompts, "_load_console_models", lambda p: ["claude-sonnet-5"])
-
-    state = FlowState(user_flag=None, agent_flag=None, thread_flag=None)
-    try:
-        prompts._wizard_console(state)
-
-        env = env_store.read_env_file()
-        assert env["ZIRO_LLM_PROVIDER"] == "anthropic"
-        assert default_store().get("ANTHROPIC_API_KEY") == "sk-ant"
-        assert env["ANTHROPIC_MODEL"] == "claude-sonnet-5"
-    finally:
-        os.environ.pop("ZIRO_LLM_PROVIDER", None)
-        os.environ.pop("ANTHROPIC_API_KEY", None)
-        os.environ.pop("ANTHROPIC_MODEL", None)
-
-
-def test_wizard_console_custom_provider_branch(iso, monkeypatch):
-    """Task 6: typing 'custom' at the provider prompt opens the custom-provider
-    form and calls the SAME shared helper the TUI uses (commit_custom_provider)
-    — then drops straight to the model prompt without re-asking for a key
-    (the helper already saved one), mirroring WizardScreen._submit_custom_form
-    dropping "key" from its remaining sections."""
-    import os
-
+@pytest.fixture()
+def accepted(iso, monkeypatch):
+    """A terminal, and a provider that accepts every key and lists ``models``."""
     import ziro.llm.registry as registry
+    from ziro_cli.cli import login
+    from ziro_cli.onboarding.login import CheckResult
+
+    async def check(entry, *, key="", base_url="", transport=None):
+        return CheckResult(True, "", "yes")
+
+    models: list[str] = []
+    monkeypatch.setattr(login, "check_sign_in", check)
+    monkeypatch.setattr(login, "_listed_models", lambda label: models)
+    monkeypatch.setattr(login, "at_terminal", lambda: True)
+    for var in ("ANTHROPIC_MODEL", "OPENROUTER_MODEL", "ACME_API_KEY", "ACME_MODEL"):
+        monkeypatch.setenv(var, "")
+        monkeypatch.delenv(var)
+    before = dict(registry._PROVIDERS)
+    yield models
+    registry._PROVIDERS.clear()
+    registry._PROVIDERS.update(before)
+
+
+def _type(monkeypatch, lines, keys=()):
+    lines, keys = iter(lines), iter(keys)
+    monkeypatch.setattr("builtins.input", lambda *a: next(lines))
+    monkeypatch.setattr("getpass.getpass", lambda *a: next(keys))
+
+
+def test_wizard_console_persists_provider_key_model(accepted, monkeypatch):
+    """Provider, key, model: the steps of ``ziro login``, saved for the picked provider."""
+    from ziro.state.env_store import read_env_file
     from ziro_cli.onboarding import prompts
     from ziro_cli.onboarding.flow import FlowState
 
-    inputs = iter([
-        "custom",                 # provider prompt -> open the custom form
-        "openai",                 # style
-        "acme",                   # label
-        "https://api.acme/v1",    # base_url
-        "",                       # extra_headers (blank ok)
-        "acme-lg,acme-sm",        # models (first is default)
-        "acme-lg",                # model prompt confirms the default
-    ])
-    monkeypatch.setattr("builtins.input", lambda *a: next(inputs))
-    monkeypatch.setattr(prompts.getpass, "getpass", lambda *a: "sk-acme")
-
+    accepted.append("claude-sonnet-5")
+    _type(monkeypatch, ["anthropic", "claude-sonnet-5"], ["sk-ant"])
     state = FlowState(user_flag=None, agent_flag=None, thread_flag=None)
-    try:
-        went_back = prompts._wizard_console(state)
-        assert went_back is False
+    assert prompts._wizard_console(state) is False
 
-        from ziro.state.env_store import read_env_file
-
-        env = read_env_file()
-        assert env["ZIRO_LLM_PROVIDER"] == "acme"
-        assert default_store().get("ACME_API_KEY") == "sk-acme"
-        assert env["ACME_MODEL"] == "acme-lg"
-        assert "acme" in registry.available_providers()
-        assert state.key_present is True
-    finally:
-        registry._PROVIDERS.pop("acme", None)
-        for var in ("ZIRO_LLM_PROVIDER", "ACME_API_KEY", "ACME_MODEL"):
-            os.environ.pop(var, None)
+    env = read_env_file()
+    assert env["ZIRO_LLM_PROVIDER"] == "anthropic"
+    assert default_store().get("ANTHROPIC_API_KEY") == "sk-ant"
+    assert env["ANTHROPIC_MODEL"] == "claude-sonnet-5"
+    assert state.key_present is True
 
 
-def test_wizard_console_custom_provider_reprompts_on_bad_form(iso, monkeypatch):
-    """A ValueError from commit_custom_provider (e.g. an empty label) prints
-    the message and re-prompts the whole form, rather than crashing — mirrors
-    the TUI form staying open with the error shown in its status line."""
-    import os
-
+def test_wizard_console_something_else_reprompts_on_a_bad_form(accepted, monkeypatch, capsys):
+    """"Something else" asks for the whole form again after a bad one, then goes on with the model."""
     import ziro.llm.registry as registry
+    from ziro.state.env_store import read_env_file
     from ziro_cli.onboarding import prompts
     from ziro_cli.onboarding.flow import FlowState
 
-    inputs = iter([
-        "custom",                 # provider prompt -> open the custom form
-        "openai", "", "https://api.acme/v1", "", "acme-lg",   # 1st attempt: empty label -> ValueError
-        "openai", "acme2", "https://api.acme/v1", "", "acme-lg",  # 2nd attempt: succeeds
-        "acme-lg",                 # model prompt
-    ])
-    monkeypatch.setattr("builtins.input", lambda *a: next(inputs))
-    monkeypatch.setattr(prompts.getpass, "getpass", lambda *a: "sk-acme2")
-
+    _type(monkeypatch, [
+        "something else",
+        "openai", "", "https://api.acme/v1", "", "acme-lg",  # no name
+        "openai", "acme", "https://api.acme/v1", "", "acme-lg,acme-sm",
+        "acme-lg",
+    ], ["sk-acme", "sk-acme"])
     state = FlowState(user_flag=None, agent_flag=None, thread_flag=None)
-    try:
-        went_back = prompts._wizard_console(state)
-        assert went_back is False
+    assert prompts._wizard_console(state) is False
 
-        from ziro.state.env_store import read_env_file
-
-        assert read_env_file()["ZIRO_LLM_PROVIDER"] == "acme2"
-        assert "acme2" in registry.available_providers()
-    finally:
-        registry._PROVIDERS.pop("acme2", None)
-        for var in ("ZIRO_LLM_PROVIDER", "ACME2_API_KEY", "ACME2_MODEL"):
-            os.environ.pop(var, None)
+    env = read_env_file()
+    assert (env["ZIRO_LLM_PROVIDER"], env["ACME_MODEL"]) == ("acme", "acme-lg")
+    assert default_store().get("ACME_API_KEY") == "sk-acme"
+    assert "acme" in registry.available_providers() and state.key_present is True
+    out = capsys.readouterr().out
+    assert "label required" in out and "sk-acme" not in out
 
 
-def test_console_flow_first_run(iso, monkeypatch):
-    """Wizard provider/key prompt (getpass) → user prompt → flavour pick →
-    agent pick → done. (Picking the "research" flavour keeps >=2 agents in
-    play, so the agent step still runs — "chat"/"safe" would skip it, having
-    only 1.)"""
+def test_console_flow_first_run(accepted, monkeypatch):
+    """Provider and key (getpass) → user prompt → flavour pick → agent pick → done. (Picking the
+    "research" flavour keeps >=2 agents in play, so the agent step still runs — "chat"/"safe"
+    would skip it, having only 1.)"""
     from ziro_cli.onboarding import prompts
     from ziro_cli.onboarding.flow import build_initial_state
 
-    async def fake_check(provider, key, *, transport=None):
-        return "ok"
-
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)  # conftest's placeholder: any key skips the wizard
-    monkeypatch.setattr(prompts, "check_provider_key", fake_check)
-    monkeypatch.setattr(prompts, "_load_console_models", lambda p: [])
-    monkeypatch.setattr("getpass.getpass", lambda prompt="": "sk-or-console")
     # Enter keeps the default "openrouter" provider; Enter skips the model
     # prompt; "ribhu" = user id; "4" = the "research" flavour (chat,
     # development, engineering, research, safe — alphabetical); "1" = first agent.
-    answers = iter(["", "", "ribhu", "4", "1"])
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    _type(monkeypatch, ["", "", "ribhu", "4", "1"], ["sk-or-console"])
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
     user, flavour, agent, thread = prompts.run_flow_console(state)
@@ -244,24 +198,20 @@ def test_console_flow_back_at_first_step_is_noop(iso, monkeypatch):
     assert flavour == "chat"
 
 
-def test_console_wizard_blank_enter_keeps_existing_key(iso, monkeypatch):
-    """`ziro setup` re-run parity with the TUI wizard: a key already saved in the
-    user env file → blank Enter keeps it, skipping validation entirely (the
-    validator stub fails the test if called)."""
+def test_console_wizard_blank_enter_keeps_existing_key(accepted, monkeypatch):
+    """`ziro setup` re-run: Enter at every question keeps the saved key, which is not asked for again."""
     from ziro_cli.onboarding import prompts, users
-    from ziro.state.env_store import persist_env, read_env_file
+    from ziro.state.env_store import persist_env
     from ziro_cli.onboarding.flow import build_initial_state
 
     persist_env({"OPENROUTER_API_KEY": "sk-or-old1234"})
     users.touch_user("ribhu")  # last_user auto-applies → no USER step
 
-    async def boom(provider, key, *, transport=None):
-        raise AssertionError("validator must not run when keeping the saved key")
+    def boom(prompt=""):
+        raise AssertionError("no key is asked for when keeping the saved one")
 
-    monkeypatch.setattr(prompts, "check_provider_key", boom)
-    monkeypatch.setattr("getpass.getpass", lambda prompt="": "")
-    # Enter keeps the default "openrouter" provider (matches the saved key's
-    # provider); the blank-key shortcut returns before any model prompt.
+    monkeypatch.setattr("getpass.getpass", boom)
+    # Enter: the default provider, "Use it", and the model as it is.
     monkeypatch.setattr("builtins.input", lambda prompt="": "")
 
     # flavour_flag pins the flavour (like agent_flag pins the agent) so the

@@ -33,7 +33,7 @@ import os
 import sys
 import threading
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Iterator
 
 from rich.markup import escape
 
@@ -150,6 +150,7 @@ class ReplInput:
         self._request: _Request | None = None
         self._reading = False  # a read is in flight (the reader thread)
         self.on_stop: Callable[[], object] | None = None
+        self._private = 0  # open ``private_input`` blocks
         self._active_approval_seq: int | None = None
 
     def bind_approval_queue(self, queue: "ApprovalQueue") -> Callable[[], None]:
@@ -180,7 +181,7 @@ class ReplInput:
             # ``_reading`` False (so it would not print its question) while the
             # reader was already blocking on the chat prompt - the user would never
             # see which option is being asked.
-            request = self._request
+            request = self._waiting()
             self._reading = True
         if request is not None:
             try:
@@ -222,14 +223,28 @@ class ReplInput:
                 # The read was NOT masked and the echo was on, so the value was
                 # printed. It is never accepted and never reaches the transcript;
                 # the next read (the one the prompt still waits for) is masked.
-                self._console.print(
-                    "[dim]that value was read with echo on and was discarded; "
-                    "type it again[/dim]"
-                )
+                if line.strip():
+                    self._console.print(
+                        "[dim]that value was read with echo on and was discarded; "
+                        "type it again[/dim]"
+                    )
                 return None
             self._deliver(request, line)
             return None
+        if self._private and line.strip() not in ("", "/stop", "/halt"):
+            self._console.print("[dim]that line was not sent: wait for the next question[/dim]")
+            return None
         return line
+
+    @contextlib.contextmanager
+    def private_input(self) -> Iterator[None]:
+        """While a command asks for a secret, a line that answers no question can be that secret, typed
+        too early: it is dropped, and never a chat line."""
+        self._private += 1
+        try:
+            yield
+        finally:
+            self._private -= 1
 
     def has_request(self) -> bool:
         """True while a prompt is waiting for an answer."""
@@ -314,6 +329,9 @@ class ReplInput:
                 # A read is already in flight: it printed the chat prompt, so this
                 # question is printed here (on its own line).
                 self._console.print("\n" + request.question, end="")
+                if secret and not request.armed:
+                    # that read shows what is typed: an empty line ends it, and the next one is hidden
+                    self._console.print("\nPress Enter first, then type it: ", end="")
             request.event.wait()
         finally:
             if saved is not None:
@@ -328,9 +346,15 @@ class ReplInput:
 
     # --- internals -----------------------------------------------------------
 
+    def _waiting(self) -> _Request | None:
+        """The prompt still without an answer (the lock is held). An answered one stays registered until
+        its thread wakes up: the line read meanwhile is not its answer."""
+        request = self._request
+        return None if request is None or request.event.is_set() else request
+
     def _current(self) -> _Request | None:
         with self._lock:
-            return self._request
+            return self._waiting()
 
     def _finish(self) -> None:
         with self._lock:

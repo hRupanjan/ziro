@@ -301,3 +301,47 @@ def test_the_process_exits_cleanly_with_a_read_blocked_in_input():
     finally:
         proc.kill()
         proc.wait()
+
+
+def test_a_read_in_flight_is_ended_before_a_secret_is_typed(monkeypatch):
+    """Windows: the user is told to press Enter, and only the hidden read after it takes the value."""
+    monkeypatch.setattr("ziro_cli.repl_input._echo_off", lambda: None)
+    monkeypatch.setattr("ziro_cli.repl_input.can_hide_input", lambda: True)
+    console = _BlockingConsole(["", "real-secret"])
+    repl = ReplInput(console)
+    reader, reader_out = _start_reader(repl, 2)
+    assert console.reading.wait(2)
+    worker, got, errors = _start_asker(repl, "Token (TOKEN): ", secret=True)
+    console.release.set()
+    reader.join(2)
+    worker.join(2)
+    assert got == ["real-secret"] and not errors and reader_out == [None, None]
+    assert console.passwords == [False, True]
+    assert any("Press Enter first" in line for line in console.printed)
+    assert not any("discarded" in line for line in console.printed)
+
+
+def test_a_line_typed_right_after_an_answer_is_not_that_answer():
+    """The asking thread has not woken up yet: its request is still registered, and already answered."""
+    from ziro_cli.repl_input import _Request
+
+    repl = ReplInput(_Console(["next line"]))
+    answered = _Request(question="Name: ", secret=False, value="first")
+    answered.event.set()
+    repl._request = answered
+    assert repl.has_request() is False
+    assert repl.read_line() == "next line" and answered.value == "first"
+
+
+def test_a_line_typed_between_private_questions_is_dropped():
+    """It can be a key pasted too early: it must not reach the chat. /stop still works."""
+    console = _Console(["sk-too-early", "/stop", "hello"])
+    repl = ReplInput(console)
+    with repl.private_input():
+        with repl.private_input():
+            pass
+        assert repl.read_line() is None
+        assert any("not sent" in line for line in console.printed)
+        assert not any("sk-" in line for line in console.printed)
+        assert repl.read_line() == "/stop"
+    assert repl.read_line() == "hello"

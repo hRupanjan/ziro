@@ -1,6 +1,7 @@
 """F57 completion: redaction, child-process grants, --home, key sources, migration offer, /secrets."""
 from __future__ import annotations
 
+import contextlib
 import sys
 
 import pytest
@@ -303,6 +304,8 @@ def test_repl_secrets_set_never_reads_the_terminal_itself(monkeypatch: pytest.Mo
     asked: list[tuple[str, bool]] = []
 
     class Reader:
+        private_input = contextlib.nullcontext
+
         def ask(self, question: str, *, secret: bool = False) -> str:
             asked.append((question, secret))
             return "sk-typed-123456"

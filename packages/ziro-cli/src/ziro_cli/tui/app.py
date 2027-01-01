@@ -2599,6 +2599,9 @@ class ZiroTUI(App):
         if name in ("help", "h"):
             self._show_help()
             return True
+        if name in ("login", "connect", "logout"):  # the registry's handlers read the REPL's terminal
+            log.write(f"Run `ziro {'logout' if name == 'logout' else 'login'}` in a terminal.")
+            return True
         # Past here every command touches the engine; _handle_command is only reached
         # via _dispatch_line when build_ready, so the runner is set.
         assert self.runner is not None

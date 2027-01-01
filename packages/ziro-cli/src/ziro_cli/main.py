@@ -1657,6 +1657,14 @@ def main() -> None:
         from ziro_cli.cli.secrets import main as secrets_main
 
         raise SystemExit(secrets_main(argv[1:]))
+    if argv and argv[0] in ("login", "logout"):
+        # F61: sign in to a provider, or out of it.
+        from ziro.state.env_store import load_env_layers
+
+        load_env_layers()
+        from ziro_cli.cli.login import login_main, logout_main
+
+        raise SystemExit((login_main if argv[0] == "login" else logout_main)(argv[1:]))
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).

@@ -724,7 +724,7 @@ def key_override_notice() -> tuple[str, list[str]] | None:
     for label, name, key, used in _overridden("exported"):
         if label in shown:
             continue
-        undo = "remove it there" if used.source not in ("", "file") else f"run `ziro secrets delete {key}`"
+        undo = "remove it there" if used.source not in ("", "file") else f"run `ziro logout {label}`"
         lines.append(f"{name}: ziro now uses {_login_text(used)}, not the exported `{key}`. "
                      f"To use the exported key, {undo}.")
         labels.append(label)

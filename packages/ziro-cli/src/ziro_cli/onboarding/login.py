@@ -357,6 +357,19 @@ def save_own_provider(
     _REFUSED.discard(name)
 
 
+def save_own_key(label: str, text: str) -> None:
+    """Save a typed key for the user's own entry ``label``, unchecked: ziro knows no free request for
+    it. Raises ``SignInError``."""
+    key = clean_key(text)
+    if key is None:
+        raise SignInError(ODD_KEY)
+    name = provider_env(label)["key"]
+    with _file_errors():
+        save_credential(name, key)
+    sync_custom_provider(label)
+    _REFUSED.discard(name)
+
+
 # -- signing out ------------------------------------------------------------------------------------
 
 
