@@ -326,3 +326,11 @@ def render_usage(report: UsageReport, *, width: int, blocks: bool = True,
     if first and (report.period == "all" or (start and start < first)):
         sections.append(Text(textwrap.fill(f"Recording started on {first:%Y-%m-%d}.", width)))
     return Text("\n\n").join(sections)
+
+
+def supports_blocks(encoding: str | None) -> bool:
+    try:
+        "█▓░".encode(encoding or "ascii")
+    except (LookupError, UnicodeEncodeError):
+        return False
+    return True

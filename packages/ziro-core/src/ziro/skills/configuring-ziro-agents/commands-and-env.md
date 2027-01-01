@@ -20,6 +20,7 @@
 | `ziro config copy-chats [--yes]` | Copy chats after changing `data.location` |
 | `ziro secrets list`, `set NAME`, `delete NAME`, `migrate`, `keygen` | Secret store of this home |
 | `ziro homes` | All homes and the names of their secrets |
+| `ziro usage [today\|7d\|30d\|all] [--json]` | Token counts and reported costs for this home (default 30 days) |
 | `ziro plugin ...` | `list`, `install`, `update`, `retrust`, `enable`, `disable`, `info`, `config`, `trust`, `untrust`, `validate`, `remove`, `marketplace` |
 | `ziro flavour` | Pick a flavour, then start |
 | `ziro migrate-config [--dry-run]` | Fold old split files into `settings.yaml`. Keeps copies ending in `.migrated` |
