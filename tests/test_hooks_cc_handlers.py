@@ -405,7 +405,7 @@ def _fake_llm(monkeypatch, reply, calls):
             calls["prompt"] = msgs[-1].content
             return reply() if callable(reply) else AIMessage(reply)
 
-    monkeypatch.setattr(cc, "_prompt_llm", lambda provider, secret_store=None: (calls.setdefault("provider", provider), Fake())[1])
+    monkeypatch.setattr(cc, "_prompt_llm", lambda provider, secret_store=None, on_usage=None: (calls.setdefault("provider", provider), Fake())[1])
 
 
 def _stop(plug, **cfg):
@@ -433,7 +433,7 @@ def test_prompt_hook_builds_with_the_agents_get_only_store(plug, monkeypatch):
         def invoke(self, msgs, *a, **k):
             return AIMessage('{"ok": true}')
 
-    monkeypatch.setattr(cc, "_prompt_llm", lambda provider, secret_store=None: (seen.append(secret_store), Fake())[1])
+    monkeypatch.setattr(cc, "_prompt_llm", lambda provider, secret_store=None, on_usage=None: (seen.append(secret_store), Fake())[1])
     store = GetOnly()
     spec = _spec(plug, HookEvent.post_turn, "Stop", {"type": "prompt", "prompt": "Judge: $ARGUMENTS"})
     ctx = hook_context(HookEvent.post_turn, {"configurable": {"provider": "anthropic"}})

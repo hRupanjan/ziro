@@ -191,6 +191,7 @@ class Agent:
                 extra["checkpointer"] = spec.checkpointer
             effort = effort or spec.reasoning_effort
             extra["secret_store"] = spec.secret_store
+            extra["on_usage"] = spec.on_usage
         self._runner = TurnRunner(
             self._user,
             agent=self._agent_arg,
@@ -587,6 +588,7 @@ class Agent:
                     profile=runner.profile,
                     llm=runner._build_llm(),
                     secret_store=runner.secret_store,
+                    on_usage=runner.on_usage,
                 )
             )
             self._handles.add(host_handle)
@@ -697,7 +699,7 @@ class Agent:
         graph = build_graph(
             r._build_llm(), r._store, None, registry=r._registry, profile=r.profile,
             model=r.active_model, provider=r.active_provider,
-            hook_runner=getattr(r, "_hook_runner", None), secret_store=r.secret_store,
+            hook_runner=getattr(r, "_hook_runner", None), secret_store=r.secret_store, on_usage=r.on_usage,
         )
         return graph.with_config(
             {"configurable": _bound_configurable(r.profile, gate, events=self._events)})
