@@ -17,7 +17,7 @@ import threading
 from collections.abc import Callable
 
 from ziro.secrets import SecretStoreError
-from ziro_cli.secrets_store import STORES_ENV, EncryptedFileStore, default_store, source_names
+from ziro_cli.secrets_store import STORES_ENV, EncryptedFileStore, default_store, drop_env_copy, source_names
 
 
 def _read_value(name: str) -> str:
@@ -26,25 +26,8 @@ def _read_value(name: str) -> str:
     return sys.stdin.readline().strip()
 
 
-def _drop_plaintext(name: str) -> bool:
-    """Remove ``name`` from the home's ``.env``: a plaintext copy is loaded into the environment,
-    which beats the store, so it would shadow the value just stored."""
-    from ziro.state.env_store import persist_env, read_env_file, user_env_path
-
-    env_path = user_env_path()
-    if name not in read_env_file(env_path):
-        return False
-    persist_env({name: ""}, path=env_path)  # an explicit path writes the file only
-    return True
-
-
 def _migrate() -> int:
-    from ziro.state.env_store import (
-        persist_env,
-        provider_key_names,
-        read_env_file,
-        user_env_path,
-    )
+    from ziro.state.env_store import provider_key_names, read_env_file, user_env_path
 
     env_path = user_env_path()
     keys = provider_key_names()
@@ -57,8 +40,10 @@ def _migrate() -> int:
               f"add `file` to it first.", file=sys.stderr)
         return 1
     store = default_store()
-    for name, value in found.items():
-        store.set(name, value)  # raises before the file is touched
+    kept = {name for name in found if store.get(name)}  # the login in use: an older copy must not replace it
+    moved = sorted(found.keys() - kept)
+    for name in moved:
+        store.set(name, found[name])  # raises before the file is touched
     backup = env_path.with_name(env_path.name + ".bak")
     data = env_path.read_bytes()
     with contextlib.suppress(FileNotFoundError):
@@ -66,9 +51,12 @@ def _migrate() -> int:
     fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as fh:  # the user deletes it once the store works for them
         fh.write(data)
-    persist_env(dict.fromkeys(found, ""), path=env_path)  # an explicit path writes the file only
-    print(f"Moved {', '.join(sorted(found))} from {env_path} into {store.path}. "
-          f"A copy of the old file is in {backup}; delete it once ziro works.")
+    for name in found:
+        drop_env_copy(name)
+    done = [f"Moved {', '.join(moved)} from {env_path} into {store.path}."] if moved else []
+    if kept:
+        done.append(f"Kept the stored {', '.join(sorted(kept))}, and removed the copy from {env_path}.")
+    print(" ".join(done), f"A copy of the old file is in {backup}; delete it once ziro works.")
     return 0
 
 
@@ -150,13 +138,13 @@ def main(argv: list[str] | None = None) -> int:
                 print("No value given; nothing stored.", file=sys.stderr)
                 return 2
             store.set(args.name, value)
-            dropped = _drop_plaintext(args.name)
+            dropped = drop_env_copy(args.name)
             print(f"Stored {args.name} in {store.path}" + (", and removed its plaintext copy from .env." if dropped else "."))
             if "file" not in source_names():
                 print(f"Note: {STORES_ENV} does not list `file`, so ziro will not read this value.", file=sys.stderr)
         elif args.command == "delete":
             deleted = store.delete(args.name)
-            dropped = _drop_plaintext(args.name)
+            dropped = drop_env_copy(args.name)
             if not (deleted or dropped):
                 print(f"{args.name} is not stored.", file=sys.stderr)
                 return 1
