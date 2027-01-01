@@ -214,3 +214,18 @@ def test_model_name_is_not_markup():
     assert "openrouter/[red]x " in text.plain
     assert "\x1b" not in text.plain and "\u202e" not in text.plain
     assert not any(span.style == "red" for span in text.spans)
+
+
+def test_unreported_cache_split_and_overreported_cache_reads(tmp_path):
+    path = tmp_path / "usage.db"
+    store = UsageStore(path)
+    store.record(replace(EVENT, cached_tokens=None, cache_write_tokens=None))
+    report = read_usage("all", path=path)
+    assert report.cached_tokens is report.cache_write_tokens is None
+    text = render_usage(report, width=84).plain
+    assert "Cached 0" not in text and "Input 100" in text and "?" in text
+    store.record(replace(EVENT, model="other", cached_tokens=150))
+    report = read_usage("all", path=path)
+    assert report.cached_tokens == 100
+    text = render_usage(report, width=84).plain
+    assert "Cached 100" in text and "New input 100" in text and "Output 10" in text

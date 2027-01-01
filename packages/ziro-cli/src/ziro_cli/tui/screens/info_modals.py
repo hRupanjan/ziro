@@ -16,13 +16,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.events import Click
 from textual.screen import ModalScreen
 from textual.widgets import Button, Collapsible, Input, OptionList, Static
 from textual.widgets.option_list import Option
+from textual.worker import Worker, WorkerState
+
+from ziro_cli.usage_report import PERIODS, Period, UsageReport
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -152,6 +157,112 @@ class CapabilityListModal(ModalScreen[None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(None)
+
+
+class UsageModal(ModalScreen[None]):
+    """Per-chat and per-home token and cost stats."""
+
+    BINDINGS = [
+        ("escape", "dismiss", "Close"), ("r", "refresh", "Refresh"),
+        ("left", "move(-1)", "Previous period"), ("right", "move(1)", "Next period"),
+    ]
+    DEFAULT_CSS = """
+    UsageModal { align: center middle; }
+    #usage-box { width: 90; max-width: 96%; height: auto; max-height: 90%;
+                 border: round $primary; background: $surface; padding: 1 2; }
+    #usage-periods { height: 1; margin-top: 1; }
+    .usage-period { width: auto; height: 1; padding: 0 1; }
+    .usage-period:hover { background: $panel; }
+    .usage-period.selected { color: $accent; text-style: bold reverse; }
+    #usage-list { height: auto; max-height: 60vh; margin-top: 1; scrollbar-gutter: stable; }
+    """
+    LABELS = ("This chat", "Today", "7 days", "30 days", "All")
+
+    def __init__(self, thread_id: str, period: Period = "chat") -> None:
+        super().__init__()
+        self._tid = thread_id
+        self.period = period
+        self._report: UsageReport | None = None
+        self._reader: Worker[UsageReport | str] | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="usage-box"):
+            yield Static("Usage", classes="modal-title")
+            with Horizontal(id="usage-periods"):
+                for period, label in zip(PERIODS, self.LABELS):
+                    yield Static(label, id=f"usage-{period}", classes="usage-period")
+            with VerticalScroll(id="usage-list"):
+                yield Static("Reading…", id="usage-body", markup=False)
+            yield Static("←/→ period      r refresh      Esc close", id="usage-hint", classes="modal-hint")
+
+    def on_mount(self) -> None:
+        self.action_refresh()
+
+    def action_move(self, step: int) -> None:
+        index = PERIODS.index(self.period) + step
+        if 0 <= index < len(PERIODS):
+            self._select(PERIODS[index])
+
+    @on(Click, ".usage-period")
+    def _clicked(self, event: Click) -> None:
+        for period in PERIODS:
+            if event.widget is self.query_one(f"#usage-{period}"):
+                self._select(period)
+                return
+
+    def _select(self, period: Period) -> None:
+        if self.period != period:
+            self.period = period
+            self._report = None
+            self.query_one("#usage-body", Static).update("")
+            self.query_one("#usage-list", VerticalScroll).scroll_home(animate=False)
+            self.action_refresh()
+
+    def action_refresh(self) -> None:
+        from ziro_cli.usage_report import UsageReadError, read_usage
+
+        period = self.period
+        for item in self.query(".usage-period"):
+            item.set_class(item.id == f"usage-{period}", "selected")
+
+        def read() -> UsageReport | str:
+            try:
+                return read_usage(period, thread_id=self._tid)
+            except UsageReadError as exc:
+                return f"Usage cannot be read: {exc}."
+
+        self._reader = self.run_worker(read, thread=True, exclusive=True, group="usage")
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        # A cancelled thread can finish even after we switch away and back.
+        if self._reader is None or event.worker is not self._reader or event.state != WorkerState.SUCCESS:
+            return
+        result = self._reader.result
+        if isinstance(result, str):
+            self._report = None
+            self.query_one("#usage-body", Static).update(result)
+        else:
+            self._report = result
+            self._paint()
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self._paint)
+
+    def _paint(self) -> None:
+        from ziro_cli.usage_report import render_usage
+
+        body = self.query_one("#usage-body", Static)
+        width = body.content_size.width
+        compact = width < 42
+        labels = ("Chat", "Today", "7d", "30d", "All") if compact else self.LABELS
+        for item, label in zip(self.query(".usage-period").results(Static), labels):
+            item.update(label)
+        hint = "←/→ period  r refresh  Esc close" if compact else "←/→ period      r refresh      Esc close"
+        self.query_one("#usage-hint", Static).update(hint)
+        if self._report and width:
+            theme = self.app.current_theme
+            styles = (theme.success or "green", theme.warning or "yellow", theme.accent or "cyan")
+            body.update(render_usage(self._report, width=width, styles=styles))
 
 
 class TasksModal(ModalScreen[None]):

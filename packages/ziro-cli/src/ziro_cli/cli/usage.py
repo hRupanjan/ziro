@@ -6,12 +6,12 @@ import json
 import shutil
 import sys
 
-from ziro_cli.usage_report import UsageReadError, read_usage, render_usage, supports_blocks
+from ziro_cli.usage_report import PERIODS, UsageReadError, read_usage, render_usage, supports_blocks
 
 
 def main(argv: list[str], *, encoding: str | None) -> int:
     parser = argparse.ArgumentParser(prog="ziro usage", description="Show token and cost stats.")
-    parser.add_argument("period", nargs="?", choices=("today", "7d", "30d", "all"), default="30d")
+    parser.add_argument("period", nargs="?", choices=PERIODS[1:], default="30d")
     parser.add_argument("--json", action="store_true", help="Print the report as JSON.")
     args = parser.parse_args(argv)
     try:

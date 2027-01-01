@@ -131,7 +131,7 @@ def is_stop_command(line: str) -> bool:
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
-    "mode", "tasks", "lsp", "fork", "side", "steer", "queue",
+    "mode", "tasks", "usage", "lsp", "fork", "side", "steer", "queue",
 })
 
 
@@ -1355,6 +1355,28 @@ def _tasks_command_text(thread_id: str) -> str:
     return "\n".join(lines)
 
 
+async def print_usage(thread_id: str, arg: str, console: Console) -> None:
+    from ziro_cli.usage_report import (
+        USAGE_LINE, UsageReadError, parse_period, read_usage, render_usage, supports_blocks,
+    )
+
+    period = parse_period(arg)
+    if period is None:
+        console.print(USAGE_LINE, markup=False)
+        return
+    try:
+        report = await asyncio.to_thread(read_usage, period, thread_id=thread_id)
+    except UsageReadError as exc:
+        console.print(f"Usage cannot be read: {exc}.", markup=False)
+        return
+    console.print(render_usage(report, width=console.width, blocks=supports_blocks(console.encoding)))
+
+
+def _usage(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    session.pending_coro = print_usage(session.thread_id, arg, console)
+    return CommandResult()
+
+
 def _tasks(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/tasks: list the current thread's running background tasks (bg shells +
     bg subagents). Read-only; no graph/model call."""
@@ -2509,6 +2531,10 @@ def register_builtins(registry: CommandRegistry) -> None:
         Command("scratch", "List / clear the thread's tmp:// scratch files (or show the path).",
                 _scratch, usage="/scratch [clear|path]", interactive_only=True,
                 category="tools")
+    )
+    registry.register(
+        Command("usage", "Show token and cost stats.", _usage,
+                usage="/usage [today|7d|30d|all]", category="session")
     )
     registry.register(
         Command("tasks", "List running background tasks (bg shells + subagents).",

@@ -455,3 +455,26 @@ def test_calls_from_code(snap_compare):
         await pilot.pause()
 
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["sketch", "empty"])
+def test_usage_modal(snap_compare, monkeypatch, empty):
+    from datetime import datetime, timezone
+
+    from tests.test_usage_report import sketch
+    from ziro_cli import usage_report
+
+    report = sketch()
+    if empty:
+        report = usage_report.UsageReport("30d", datetime(2026, 12, 12, tzinfo=timezone.utc),
+                                          datetime(2027, 1, 10, tzinfo=timezone.utc), None,
+                                          {"chat": 0, "subagent": 0, "background": 0}, ())
+    monkeypatch.setattr(usage_report, "read_usage", lambda *args, **kwargs: report)
+
+    async def run_before(pilot):
+        await pilot.app._handle_command("/usage 30d" if empty else "/usage")
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)

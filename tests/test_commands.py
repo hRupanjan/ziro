@@ -966,7 +966,7 @@ def test_both_entry_points_use_register_builtins():
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "secrets", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
-        "mode", "tasks", "clear", "compact", "output-style", "theme", "lsp", "fork", "side",
+        "mode", "tasks", "usage", "clear", "compact", "output-style", "theme", "lsp", "fork", "side",
         "steer", "queue",
     }
 
@@ -1507,3 +1507,31 @@ def test_new_registered_under_session_category():
     assert cmd is not None
     assert cmd.category == "session"
     assert cmd.source == "builtin"
+
+
+@pytest.mark.parametrize("arg", ["", "today", "7d", "30d", "all", "chat", "all today"])
+async def test_repl_usage_periods_and_a_wrong_word(arg, monkeypatch):
+    from io import StringIO
+
+    from rich.console import Console
+
+    from ziro_cli import usage_report
+
+    session = make_session()
+    console = Console(file=StringIO(), width=84, record=True)
+    reads = []
+    read = usage_report.read_usage
+
+    def track(period, *, thread_id):
+        reads.append((period, thread_id))
+        return read(period, thread_id=thread_id)
+
+    monkeypatch.setattr(usage_report, "read_usage", track)
+    assert session.commands.dispatch("/usage " + arg, session, console).handled
+    assert session.pending_coro is not None
+    await session.pending_coro
+    if arg in ("chat", "all today"):
+        assert not reads and usage_report.USAGE_LINE in console.export_text()
+    else:
+        assert reads == [(arg or "chat", session.thread_id)]
+        assert "No usage recorded" in console.export_text()

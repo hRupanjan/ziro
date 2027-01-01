@@ -2848,6 +2848,17 @@ class ZiroTUI(App):
         if name == "voice":
             self._toggle_voice(arg)
             return True
+        if name == "usage":
+            from ziro_cli.tui.screens.info_modals import UsageModal
+            from ziro_cli.usage_report import USAGE_LINE, parse_period
+
+            self._hide_suggestions()
+            period = parse_period(arg)
+            if period is None:
+                log.write(markup_escape(USAGE_LINE))
+            else:
+                self.push_screen(UsageModal(self.runner.thread_id, period))
+            return True
         if name == "tasks":
             from ziro_cli.tui.screens.info_modals import TasksModal
 

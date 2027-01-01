@@ -41,6 +41,7 @@ In a source checkout, put `uv run` in front.
 | Command | Changes |
 | --- | --- |
 | `/agent`, `/model`, `/think`, `/mode` | This chat: agent, model, effort, mode |
+| `/usage [today\|7d\|30d\|all]` | Token counts and reported costs (default this chat) |
 | `/settings`, `/secrets` | Provider and key, stored secrets |
 | `/theme`, `/output-style`, `/voice` | Look and sound |
 | `/mcp`, `/lsp`, `/plugins`, `/reload-plugins` | Servers and plugins |
