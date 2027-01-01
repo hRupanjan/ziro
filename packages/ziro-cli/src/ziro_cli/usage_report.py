@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable
+import textwrap
+from collections.abc import Iterable, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Literal
 
+from rich.cells import cell_len, set_cell_size
+from rich.text import Text
+
+from ziro.plugins.text import strip_ansi
 from ziro.usage import UsageKind
 from ziro_cli.usage_store import usage_path
 
@@ -184,3 +189,140 @@ def _query(path: Path, period: Period, since: datetime | None, thread_id: str | 
     recorded = datetime.fromtimestamp(first).astimezone() if first is not None else None
     chat = _chat_started(thread_id) if period == "chat" and thread_id else None
     return UsageReport(period, since, recorded, chat, kinds, models)
+
+
+def _apportion(parts: Sequence[int], width: int) -> list[int]:
+    total = sum(parts)
+    if not total:
+        return [0] * len(parts)
+    cells = [n * width // total for n in parts]
+    order = sorted(range(len(parts)), key=lambda i: parts[i] * width % total, reverse=True)
+    for i in order[:width - sum(cells)]:
+        cells[i] += 1
+    return cells
+
+
+def percents(parts: Sequence[int]) -> list[int]:
+    return _apportion(parts, 100)
+
+
+def split_cells(parts: Sequence[int], width: int) -> list[int]:
+    minimum = [int(n > 0) for n in parts]
+    remaining = width - sum(minimum)
+    if remaining < 0:
+        return _apportion(parts, width)
+    return [a + b for a, b in zip(minimum, _apportion(parts, remaining))]
+
+
+def _cost(model: ModelUsage) -> str:
+    cost = model.cost_usd
+    if cost is None:
+        return ""
+    if 0 < cost < 0.0001:
+        amount = "<$0.0001"
+    else:
+        amount = f"${cost:.4f}" if 0 < cost < 0.01 else f"${cost:.2f}"
+    return amount + ("+" if model.calls_without_cost else "")
+
+
+def _parts(usage: UsageReport | ModelUsage) -> tuple[int, int, int]:
+    inputs = usage.input_tokens or 0
+    cached = min(usage.cached_tokens or 0, inputs)
+    return cached, inputs - cached, usage.output_tokens or 0
+
+
+_LABELS = ("Cached", "New input", "Output")
+
+
+def _table(models: tuple[ModelUsage, ...], width: int, blocks: bool) -> list[str]:
+    headers = [*_LABELS]
+    if any(m.cost_usd is not None for m in models):
+        headers.append("Cost")
+    rows = []
+    for model in models:
+        name = "".join(c for c in strip_ansi(f"{model.provider}/{model.model}") if c.isprintable())
+        if not blocks:
+            name = name.encode("ascii", "replace").decode()
+        values = [f"{n:,}" for n in _parts(model)]
+        if model.input_tokens is None:
+            values = ["", "not reported", ""]
+        elif model.cached_tokens is None:
+            values[0] = "?"
+        if len(headers) == 4:
+            values.append(_cost(model))
+        rows.append((name, values))
+    widths = [max(map(len, column)) for column in zip(headers, *(v for _, v in rows))]
+    space = width - sum(widths) - 2 * len(headers)
+    name_width = min(space, max(5, max(cell_len(name) for name, _ in rows)))
+    lines = []
+    for name, values in [("Model", headers), *rows]:
+        limit = name_width if space >= 5 else width
+        if cell_len(name) > limit:
+            dots = "…" if blocks else "." * min(3, limit)
+            name = set_cell_size(name, limit - len(dots)) + dots
+        if space >= 5:
+            cells = [value.rjust(size) for value, size in zip(values, widths)]
+            lines.append("  ".join([set_cell_size(name, name_width), *cells]).rstrip())
+        elif values is not headers:
+            lines.append(name)
+            for label, value in zip(headers, values):
+                if value:
+                    line = value if value == "not reported" else f"{label} {value}"
+                    lines.extend(textwrap.wrap(line, width))
+    return lines
+
+
+def render_usage(report: UsageReport, *, width: int, blocks: bool = True,
+                 styles: tuple[str, str, str] = ("green", "yellow", "cyan")) -> Text:
+    width = max(1, width)
+    sections: list[Text] = []
+    parts = _parts(report)
+    if sum(parts):
+        symbols = "█▓░" if blocks else "#=-"
+        bar = Text()
+        for symbol, count, style in zip(symbols, split_cells(parts, min(40, width)), styles):
+            bar.append(symbol * count, style)
+        legend: list[Text] = []
+        for symbol, label, n, pct, style in zip(symbols, _LABELS, parts, percents(parts), styles):
+            if report.cached_tokens is None:
+                if label == "Cached":
+                    continue
+                if label == "New input":
+                    label = "Input"
+            legend.append(Text(textwrap.fill(f"{symbol} {label} {n:,} ({pct}%)", width), style))
+        separator = Text("   ") if sum(map(len, legend)) + 3 * (len(legend) - 1) <= width else Text("\n")
+        bar.append("\n").append(separator.join(legend))
+        sections.append(bar)
+
+    if report.calls:
+        kinds = []
+        for kind, count in report.calls_by_kind.items():
+            if count:
+                label = "subagents" if kind == "subagent" and count != 1 else kind
+                kinds.append(f"{count} {label}")
+        calls = "call" if report.calls == 1 else "calls"
+        summary = textwrap.fill(f"{report.calls} {calls}: " + ", ".join(kinds), width)
+        missing = report.calls_without_counts
+        if missing:
+            subject = "1 call did not report its" if missing == 1 else f"{missing} calls did not report their"
+            summary += "\n" + textwrap.fill(f"{subject} tokens, so the totals are too low.", width)
+        sections.append(Text(summary))
+        sections.append(Text("\n".join(_table(report.models, width, blocks))))
+        priced = [m for m in report.models if m.cost_usd is not None]
+        notes = []
+        if any(m.input_tokens is not None and m.cached_tokens is None for m in report.models):
+            notes.append("? means the cache split is unknown. New input includes all input for those models.")
+        if priced and len(priced) < len(report.models):
+            notes.append(f"Cost covers {len(priced)} of {len(report.models)} models. The others do not report it.")
+        if any(m.calls_without_cost for m in priced):
+            notes.append("+ means some calls did not report a cost.")
+        if notes:
+            sections.append(Text(textwrap.fill(" ".join(notes), width)))
+    else:
+        sections.append(Text(textwrap.fill("No usage recorded for this period.", width)))
+
+    start = report.chat_started if report.period == "chat" else report.since
+    first = report.recording_started
+    if first and (report.period == "all" or (start and start < first)):
+        sections.append(Text(textwrap.fill(f"Recording started on {first:%Y-%m-%d}.", width)))
+    return Text("\n\n").join(sections)

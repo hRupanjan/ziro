@@ -11,7 +11,8 @@ import pytest
 
 from ziro.state import threads_index
 from ziro.usage import UsageEvent
-from ziro_cli.usage_report import UsageReadError, parse_period, period_start, read_usage
+from ziro_cli.usage_report import (ModelUsage, UsageReadError, UsageReport, parse_period, percents,
+                                   period_start, read_usage, render_usage, split_cells)
 from ziro_cli.usage_store import UsageStore
 
 EVENT = UsageEvent(123, "T", "T", "chat", "p", "m", 100, 25, 10, 5, 0.045)
@@ -129,3 +130,87 @@ def test_read_leaves_no_files_and_sees_live_wal(tmp_path):
         writer.execute("SELECT * FROM usage").fetchall()
         store.record(EVENT)
         assert read_usage("all", path=path).calls == 2
+
+
+@pytest.mark.parametrize("parts", [(371000, 41300, 18900), (1, 1, 1), (999999, 1, 0), (0, 0, 5), (0, 0, 0)])
+def test_percents_and_cells(parts):
+    assert sum(percents(parts)) == (100 if any(parts) else 0)
+    for width in (3, 10, 40):
+        cells = split_cells(parts, width)
+        assert sum(cells) == (width if any(parts) else 0)
+        assert [bool(n) for n in cells] == [bool(n) for n in parts]
+    assert percents([1, 1, 1]) == [34, 33, 33]
+
+
+def sketch() -> UsageReport:
+    return UsageReport("chat", None, None, None, {"chat": 31, "subagent": 12, "background": 3}, (
+        ModelUsage("openrouter", "anthropic/claude-haiku-5.5", 37, 0, 390100, 356000, 12000, 17200, 0.09, 0),
+        ModelUsage("ollama", "qwen3", 9, 0, 22200, 15000, 0, 1700, None, 9),
+    ))
+
+
+def test_the_spec_sketch():
+    assert render_usage(sketch(), width=84).plain == """█████████████████████████████████▓▓▓▓░░░
+█ Cached 371,000 (86%)   ▓ New input 41,300 (10%)   ░ Output 18,900 (4%)
+
+46 calls: 31 chat, 12 subagents, 3 background
+
+Model                                   Cached  New input  Output   Cost
+openrouter/anthropic/claude-haiku-5.5  356,000     34,100  17,200  $0.09
+ollama/qwen3                            15,000      7,200   1,700
+
+Cost covers 1 of 2 models. The others do not report it."""
+
+
+@pytest.mark.parametrize("width", [16, 30, 40, 50, 64, 84])
+@pytest.mark.parametrize("blocks", [True, False])
+def test_narrow_window(width, blocks):
+    from rich.cells import cell_len
+
+    report = sketch()
+    wide = replace(report.models[0], model="模型" * 50)
+    for value in (report, replace(report, models=(wide,))):
+        text = render_usage(value, width=width, blocks=blocks).plain
+        assert all(cell_len(line) <= width for line in text.splitlines())
+        assert "356,000" in text and "$0.09" in text
+        if width == 50:
+            assert ("…" if blocks else "...") in text
+        if not blocks:
+            assert text.isascii()
+
+
+def test_special_cases(tmp_path):
+    path = tmp_path / "usage.db"
+    UsageStore(path).record(UNKNOWN)
+    today = read_usage("today", path=path)
+    assert render_usage(today, width=84).plain == "No usage recorded for this period."
+    report = read_usage("all", path=path)
+    text = render_usage(report, width=84).plain
+    assert "1 call: 1 chat" in text and "not reported" in text
+    assert "1 call did not report its tokens, so the totals are too low." in text
+    assert "█" not in text and "Cost" not in text
+    assert text.endswith(f"Recording started on {report.recording_started:%Y-%m-%d}.")
+    for start, show in ((100, True), (200, False)):
+        chat = replace(report, period="chat", chat_started=datetime.fromtimestamp(start).astimezone())
+        assert ("Recording started" in render_usage(chat, width=84).plain) == show
+    UsageStore(path).record(EVENT)
+    text = render_usage(read_usage("all", path=path), width=84).plain
+    assert "Cached 25" in text and "New input 75" in text and "Output 5" in text
+    assert "+ means some calls did not report a cost." in text
+
+
+@pytest.mark.parametrize(("cost", "expected"), [(0.09, "$0.09"), (0.0042, "$0.0042"), (0.00001, "<$0.0001"),
+                                               (0, "$0.00")])
+def test_cost_text(cost, expected):
+    report = sketch()
+    model = replace(report.models[0], cost_usd=cost, calls_without_cost=1)
+    assert expected + "+" in render_usage(replace(report, models=(model,)), width=84).plain
+
+
+def test_model_name_is_not_markup():
+    report = sketch()
+    model = replace(report.models[0], model="[red]x\x1b[0m\r\n\u202e")
+    text = render_usage(replace(report, models=(model,)), width=84)
+    assert "openrouter/[red]x " in text.plain
+    assert "\x1b" not in text.plain and "\u202e" not in text.plain
+    assert not any(span.style == "red" for span in text.spans)
