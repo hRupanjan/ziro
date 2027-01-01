@@ -517,6 +517,7 @@ async def test_key_hint_back_click_never_submits_the_key() -> None:
 @pytest.mark.parametrize(("typed", "keys", "expected"), [
     ("gpt", ["down", "enter"], "gpt-5"),
     ("gpt-5", ["enter"], "gpt-5"),
+    ("gpt-5", ["down", "enter"], "gpt-5"),
     ("custom", ["enter"], "custom"),
     ("gpt", ["ctrl+y"], "gpt"),
 ])
@@ -530,15 +531,37 @@ async def test_picker_enter(signing_in: bool, typed: str, keys: list[str], expec
         assert result == [expected]
 
 
-async def test_ollama_picker_requires_an_installed_model() -> None:
+@pytest.mark.parametrize("signing_in", [False, True])
+async def test_ollama_picker_requires_an_installed_model(signing_in: bool) -> None:
     app = App[None]()
     result: list[str | None] = []
     async with app.run_test() as pilot:
-        await app.push_screen(ModelPickerModal(provider="ollama", models=["qwen"], notes={}, login=True), result.append)
+        modal = ModelPickerModal(provider="ollama", models=["qwen"], notes={} if signing_in else None, login=signing_in)
+        await app.push_screen(modal, result.append)
         await pilot.press(*"unknown", "ctrl+y", "enter")
         assert result == []
         await pilot.press("ctrl+u", *"qw", "enter")
         assert result == ["qwen"]
+
+
+async def test_ollama_setup_escape_keeps_the_address_and_returns_to_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.core.ui_prefs import setup_pending
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = {"models": [{"name": "qwen"}]} if request.url.path == "/api/tags" else {"capabilities": ["completion"]}
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(httpx.AsyncClient, "_transport_for_url", lambda *_: httpx.MockTransport(answer))
+    app = Host(ProviderListScreen(mode="setup", start="ollama"))
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: isinstance(app.screen, OllamaScreen))
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, ModelPickerModal))
+        await pilot.press("escape")
+        await app.workers.wait_for_complete()
+        assert app.screen is app.providers and "Connected" in app.export_screenshot()
+        assert provider_ready("ollama") and setup_pending()
+        await pilot.press("escape")
 
 
 async def test_setup_sign_out_reloads_the_list() -> None:
@@ -556,7 +579,7 @@ async def test_setup_sign_out_reloads_the_list() -> None:
         await app.workers.wait_for_complete()
         assert app.screen is app.providers and not app.results
         assert not provider_ready("openai") and "Connected" not in app.export_screenshot()
-        assert "Esc quits" in app.screen.query_one(".login-hint", Static).content
+        assert "Esc quits" in str(app.screen.query_one(".login-hint", Static).content)
         await pilot.press("escape")
         assert app.results == [None]
 

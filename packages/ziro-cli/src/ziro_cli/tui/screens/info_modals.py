@@ -386,14 +386,21 @@ class ModelPickerModal(ModalScreen[str | None]):
         self._current = current
         self._provider = provider
         self._all_models = list(dict.fromkeys(models)) if models is not None else None
-        self._notes = notes
+        self._notes = notes or {}
         self._login = login
+        self._installed_only = False
+        if provider == "ollama":
+            from ziro.llm.custom import CustomCapabilities
+            from ziro.llm.registry import get_provider
+
+            # An older user-defined entry may also be called "ollama".
+            self._installed_only = not isinstance(get_provider(provider).capabilities, CustomCapabilities)
 
     def compose(self) -> ComposeResult:
         with Vertical(id="model-box"):
             title = f"Model · {self._provider}" if self._login else f"Model · current: {self._current or 'env default'}"
             yield Static(title, markup=False, id="model-title")
-            yield FilterInput(placeholder="Filter installed models" if self._notes is not None
+            yield FilterInput(placeholder="Filter installed models" if self._installed_only
                               else "Filter, or type a custom model id", id="model-filter",
                               classes="login-filter" if self._login else "")
             yield OptionList(id="model-list", markup=False)
@@ -414,7 +421,7 @@ class ModelPickerModal(ModalScreen[str | None]):
             models = list_models(self._provider)
         except Exception:  # an offline catalog still allows a typed model
             models = []
-        if self._login and self._current:
+        if self._login and self._current and not self._installed_only:
             models = [self._current, *models]
         return [model for model in dict.fromkeys(models) if usable_model(model)]
 
@@ -434,13 +441,13 @@ class ModelPickerModal(ModalScreen[str | None]):
         shown = [model for model in self._all_models if needle in model.lower()][:200]
         if value in self._all_models and value not in shown:
             shown[-1] = value
-        ol.add_options(Option(m + (self._notes or {}).get(m, ""), id=m) for m in shown)
+        ol.add_options(Option(m + self._notes.get(m, ""), id=m) for m in shown)
         hint = "↑↓ pick · Enter apply · Esc cancel"
         if shown:
             preferred = value if value in shown else self._current
             ol.highlighted = shown.index(preferred) if preferred in shown else 0
             ol.scroll_to_highlight()
-            if value and value not in shown and self._notes is None:
+            if value and value not in shown and not self._installed_only:
                 hint += " · Ctrl+Y use typed id"
         self.query_one("#model-hint", Static).update(hint)
 
@@ -461,7 +468,7 @@ class ModelPickerModal(ModalScreen[str | None]):
         from ziro_cli.onboarding.login import usable_model
 
         value = self.query_one(Input).value.strip()
-        if self._notes is None and usable_model(value):
+        if not self._installed_only and usable_model(value):
             self.dismiss(value)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
