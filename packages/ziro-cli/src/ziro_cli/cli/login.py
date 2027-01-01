@@ -23,8 +23,8 @@ from ziro.llm.catalog_models import ollama_load, ollama_root, ollama_running_con
 from ziro.llm.custom import entry_model, linked_entry, load_custom_providers, provider_ready
 from ziro.state.env_store import default_provider, provider_env
 from ziro_cli.onboarding.login import (
-    GROUP_TITLES, CheckResult, ProviderRow, SignInError, address_warning, blocked, check_sign_in, clean_key,
-    offered_key, ollama_address, plan_sign_out, provider_name, provider_rows, save_default_pair, save_own_key,
+    GO_NOTE, GROUP_TITLES, CheckResult, ProviderRow, SignInError, address_warning, blocked, check_sign_in, clean_key,
+    offered_key, ollama_address, ollama_window_note, plan_sign_out, provider_name, provider_rows, save_default_pair, save_own_key,
     save_own_provider, save_sign_in, sign_out, usable_model,
 )
 from ziro_cli.secrets_store import plaintext_key_notice, sign_in_blocker, stored_login
@@ -33,9 +33,7 @@ Ask = Callable[[str, bool], str]  # prompt, hidden; raises EOFError to cancel
 Say = Callable[[str], None]
 
 _SHOWN = 20  # models on the screen at once
-_WINDOW = 64_000  # the context ziro needs to work well
 _SAVE_ANYWAY = " Enter again saves the key without a check."
-_GO_NOTE = "The key must come from a workspace with OpenCode Go. The check cannot tell."
 NO_KEY_ARGUMENT = "A key is never typed on the command line. Ziro asks for it."
 
 
@@ -145,7 +143,7 @@ def _get_key(
     there = offered_key(entry) if offer or use_exported else None
     say(f"Make a key: {entry.key_url}")
     if entry.id == "opencode-go":
-        say(_GO_NOTE)
+        say(GO_NOTE)
     enter = f"Enter = use the {there} {entry.key_env}, " if there else ""
     question = f"Paste the {entry.name} key (input hidden) [{enter}b = back]: "
     value, keep, unchecked = "", False, False
@@ -228,9 +226,8 @@ def _ollama(
             length = ollama_running_context(root, picked) if ollama_load(root, picked) else None
         except KeyboardInterrupt:
             say("Skipped.")
-    if length and length < _WINDOW:
-        say(f"Ollama gives this model {length} tokens. Ziro needs about {_WINDOW} to work well. In the Ollama app, "
-            f"raise the context length in Settings. Or start Ollama with `OLLAMA_CONTEXT_LENGTH={_WINDOW} ollama serve`.")
+    if warning := ollama_window_note(length):
+        say(warning)
     save_sign_in(entry, key=None, base_url=root, models=[picked], context_length=length)
     return entry.id, picked
 

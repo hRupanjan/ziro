@@ -14,6 +14,7 @@ clean turn boundary a running turn needs.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from textual import on
@@ -21,7 +22,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.events import Click
+from textual.events import Click, Key, Paste
 from textual.screen import ModalScreen
 from textual.widgets import Button, Collapsible, Input, OptionList, Static
 from textual.widgets.option_list import Option
@@ -342,76 +343,105 @@ class CodeModal(ModalScreen[None]):
         self.call_after_refresh(chosen.scroll_visible, top=True, animate=False)
 
 
-class ModelPickerModal(ModalScreen[str | None]):
-    """/model (no arg): filter-as-you-type over the OpenRouter catalog.
+class FilterInput(Input):
+    """Keep focus in the filter while moving the highlight in its list."""
 
-    ``list_model_ids`` is disk-cached and torch-free, but imported
-    function-locally (in ``on_mount``, not module scope) to keep the catalog
-    read off this module's import path. Enter on a highlighted row OR
-    free-text Enter both dismiss with the chosen model id; Esc cancels
-    (dismisses ``None``). The caller decides how to apply the pick (see the
-    module docstring)."""
+    def on_key(self, event: Key) -> None:
+        if event.key in ("up", "down"):
+            event.stop()
+            options = self.screen.query_one(OptionList)
+            if event.key == "up":
+                options.action_cursor_up()
+            else:
+                options.action_cursor_down()
+
+    def on_paste(self, event: Paste) -> None:
+        if self.has_class("login-filter"):
+            event.stop()
+            event.prevent_default()
+
+    def action_paste(self) -> None:
+        if not self.has_class("login-filter"):
+            super().action_paste()
+
+
+class ModelPickerModal(ModalScreen[str | None]):
+    """Filter the provider's list or enter a model id. Ollama requires an installed model."""
 
     BINDINGS = [("escape", "dismiss", "Cancel")]
-
     DEFAULT_CSS = """
     ModelPickerModal { align: center middle; }
-    #model-box { width: 70; max-width: 96%; height: auto; padding: 1 3;
-                 border: round $primary; background: $surface; }
-    #model-list { max-height: 14; margin: 1 0; }
+    ModelPickerModal #model-box { width: 70; max-width: 96%; height: auto; max-height: 100%;
+        padding: 1 2; border: round $primary; background: $surface; }
+    ModelPickerModal #model-list { height: auto; max-height: 50vh; min-height: 2; margin: 0; }
     """
 
-    def __init__(self, current: str | None = None, provider: str | None = None) -> None:
+    def __init__(self, current: str | None = None, provider: str | None = None, *,
+                 models: list[str] | None = None, notes: dict[str, str] | None = None,
+                 login: bool = False) -> None:
         super().__init__()
         self._current = current
         self._provider = provider
-        self._all_models: list[str] = []
+        self._all_models = models
+        self._notes = notes
+        self._login = login
 
     def compose(self) -> ComposeResult:
         with Vertical(id="model-box"):
-            yield Static(
-                f"Model  ·  current: {self._current or 'env default'}",
-                id="model-title", classes="modal-title",
-            )
-            yield Input(
-                placeholder="filter, or type a custom model id (Enter to pick)",
-                id="model-filter",
-            )
-            # markup=False: model ids come from the OpenRouter catalog (external
-            # data), not code-authored markup — render literally.
+            yield Static(f"Model · {self._provider or 'current provider'}", markup=False,
+                         id="model-title", classes="modal-title")
+            yield FilterInput(placeholder="Filter installed models" if self._notes is not None
+                              else "Filter, or type a custom model id", id="model-filter",
+                              classes="login-filter" if self._login else "")
             yield OptionList(id="model-list", markup=False)
-            yield Static("↑↓ pick · Enter apply · Esc cancel", classes="modal-hint")
+            yield Static("Loading models…", id="model-hint", classes="modal-hint")
 
     def on_mount(self) -> None:
+        self.query_one(Input).focus()
+        if self._all_models is None:
+            self.run_worker(self._load())
+        else:
+            self._refresh_options("")
+
+    async def _load(self) -> None:
         from ziro.llm.capabilities import list_models
 
         try:
-            self._all_models = list_models(self._provider)
-        except Exception:  # noqa: BLE001 — offline/uncached catalog → empty list
+            self._all_models = await asyncio.to_thread(list_models, self._provider)
+        except Exception:  # an offline catalog still allows a typed model
             self._all_models = []
-        self._refresh_options("")
-        self.query_one("#model-filter", Input).focus()
+        if self.is_current:
+            self._refresh_options(self.query_one(Input).value)
 
     def _refresh_options(self, filt: str) -> None:
-        ol = self.query_one("#model-list", OptionList)
+        from ziro_cli.onboarding.login import usable_model
+
+        if self._all_models is None:
+            return
+        ol = self.query_one(OptionList)
         ol.clear_options()
+        models = self._all_models
+        if self._current and self._notes is None:
+            models = [self._current, *models]
         needle = filt.strip().lower()
-        shown = (
-            [m for m in self._all_models if needle in m.lower()]
-            if needle else self._all_models
-        )
-        for m in shown[:200]:
-            ol.add_option(Option(m, id=m))
+        shown = list(dict.fromkeys(m for m in models if needle in m.lower() and usable_model(m)))
+        ol.add_options(Option(m + (self._notes or {}).get(m, ""), id=m) for m in shown[:200])
+        if shown:
+            ol.highlighted = shown[:200].index(self._current) if self._current in shown[:200] else 0
+            ol.scroll_to_highlight()
+        self.query_one("#model-hint", Static).update("↑↓ pick · Enter apply · Esc cancel")
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "model-filter":
-            self._refresh_options(event.value)
+        self._refresh_options(event.value)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id != "model-filter":
-            return
+        from ziro_cli.onboarding.login import usable_model
+
         value = event.value.strip()
-        if value:
+        ol = self.query_one(OptionList)
+        if ol.highlighted is not None and (not value or self._notes is not None or self._login):
+            ol.action_select()
+        elif self._notes is None and usable_model(value):
             self.dismiss(value)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:

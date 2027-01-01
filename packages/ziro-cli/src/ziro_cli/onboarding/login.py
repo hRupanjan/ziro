@@ -35,6 +35,8 @@ from ziro_cli.secrets_store import (
 
 _CHECK_TIMEOUT_S = 8.0
 _TOP_UP = {"deepseek": "https://platform.deepseek.com/top_up"}
+_WINDOW = 64_000  # the context ziro needs to work well
+GO_NOTE = "The key must come from a workspace with OpenCode Go. The check cannot tell."
 ODD_KEY = "That does not look like a key: it is empty, or has a space or an unusual character in it. Copy it again."
 
 GROUP_TITLES: dict[str, str] = {
@@ -203,6 +205,13 @@ def ollama_address(text: str) -> str:
         raise ValueError(f"{_ADDRESS_FORM}, without a user name or password.")
     path = url.path.rstrip("/").removesuffix("/v1").removesuffix("/api").rstrip("/")
     return f"{url.scheme}://{url.netloc}{path}"
+
+
+def ollama_window_note(length: int | None) -> str:
+    if length and length < _WINDOW:
+        return (f"Ollama gives this model {length} tokens. Ziro needs about {_WINDOW} to work well. In the Ollama app, "
+                f"raise the context length in Settings. Or start Ollama with `OLLAMA_CONTEXT_LENGTH={_WINDOW} ollama serve`.")
+    return ""
 
 
 def address_warning(base_url: str) -> str:
