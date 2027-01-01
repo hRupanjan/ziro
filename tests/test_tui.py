@@ -4846,7 +4846,12 @@ async def test_script_prompt_shows_a_call_after_character_120():
         shown = box.query_one("Static")
         assert str(shown.render()) == code
         assert "far below" not in str(app.screen.query_one("#detail").render())
-        assert all(app.screen.region.contains_region(app.screen.query_one(b).region) for b in ("#opt-allow", "#opt-deny"))
+        buttons = [app.screen.query_one(b) for b in ("#opt-allow", "#opt-deny")]
+        for _ in range(100):  # on a loaded machine the layout settles a refresh later
+            if all(app.screen.region.contains_region(b.region) for b in buttons):
+                break
+            await pilot.pause(0.02)
+        assert all(app.screen.region.contains_region(b.region) for b in buttons)
         await pilot.press("up")
         assert app.focused is box
         await pilot.press("end")
