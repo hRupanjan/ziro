@@ -2127,7 +2127,7 @@ soft F47.
 
 ### F61: Provider Login
 
-**Full specification: [#331](https://github.com/hRupanjan/ziro/issues/331).** Choose a provider from a list, sign in, pick a model. Replaces the generic settings page for credentials, and the dummy key that local servers such as Ollama need.
+**Built and in review.** [#331](https://github.com/hRupanjan/ziro/issues/331) adds one provider list to setup, `/login` and `ziro login`. Choose a provider and a model, switch accounts with separate homes, or use Ollama without a key. Live checks for DeepSeek, OpenCode and Ollama are still pending.
 
 ---
 

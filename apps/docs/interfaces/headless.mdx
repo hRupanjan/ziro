@@ -13,8 +13,8 @@ ziro -p "List the open TODOs" --json   # one JSON line
 
 Errors and notices go to stderr, so stdout only ever holds the answer.
 
-Run `ziro` or `ziro setup` once before: a headless run needs a user and an API key, and never
-opens a wizard or a list.
+[Connect a provider or export a key](/guides/providers#headless-runs-and-ci) before you run
+`ziro -p`. It uses `--user` or your last user and never opens setup.
 
 ## Nobody is there to say yes
 
@@ -84,7 +84,7 @@ Notices also go to stderr as `[ziro] <notice>`.
 | Code | Meaning |
 | --- | --- |
 | 0 | The turn finished. A denied approval or a guardrail refusal counts as finished |
-| 1 | Error: no user or key, an output style that is not there, the chat is busy in another process, or the run failed |
+| 1 | Missing user, provider connection or output style. The chat may also be busy or the run may have failed |
 | 2 | Wrong command line, such as an unknown flag or a bad `--plugin-dir` |
 | 3 | The turn hit its step limit. Run the same `--thread` again with `continue` |
 

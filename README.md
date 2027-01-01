@@ -57,10 +57,9 @@ environment you like? `pip install ziro` works too.
 ziro
 ```
 
-With no arguments, `ziro` walks you through setup in the TUI: an API-key wizard
-(get one at [openrouter.ai/keys](https://openrouter.ai/keys)), then optional
-model / theme / advanced sections, then user, thread, and agent pickers, then
-straight into chat. Re-run it any time with `ziro setup`.
+On first run, choose a provider and a model. Paste an API key at the hidden
+prompt, or choose Ollama and confirm its address. Run `ziro setup` to repeat setup.
+In a chat, use `/login` to [connect or switch providers](https://docs.ziro-agent.com/guides/providers).
 
 ```bash
 ziro --user alice                          # skip the user picker
@@ -205,18 +204,17 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 
 ### API keys are stored encrypted
 
-The setup wizard, `ziro login` and `/settings` store provider API keys (`OPENROUTER_API_KEY`,
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `<LABEL>_API_KEY` for a custom
-provider) in `secrets.enc` in your ziro home (`~/.ziro`, or `$ZIRO_HOME`), not
-in `.env`. The file is AES-GCM encrypted; its key lives in your OS credential
-store (macOS Keychain, Windows Credential Manager, Secret Service on Linux).
+Ziro saves provider keys in `secrets.enc` in your Ziro home (`~/.ziro`, or
+`$ZIRO_HOME`). It encrypts the file with AES-GCM and keeps the encryption key
+in your OS credential store (macOS Keychain, Windows Credential Manager or
+Secret Service on Linux).
 Keys are read when a client is built and never put in the process environment,
 so MCP servers and shell commands do not inherit them. Other values in `.env`,
 including API keys ziro does not use itself (such as one an MCP server reads),
 stay where they are.
 
 ```bash
-ziro login                            # pick a provider, paste its key, pick a model
+ziro login                            # connect a provider and pick a model
 ziro logout openrouter                # delete the saved key
 ziro secrets set OPENROUTER_API_KEY   # hidden prompt, or piped on stdin
 ziro secrets list                     # names only, never values
@@ -227,9 +225,10 @@ ziro secrets migrate                  # move provider keys out of an existing ~/
 On a machine with no credential store (CI, containers, headless Linux), a key
 you save is written to `.env` in plaintext as before, and ziro warns at start
 with the fix: set `ZIRO_SECRETS_KEY` to the output of `ziro secrets keygen` in
-the environment ziro runs in, then run `ziro secrets migrate`. A provider key
-stored in this home is used before one exported as an environment variable;
-`ziro logout <provider>` goes back to the exported one. ziro never passes
+the environment ziro runs in, then run `ziro secrets migrate`. A saved provider
+login now takes priority over an exported key, including in CI. See
+[which key Ziro uses](https://docs.ziro-agent.com/guides/providers#which-key-does-ziro-use)
+before switching accounts. ziro never passes
 `ZIRO_SECRETS_KEY` on to child processes, and neither it nor
 `ZIRO_SECRET_STORES` can be set from a `.env` file.
 
@@ -311,8 +310,9 @@ is what keeps agent commands away from the credential store.
 | `OPENROUTER_API_KEY` | Yes* | LLM access via OpenRouter (*only when the active provider is `openrouter`) |
 | `OPENROUTER_MODEL` | No | Model override (default: `google/gemini-2.5-flash-lite`) |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | No | Key for the `anthropic` / `openai` provider (with `ANTHROPIC_MODEL` / `OPENAI_MODEL`) |
+| `DEEPSEEK_API_KEY` / `OPENCODE_API_KEY` | No | Key for DeepSeek or for OpenCode Zen and Go. Connect the provider with `ziro login` first |
 | `<LABEL>_API_KEY` | No | Key for a custom provider named `<label>` in `custom_providers.json` under your home (`~/.ziro`, or `$ZIRO_HOME` when set) |
-| `ZIRO_LLM_PROVIDER` | No | Global default provider when an agent pins no `provider:` (default: the first of OpenRouter, Anthropic and OpenAI that has a key) |
+| `ZIRO_LLM_PROVIDER` | No | Default provider when an agent has no `provider:`. Set it by choosing a model in `ziro login` |
 | `OPENROUTER_PROVIDER` | No | OpenRouter host routing, a JSON object sent as the request's `provider` field (e.g. `{"ignore": ["Cohere"]}`) |
 | `ZIRO_TIME_BUDGET` | No | Seconds this run may take. When set, every model call ends with a "time left" note, and a "finish now" one in the last 20%. A subagent counts down its own window instead: how long its parent waits for it (`subagents.timeout_s`), capped by the run's time left. For harnesses that kill the run at a deadline; unset in normal use |
 | `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables) |
@@ -344,7 +344,7 @@ Typed into a running session and dispatched before the LLM.
 | `/new` (Ctrl+N) | Start a fresh thread |
 | `/model [id\|info]` | Switch the model, rebuilding the LLM; `info` shows its capabilities |
 | `/login [provider]` (`/connect`), `/logout [provider]` | Sign in, switch providers or sign out in full-screen or plain chat |
-| `/settings` | Edit API key, model, theme, Langfuse, and database |
+| `/settings` | Manage providers, models, theme, Langfuse, and database |
 | `/think <high\|medium\|low\|off>` | Set reasoning effort live |
 | `/memory` | Show and manage project memory |
 | `/scratch` | Show the per-thread scratchpad |

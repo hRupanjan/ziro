@@ -2,8 +2,17 @@
 
 ## Provider and model
 
-The three built-in providers are `openrouter`, `anthropic` and `openai`. A provider and its model are one
-pair: the id `google/gemini-3.5-flash` means something to OpenRouter and nothing to Anthropic.
+Ask the user to run `ziro login` or type `/login` in chat, then pick a provider and model.
+The chat command changes this chat and the default for new chats. `/logout` signs out.
+Never ask the user to paste a key into chat.
+
+- `openrouter`, `anthropic` and `openai` also work with an exported key alone.
+- For `deepseek`, `opencode-zen` and `opencode-go`, connect in each home. With an exported key,
+  use `ziro login <provider> --use-exported`. Zen and Go share `OPENCODE_API_KEY`.
+- For `ollama`, confirm the server address and choose an installed model with tools. Neither
+  the chat nor its subagents need a key.
+
+Keep the provider and model together when setting an agent's default.
 
 ```bash
 ziro agents set-provider researcher openrouter
@@ -21,9 +30,10 @@ meta:
   reasoning_effort: "off"
 ```
 
-Without `provider`, Ziro uses `ZIRO_LLM_PROVIDER`, else the first of `openrouter`, `anthropic`, `openai` that has
-a key. Without `model`, it uses `<PROVIDER>_MODEL`. `/model` lists the ids a provider offers and changes it for
-the chat, `/model info` shows what is in use. Check an id there: the doctor cannot.
+Without `provider`, Ziro uses `ZIRO_LLM_PROVIDER`. If unset, it tries `openrouter`, `anthropic` and
+`openai` in order, then the first connected entry with a model in this home's `custom_providers.json`.
+For an entry, `<PROVIDER>_MODEL` takes priority over its first listed model. Use `/model` to pick a
+model for this chat and `/model info` to check it. The doctor cannot check a model id.
 `reasoning_effort` is `high`, `medium`, `low`, `xhigh`, `max` or `"off"` (with quotes).
 
 **Tiers.** Instead of an id, a setting can say what kind of model it needs: `${PLANNING_MODEL}`,
@@ -61,8 +71,9 @@ subagents:
         model: ["${FAST_EXECUTION_MODEL}"]
 ```
 
-**Your own endpoint** (vLLM, a gateway, a local server): run `ziro setup` or `/settings` and add a custom
-provider. It is saved in `~/.ziro/custom_providers.json`:
+**Your own endpoint** (vLLM, a gateway, a local server). Choose **Something else** in `/login`.
+If the server needs no key, enter a placeholder such as `unused`. The form saves the entry in
+`~/.ziro/custom_providers.json`.
 
 ```json
 {

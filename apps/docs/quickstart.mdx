@@ -1,22 +1,21 @@
 ---
 title: "Quickstart"
-description: "Install Ziro, give it one model key, and ask it something."
+description: "Install Ziro, connect a provider, and ask it something."
 icon: "/icons/quickstart.svg"
 keywords: ["quickstart", "getting started", "setup wizard", "first run", "chat"]
 ---
 
 import { StepsPicture } from "/snippets/pictures.jsx";
 
-You need Python 3.11.9 to 3.14
-and a key from OpenRouter, Anthropic, OpenAI or your own endpoint. An
-[OpenRouter key](https://openrouter.ai/keys) opens most models with one key.
+You need Python 3.11.9 to 3.14 and access to a model. Use a
+[provider key](/guides/providers#key-pages) or run [Ollama](/guides/providers#ollama) locally without a key.
 
 <Visibility for="humans">
   <StepsPicture />
 </Visibility>
 
 <Visibility for="agents">
-  Picture: three steps in a row. Install, add a key, ask.
+  Install Ziro, connect a provider and ask your first question.
 </Visibility>
 
 <Steps>
@@ -52,36 +51,26 @@ and a key from OpenRouter, Anthropic, OpenAI or your own endpoint. An
     </Accordion>
   </Step>
 
-  <Step title="Add your key">
+  <Step title="Connect a provider">
     ```bash
     ziro
     ```
 
-    The first run opens a short setup. Only the key is required, and Ziro checks it before
-    it saves it. After that, <kbd>Ctrl</kbd>+<kbd>A</kbd> skips the rest.
+    1. Choose a provider. Type a few letters to find it.
+    2. Paste your key at the hidden prompt and press <kbd>Enter</kbd>. For Ollama, confirm
+       the server address instead.
+    3. Pick a model. Finish setup to save it as the default for new chats.
 
-    <Accordion title="Every setup question, and where the answers go">
-      | Section | What it asks for | Required |
-      |---|---|---|
-      | Provider | OpenRouter, Anthropic, OpenAI, or a custom endpoint you add here | No |
-      | API key | Your key for that provider | Yes |
-      | Model | The default model, from the provider's live list | No |
-      | Theme | `ziro` (the default), `carbon`, `nord` or `gruvbox` | No |
-      | Advanced | Langfuse keys and `DATABASE_URL` | No |
-
-      <kbd>Esc</kbd> skips an optional section, <kbd>Ctrl</kbd>+<kbd>B</kbd> goes back.
-
-      Your key goes to an encrypted store, the other settings to `~/.ziro/.env`. See
-      [API keys](/guides/configuration#api-keys). `ziro setup` opens the same screen again
-      with your answers filled in.
+    <Accordion title="What if setup skips the provider list?">
+      Ziro can already use your default provider. Run `ziro setup` to repeat setup, or
+      type `/login` in a chat to [switch providers](/guides/providers#switch-providers).
     </Accordion>
 
-    <Accordion title="When setup does not open, and which provider is used">
-      Setup opens only when Ziro finds no key. If `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`
-      or `OPENAI_API_KEY` is already in your environment, the first run goes straight on.
-
-      One key is enough for every built-in agent. `ZIRO_LLM_PROVIDER` chooses the provider.
-      Without it, Ziro uses the first of OpenRouter, Anthropic and OpenAI that has a key.
+    <Accordion title="Where do my answers go?">
+      Ziro saves the [login](/guides/configuration#api-keys) as soon as the check passes.
+      In full-screen setup, you can then choose a theme and set Langfuse keys or a database
+      URL under **Advanced**. Ziro saves your default provider and model in `~/.ziro/.env`
+      when you finish.
     </Accordion>
   </Step>
 

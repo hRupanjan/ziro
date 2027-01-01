@@ -150,7 +150,7 @@ Anything else you type during a turn waits and is sent when the turn ends.
 | --- | --- |
 | `/login [provider]` or `/connect [provider]` | Sign in and pick a model for this chat and new chats |
 | `/logout [provider]` | Sign out of a provider. In full-screen chat, press Enter twice to confirm |
-| `/settings` | Edit provider, API key, models, Langfuse keys, database URL and theme |
+| `/settings` | Manage [providers](/guides/providers), models, Langfuse keys, database URL and theme |
 | `/secrets [set NAME \| delete NAME]` | List secret names, or set or delete one. Values are never shown |
 | `/model [id\|info]` | Choose a model, switch by id, or show what the model can do |
 | `/think <high\|medium\|low\|off\|xhigh\|max>` | Set how much the model thinks |
@@ -249,6 +249,7 @@ To add a file to your message, type `@path`. See [File references](/interfaces/f
   In the terminal UI:
 
   ```text
+  /login  /connect  /logout
   /help  /settings  /user  /agent  /model  /mode  /thread  /new
   /side  /steer  /queue  /stop  /quit  /tasks  /usage
   /mcp  /lsp  /skills  /capability  /voice  /sidebar

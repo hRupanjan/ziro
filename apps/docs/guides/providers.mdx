@@ -1,51 +1,180 @@
 ---
 title: "Providers and models"
-description: "Use any model you have a key for, and give hard work and simple work different models."
+description: "Connect a provider, switch models, or run Ollama without a key."
 icon: "/icons/any-model.svg"
-keywords: ["provider", "model", "openrouter", "anthropic", "openai", "custom provider", "model tiers"]
+keywords: ["provider", "model", "login", "logout", "openrouter", "anthropic", "openai", "deepseek", "opencode", "ollama", "custom provider", "model tiers"]
 ---
 
 import { TiersPicture } from "/snippets/pictures.jsx";
 
-<Visibility for="humans">
-  <TiersPicture />
-</Visibility>
+## Connect a provider
 
-<Visibility for="agents">
-  Picture: an agent names a tier, not a model. The planning tier gets the provider's strongest model,
-  execution its everyday model, fast execution its small one.
-</Visibility>
+Run `ziro`. If your default provider is not connected, setup opens the provider list.
+You can also open it at any time from a chat or the terminal.
 
-You need a key for one of these. `ziro setup` asks for it and stores it encrypted.
+<Tabs>
+  <Tab title="Full-screen chat">
+    1. Type `/login`. Start typing a provider's name to filter the list. Press <kbd>Enter</kbd>.
+    2. Open the key page with <kbd>o</kbd>. Paste the key in the hidden field and press
+       <kbd>Enter</kbd>. For [Ollama](#ollama), confirm the address instead.
+    3. Choose a model. In first-run setup, finish the theme and advanced steps to save your defaults.
+  </Tab>
+  <Tab title="Plain chat">
+    In `ziro --no-tui`, type `/login`. Enter a number or a provider name. Paste the key at the
+    hidden prompt, or confirm the Ollama address. Pick a model by number or name. Type `b` to go back.
+  </Tab>
+  <Tab title="Terminal">
+    Run `ziro login` for the numbered list, or go straight to a provider.
 
-| Provider | API key | Default model |
-| --- | --- | --- |
-| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` |
-| `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` |
-| `openai` | `OPENAI_API_KEY` | `OPENAI_MODEL` |
+    ```bash
+    ziro login deepseek
+    ```
 
-Any other service that speaks the OpenAI or Anthropic format works as a
-[custom provider](#custom-providers).
+    Over SSH, open the printed key page on another computer. Paste the key at the hidden prompt
+    and pick a model. Your choice sets the default for new chats.
+  </Tab>
+</Tabs>
+
+If Ziro offers a saved or exported key, press <kbd>Enter</kbd> with the field empty to use it.
+
+In either chat, `/connect` also opens the list. In `/settings`, choose **Providers** in full-screen
+chat or option **1** in plain chat. For a service outside the list, choose
+[Something else](#custom-providers).
+
+### Key pages
+
+| Provider | Name for `ziro login` | Key page | Environment variable |
+| --- | --- | --- | --- |
+| OpenRouter | `openrouter` | [OpenRouter keys](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` |
+| Anthropic | `anthropic` | [Claude API keys](https://platform.claude.com/keys/api-keys) | `ANTHROPIC_API_KEY` |
+| OpenAI | `openai` | [OpenAI API keys](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` |
+| DeepSeek | `deepseek` | [DeepSeek API keys](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` |
+| OpenCode Zen | `opencode-zen` | [OpenCode Console](https://opencode.ai/console) | `OPENCODE_API_KEY` |
+| OpenCode Go | `opencode-go` | [OpenCode Console](https://opencode.ai/console) | `OPENCODE_API_KEY` |
+| [Ollama](#ollama) | `ollama` | No key | None |
+
+Zen and Go share one key. For Go, make the key in a workspace with Go. The key check cannot
+tell whether the workspace has a subscription.
+
+<Accordion title="What happens when Ziro checks a key?">
+  Ziro checks the key with the provider before saving it. If the provider refuses it (401 or 403),
+  copy it again from the key page. Ziro leaves the saved key alone. If DeepSeek accepts the key but
+  reports no balance, Ziro saves it and shows where to [top up](https://platform.deepseek.com/top_up).
+
+  If the provider is unreachable, busy (429) or returns a server error, press <kbd>Enter</kbd>
+  again to save without a check. A script stops with an error instead.
+
+  Leaving the model picker keeps the login you just saved. To finish later, open
+  `/login` and choose **Use it**. Pick a model before using Zen, Go or Ollama for subagents.
+</Accordion>
+
+## Ollama
+
+Start Ollama. Run `ziro login ollama` or type `/login ollama` in chat. Accept
+`http://127.0.0.1:11434` for this computer. For another computer, enter its server address.
+Use HTTPS to keep the chat encrypted in transit.
+
+Pick an installed chat model. If the list is empty, run `ollama pull <model>` and try again.
+For [subagents](#subagent-routes), pick a model that supports tools. Ziro puts models marked
+**(no tools)** last. Neither the chat nor its subagents need an Ollama key.
+
+Ziro may load the model to check how many tokens it can use at once. If the context length is
+below 64,000 tokens, you can continue, but the instructions and chat may not fit. Raise the
+context length in Ollama's **Settings**, or start the server with this command.
+
+```bash
+OLLAMA_CONTEXT_LENGTH=64000 ollama serve
+```
+
+## Switch providers
+
+Type `/login`. Under **Connected**, choose a provider, then **Use it**. Pick a model.
+
+Your choice changes **this chat and the default for new chats**. A running turn finishes first.
+Another open chat stays on its provider. When you resume a chat, it keeps any provider and model
+you chose for it. Chats without their own choice follow the default.
+
+To replace a saved key, choose **New key**. If you only have an exported key for OpenRouter,
+Anthropic or OpenAI, choose **Sign in with a key**. For Ollama, choose **Change the address**.
+
+## Sign out
+
+Type `/logout`, choose a provider and confirm. In full-screen chat, press <kbd>Enter</kbd>
+twice to confirm. In a terminal, run `ziro logout` or name the provider.
+
+```bash
+ziro logout deepseek
+```
+
+Ziro deletes the key it saved in this home. To revoke the key, delete it on the provider's
+[key page](#key-pages). If you connected both Zen and Go, signing out of either disconnects both.
+
+If the chat loses its connection, it waits. Ziro keeps your history and any text you tried to
+send. No provider gets that message. Type `/login deepseek` to reconnect or `/login` to switch.
+
+## Which key does Ziro use?
+
+<Warning>
+  **A login saved in this Ziro home now wins over an exported provider key.** Older versions
+  used the exported key first. This change also affects scripts and CI.
+</Warning>
+
+Run `ziro config doctor` to find keys that a saved login overrides. Ziro checks its configured
+secret stores, then this home's `.env`, then the environment and a trusted project's `.env`.
+If Ziro cannot read a saved login, it can fall back to an exported key and warn you.
+See [how Ziro stores keys](/guides/configuration#api-keys).
+
+Signing out leaves your shell's variables alone. What happens next depends on the provider.
+
+- **OpenRouter, Anthropic and OpenAI** count as connected with just an exported key. If you
+  delete the saved login, the chat can continue with the exported key. If that is the only
+  key, unset it in your shell before starting Ziro again to disconnect.
+- **DeepSeek, Zen and Go** also need a connection in this home. Signing out removes it.
+  After `ziro logout deepseek`, Ziro ignores an exported `DEEPSEEK_API_KEY` until you run
+  `ziro login deepseek --use-exported`. Ziro checks the key without copying it.
+
+### Two accounts
+
+Use one [home](/installation#where-state-lives) per account. Enter a different key at each prompt.
+
+```bash
+ziro login deepseek
+ziro --home work login deepseek
+```
+
+Start the first chat with `ziro` and the second with `ziro --home work`. Each home keeps its
+own logins and defaults. Both see keys exported in the shell.
+
+### Headless runs and CI
+
+Have your CI system export the [key variable](#key-pages) as a secret. Use a home with no saved
+login for that provider. With `OPENAI_API_KEY` set, you can run a turn directly.
+
+```bash
+ZIRO_LLM_PROVIDER=openai ziro --user ci -p "Summarize README.md"
+```
+
+With `DEEPSEEK_API_KEY` set, connect once in the job's home before the first turn.
+
+```bash
+ziro login deepseek --use-exported --model deepseek-flash
+ziro --user ci -p "Summarize README.md"
+```
+
+Without a terminal, give `ziro login` the provider and `--model`. Only DeepSeek has a suggested
+model (`deepseek-flash`), so you can omit `--model` there. To save a key from a secret manager,
+pipe it to standard input. Never pass a key as an argument. See the [CLI reference](/reference/cli).
+
+<Accordion title="Going back to an older version of Ziro">
+  Older versions can read the entries in `custom_providers.json`. They need a placeholder
+  `OLLAMA_API_KEY` for Ollama. For Zen, supply the Console key as `OPENCODE_ZEN_API_KEY`.
+  For Go, use `OPENCODE_GO_API_KEY`.
+</Accordion>
 
 ## Change the model
 
-| Where | How | Counts for |
-| --- | --- | --- |
-| In a chat | `/model` | This chat |
-| In a chat | `/settings` | Every chat without its own choice |
-| For one agent | `ziro agents set-model researcher <id>` | That agent |
-| How much it thinks | `/think high` | This chat |
-
-`/model` lists the models of the provider in use. To see another provider's models, change the provider
-in `/settings` first.
-
-With keys for several providers, choose one in `~/.ziro/.env`. If you do not, Ziro takes the first of
-OpenRouter, Anthropic and OpenAI that has a key.
-
-```bash
-ZIRO_LLM_PROVIDER=anthropic
-ANTHROPIC_MODEL=claude-sonnet-5
-```
+Type `/model` to choose a model for this chat only. Type `/model info` to see its capabilities
+and tiers, or `/think high` to change how much it thinks.
 
 <Accordion title="A model for one agent" id="per-agent-pinning">
   ```yaml
@@ -69,22 +198,30 @@ ANTHROPIC_MODEL=claude-sonnet-5
 </Accordion>
 
 <Accordion title="Which provider and model win" id="the-coupling-rule">
-  They always go together, so you never send one provider's model name to another.
+  A model you choose in chat takes priority over an agent's model. When you pick a model on a
+  gateway like OpenCode Zen, it stays on that gateway even if its name starts with `claude-`
+  or `gpt-`.
 
-  1. **You chose a model.** Its provider comes with it.
-  2. **Otherwise the provider decides.** The agent's model is used if it fits that provider, else the
-     provider's default model.
+  Without a chat choice, the agent's provider comes first, then `ZIRO_LLM_PROVIDER`. If neither
+  is set, Ziro tries OpenRouter, Anthropic and OpenAI in order, then the first connected entry
+  in `custom_providers.json` with a model. Ziro uses the agent's model if it fits the provider.
 
   <Visibility for="agents">
-    When only a model id is known, its shape names the provider: an id with `/` is `openrouter`,
-    `claude-*` is `anthropic`, and `gpt-*`, `o1*`, `o3*` or `o4*` is `openai`. `/model` pins the
-    choice to the thread. It wins over the agent's model and comes back on resume. The provider in
-    `/settings` is the general default for every thread without a pin. A `ZIRO_LLM_PROVIDER` that Ziro
-    does not know falls back to `openrouter`.
+    For a model id alone on the three native providers, Ziro can infer the provider from the id.
+    A named provider and model stay together. For a saved entry, `<PROVIDER>_MODEL` takes
+    priority over the first model in its `models` list.
   </Visibility>
 </Accordion>
 
 ## Model tiers
+
+<Visibility for="humans">
+  <TiersPicture />
+</Visibility>
+
+<Visibility for="agents">
+  An agent names a tier. The provider can use a different model for planning, execution and fast execution.
+</Visibility>
 
 Most shipped agents and subagents do not name a model. They name a **tier**, and you say once what each
 tier means:
@@ -153,8 +290,14 @@ A tier you do not set uses the provider's default model. `/model info` shows wha
 
 ## Custom providers
 
-`ziro setup` has **add custom provider**: it asks for everything and checks it. Or write
-`~/.ziro/custom_providers.json` yourself:
+Choose **Something else** in `/login` or `ziro login`. Select **OpenAI style** or
+**Anthropic style**. Enter a short name, the server address, a key, any extra headers as JSON,
+and one or more model names separated by commas. Put the default model first.
+
+For vLLM and similar servers that accept requests without a key, enter a placeholder such as
+`unused` in the key field. Ziro cannot check a custom key here.
+
+Ziro saves the entry in `~/.ziro/custom_providers.json`. You can also write it yourself.
 
 ```json
 {
@@ -166,7 +309,7 @@ A tier you do not set uses the provider's default model. `/model info` shows wha
 }
 ```
 
-The key does not go in this file. Its name comes from the label:
+If you wrote the entry yourself, use its label to save the key separately.
 
 ```bash
 ziro secrets set MY_CORP_API_KEY
@@ -197,22 +340,10 @@ Then use `my-corp` wherever a provider name goes.
   </Visibility>
 </Accordion>
 
-<Accordion title="Ollama, vLLM and other local models">
-  They need no key, but store a placeholder, because a
-  [subagent route](#subagent-routes) uses a custom provider only when its key is set:
-
-  ```bash
-  ziro secrets set OLLAMA_API_KEY     # type: unused
-  ```
-</Accordion>
-
-<Accordion title="My provider does not show up">
-  A broken file, a wrong entry, or a label that matches a built-in name is skipped without a message.
-  Check the JSON first.
-
-  The file belongs to one home. With `ziro --home work`, Ziro reads
-  `~/.ziro-work/custom_providers.json`. Copy the file there, and add the key with
-  `ziro --home work secrets set MY_CORP_API_KEY`.
+<Accordion title="I already have an entry with this name">
+  Ziro keeps your entry and its address. To use the provider from the list instead, rename or
+  remove your entry in this home's `custom_providers.json` first. Signing out leaves your own
+  entry in the file.
 </Accordion>
 
 ## Models for subagents
@@ -242,8 +373,8 @@ Then use `my-corp` wherever a provider name goes.
   ```
 
   You can ask for that in words: "let scout do this on the fast tier". A tier alone means the parent's
-  own provider. The provider needs a stored key. A route changes only the model, never what the child may
-  do.
+  own provider. The provider must be connected and have a model. A route leaves the child's
+  permissions unchanged.
 
   Limit it in the parent's `settings.yaml`:
 
@@ -251,7 +382,7 @@ Then use `my-corp` wherever a provider name goes.
   subagents:
     routing:
       enabled: true            # false: no routes
-      allowed_providers: []    # empty: every provider with a key
+      allowed_providers: []    # empty: every connected provider with a model
       allowed_tiers: []        # empty: every tier
   ```
 
@@ -267,10 +398,10 @@ Then use `my-corp` wherever a provider name goes.
       openrouter:fast_execution -> anthropic/claude-haiku-5.5 · 200k · reasoning ✓ vision ✓
     ```
 
-    Each route is checked again at the start, in order: it parses, the instance has a key now, the
-    policy allows it, the model meets the child's `requires:`, the model supports tools, the effort is
-    valid. A failure is a refusal that names the check and lists the legal routes. A route is never
-    changed in silence. `requires:` takes `vision`, `reasoning` and `long_context`. Routes whose model
+    At the start, Ziro checks the route syntax, the provider connection, the policy, the child's
+    `requires:`, tool support and the effort level. If a check fails, Ziro names it and lists the
+    available routes. It never silently changes a route. `requires:` takes `vision`, `reasoning`
+    and `long_context`. Routes whose model
     lacks one are hidden and refused, the child's default model is checked too, and an unknown
     capability never counts as met.
   </Visibility>
@@ -293,8 +424,7 @@ Then use `my-corp` wherever a provider name goes.
 </Accordion>
 
 <Accordion title="Where model facts come from, and prompt caching" id="prompt-cache-routing">
-  Ziro reads each provider's own list of models and keeps it for 24 hours. So the size of the
-  context window and other limits are current without a new Ziro version.
+  Ziro keeps model lists for 24 hours, or 30 seconds for Ollama.
 
   **Prompt caching** makes a long chat cheaper: the provider keeps the part of the request that did not
   change, and bills it at a lower price the next time. Most providers do this on their own. Claude

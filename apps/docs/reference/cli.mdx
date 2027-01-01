@@ -19,7 +19,7 @@ ziro -p "summarize today's notes"   # answer and exit
 | `ziro` | Start a chat. The first time, it runs the setup, then asks for user, flavour, chat and agent |
 | `ziro login [provider]` | Sign in to a provider and choose the model for new chats. Without a name it shows the list. Options: `--model <model>`, `--address <url>` for Ollama, `--use-exported` to connect with the key in the environment |
 | `ziro logout [provider]` | Sign out: delete the key Ziro saved for this provider in this home |
-| `ziro setup` | Run the setup again: key, provider, model, theme. What you have is filled in |
+| `ziro setup` | Run setup again to choose a provider, model and theme |
 | `ziro flavour` | Choose the flavour again, then start |
 | `ziro agents …` | List, add, change and remove agents. See [Manage agents](/reference/manage-agents) |
 | `ziro plugin …` | Install and manage plugins. See [ziro plugin](/reference/plugin-cli) |
@@ -46,8 +46,8 @@ ziro login ollama --address http://192.168.1.5:11434 --model qwen3
 ziro --home work login deepseek
 ```
 
-Without a terminal, `--model` is needed unless Ziro knows a good one for the provider. A chat that is open on a
-provider you sign out of keeps its history and waits until you sign in again.
+Without a terminal, supply `--model` unless you use DeepSeek. See
+[what happens to an open chat when you sign out](/guides/providers#sign-out).
 
 To read the last seven days in a script, run the following command.
 
@@ -121,7 +121,7 @@ For `ziro -p`:
 | Code | Meaning |
 | --- | --- |
 | 0 | The turn finished |
-| 1 | No user or API key, an error in the turn, the chat is in use by another process, or the output style is not available |
+| 1 | No user or provider connection, an error in the turn, the chat is in use by another process, or the output style is not available |
 | 2 | Wrong usage, or a `--plugin-dir` that is not a plugin |
 | 3 | The turn stopped at its step limit. Run again with the same `--thread` to go on |
 

@@ -7,8 +7,8 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
 
 import { HomesPicture } from "/snippets/pictures.jsx";
 
-You need [Python](https://www.python.org/downloads/) 3.11.9 to 3.14 and an API key from a model
-provider. Python 3.15 does not work yet, because some libraries Ziro needs do not support it.
+You need [Python](https://www.python.org/downloads/) 3.11.9 to 3.14. Some libraries Ziro needs
+do not support Python 3.15 yet.
 
 ## Choose an install path
 
@@ -50,7 +50,7 @@ provider. Python 3.15 does not work yet, because some libraries Ziro needs do no
   </Tab>
 </Tabs>
 
-Then start it. The first start asks for your key and a model:
+Start Ziro and [connect a provider](/guides/providers). You can use Ollama without a key.
 
 ```bash
 ziro
@@ -169,7 +169,7 @@ project, because a saved chat can contain approvals you gave.
   | `~/.ziro/agents/<id>/` | Your agents, and your changes to the shipped ones |
   | `~/.ziro/.subagents/`, `~/.ziro/skills/` | Subagents and skills you added |
   | `~/.ziro/plugins/` | Plugins you installed for yourself |
-  | `~/.ziro/custom_providers.json` | Your own model providers |
+  | `~/.ziro/custom_providers.json` | Provider connections and custom endpoints |
   | `~/.ziro/users.json` | The users, the last one, and the last flavour |
   | `~/.ziro/memories.db` | Long-term memory, without PostgreSQL |
   | `~/.ziro/models/` | Downloaded guardrail and voice models |
@@ -346,7 +346,7 @@ leaves the version you have as it was.
   ```bash
   ziro agents list    # needs no model
   ziro config doctor  # checks your settings files
-  ziro setup          # asks for key, provider, model and theme again
+  ziro setup          # choose a provider, model and theme again
   ```
 
   `ziro setup` shows what you have now, so you change only what you want. In a chat, `/settings`

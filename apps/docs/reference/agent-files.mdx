@@ -121,7 +121,7 @@ Every section is optional. A folder with an empty `settings.yaml` is a valid age
 | `description` | Empty | One line for the agent picker |
 | `enabled` | `true` | `false`: nobody can choose this agent |
 | `model` | The provider's default | A model id, or a [tier](/guides/providers#model-tiers) such as `${PLANNING_MODEL}` |
-| `provider` | `ZIRO_LLM_PROVIDER`, else the first with a key | The provider |
+| `provider` | [Default provider](/guides/providers#the-coupling-rule) | The provider |
 | `reasoning_effort` | From the environment | `high`, `medium`, `low`, `xhigh`, `max` or `"off"`. Write `"off"` with quotes |
 | `retry` | 3 tries | `enabled`, `max_attempts` (3), `base_delay` (1.0), `max_delay` (20.0), `max_elapsed` (60.0), `exponential_jitter` |
 

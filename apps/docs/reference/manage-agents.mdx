@@ -41,7 +41,7 @@ They count from the next start. The command `manage-agents` does the same as `zi
 | `ziro agents disable <id>` | Turn an agent off, so nobody can choose it |
 | `ziro agents set-default <id>` | Choose the agent used when neither you nor the flavour names one. Saved in `~/.ziro/agents/registry.yaml` |
 | `ziro agents set-model <id> <model>` | Choose its model. `none` goes back to the provider's default |
-| `ziro agents set-provider <id> <provider>` | Choose its provider: `openrouter`, `anthropic`, `openai` or a [custom label](/guides/providers#custom-providers). `none` goes back to the default provider |
+| `ziro agents set-provider <id> <provider>` | Choose a [provider](/guides/providers#key-pages) or a [custom label](/guides/providers#custom-providers). `none` goes back to the default provider |
 | `ziro agents sync-launch` | Refresh the agent list in the project's `.vscode/launch.json` |
 
 A shipped agent cannot be deleted. If you have no changes to it, `remove` says so and points to `disable`.
