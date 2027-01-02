@@ -14,6 +14,7 @@ from ziro.core.retry import RetryConfig
 from ziro.llm.cache import REQUEST_NOTE, CacheTtl
 from ziro.llm.models import Connection, GenParams
 from ziro.llm.providers.openrouter.adapter import OpenrouterAdapter
+from ziro.llm.providers.openrouter.caching_chat import OpenRouterChatOpenAI
 
 CLAUDE = "anthropic/claude-haiku-4.5"
 MARK = {"type": "ephemeral"}
@@ -80,16 +81,16 @@ def test_claude_payload_is_marked(monkeypatch, how) -> None:
 
 
 @pytest.mark.parametrize("model", ["openai/x", "google/x", "qwen/x"])
-def test_non_claude_uses_plain_chat_openai_and_no_marker(monkeypatch, model) -> None:
+def test_non_claude_uses_uncached_openrouter_chat_and_no_marker(monkeypatch, model) -> None:
     adapter, seen = build(monkeypatch, model)
-    assert type(adapter.chat_model) is ChatOpenAI
+    assert type(adapter.chat_model) is OpenRouterChatOpenAI
     adapter.bind_tools([ping]).invoke(history())
     assert marks(seen[0]) == 0
 
 
-def test_disabled_uses_plain_chat_openai(monkeypatch) -> None:
+def test_disabled_uses_uncached_openrouter_chat(monkeypatch) -> None:
     adapter, seen = build(monkeypatch, ttl=None)
-    assert type(adapter.chat_model) is ChatOpenAI
+    assert type(adapter.chat_model) is OpenRouterChatOpenAI
     adapter.bind_tools([ping]).invoke(history())
     assert marks(seen[0]) == 0
 

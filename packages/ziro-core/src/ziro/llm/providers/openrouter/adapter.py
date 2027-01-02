@@ -12,7 +12,7 @@ from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import BaseMessage, BaseMessageChunk
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
-from langchain_openai import ChatOpenAI
+from langchain_openai.chat_models import ChatOpenAI
 from loguru import logger
 from pydantic import SecretStr
 
@@ -111,10 +111,10 @@ class OpenrouterAdapter(LLMAdapter):
         model's OpenRouter catalog entry advertises support (or the catalog is
         unavailable, in which case we stay permissive).
 
-        ``ChatOpenAI`` and ``supports_parameter`` are imported here (not at module
-        top) so tests can monkeypatch them at their source on every call.
+        Resolve the public ``ChatOpenAI`` and ``supports_parameter`` on every build
+        so tests can replace them at their source.
         """
-        from langchain_openai import ChatOpenAI as _ChatOpenAI
+        import langchain_openai
 
         from ziro.llm.adapter import routing_hints_enabled
         from ziro.llm.providers.openrouter.catalog import supports_parameter
@@ -133,12 +133,15 @@ class OpenrouterAdapter(LLMAdapter):
             kwargs["temperature"] = params.temperature
 
         ttl = cache.cache_ttl() if cache.is_claude(model) else None
-        if ttl is not None:
-            from ziro.llm.providers.openrouter.caching_chat import CachingChatOpenAI as _ChatOpenAI
+        chat_cls = langchain_openai.ChatOpenAI
+        if chat_cls is ChatOpenAI:
+            from ziro.llm.providers.openrouter.caching_chat import CachingChatOpenAI, OpenRouterChatOpenAI
+
+            chat_cls = CachingChatOpenAI if ttl is not None else OpenRouterChatOpenAI
 
         headers = connection.headers or {}
         static, templates = split_session_headers(headers)
-        chat_model = _ChatOpenAI(
+        chat_model = chat_cls(
             model=model,
             api_key=SecretStr(connection.api_key),
             base_url=connection.base_url,
