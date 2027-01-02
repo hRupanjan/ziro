@@ -1579,12 +1579,15 @@ def _apply_plugin_dirs(
 def _home_flag() -> str:
     """`` --home PATH`` when this run is not on the default home, so a pasted resume line finds the thread."""
     import shlex
+    import sys
     from pathlib import Path
 
     from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
 
     home = resolve_user_root()
-    return "" if home == Path.home() / CONFIG_DIRNAME else f" --home {shlex.quote(str(home))}"
+    # cmd.exe keeps single quotes as part of the path; PowerShell takes double quotes too.
+    quoted = f'"{home}"' if sys.platform == "win32" else shlex.quote(str(home))
+    return "" if home == Path.home() / CONFIG_DIRNAME else f" --home {quoted}"
 
 
 def main() -> None:

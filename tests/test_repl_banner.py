@@ -43,6 +43,7 @@ def test_repl_never_leaves_the_resync_coroutine_unawaited():
 
 def test_tui_resume_line_uses_the_same_quoted_home_as_plain_chat(tmp_path, monkeypatch, capsys):
     import shlex
+    import sys
     from types import SimpleNamespace
 
     from ziro_cli import main
@@ -56,4 +57,19 @@ def test_tui_resume_line_uses_the_same_quoted_home_as_plain_chat(tmp_path, monke
         run=lambda: None, runner=SimpleNamespace(thread_id="abc123")))
     args = SimpleNamespace(user="dev", agent="default", thread=None, flavour=None)
     assert main._launch_tui(args)
-    assert capsys.readouterr().out.strip() == f"Resume:  ziro --home {shlex.quote(str(home))} --resume abc123"
+    quoted = f'"{home}"' if sys.platform == "win32" else shlex.quote(str(home))
+    assert capsys.readouterr().out.strip() == f"Resume:  ziro --home {quoted} --resume abc123"
+
+
+def test_home_flag_uses_double_quotes_on_windows(tmp_path, monkeypatch):
+    """cmd.exe passes single quotes on as part of the path."""
+    import sys
+
+    from ziro_cli import main
+
+    home = tmp_path / "my home"
+    monkeypatch.setenv("ZIRO_HOME", str(home))
+    monkeypatch.setattr(sys, "platform", "win32")
+    flag = main._home_flag()
+    monkeypatch.undo()
+    assert flag == f' --home "{home}"'
