@@ -39,3 +39,21 @@ def test_repl_never_leaves_the_resync_coroutine_unawaited():
     switch = source.index("session.switch_thread(thread_id)")
     assert source.index("await coro", switch) < source.index("_producer", switch)  # drained at startup
     assert ".close()" in source[source.index("producer.cancel()"):source.index("Goodbye")]  # closed on teardown
+
+
+def test_tui_resume_line_uses_the_same_quoted_home_as_plain_chat(tmp_path, monkeypatch, capsys):
+    import shlex
+    from types import SimpleNamespace
+
+    from ziro_cli import main
+    from ziro_cli.tui import app
+
+    home = tmp_path / "another home"
+    monkeypatch.setenv("ZIRO_HOME", str(home))
+    for name in ("_silence_console_logging", "_make_console_encoding_safe", "_install_lsp_process_hooks", "_start_import_prewarm"):
+        monkeypatch.setattr(main, name, lambda: None)
+    monkeypatch.setattr(app, "ZiroTUI", lambda **kw: SimpleNamespace(
+        run=lambda: None, runner=SimpleNamespace(thread_id="abc123")))
+    args = SimpleNamespace(user="dev", agent="default", thread=None, flavour=None)
+    assert main._launch_tui(args)
+    assert capsys.readouterr().out.strip() == f"Resume:  ziro --home {shlex.quote(str(home))} --resume abc123"

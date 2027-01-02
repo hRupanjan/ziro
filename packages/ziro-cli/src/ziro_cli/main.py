@@ -1388,7 +1388,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
         _cancel_children()
     if resume_id:
         # Main thread, post-teardown (alt-screen released) — never from the graph bg thread.
-        print(f"\nResume:  ziro --resume {resume_id}")
+        print(f"\nResume:  ziro{_home_flag()} --resume {resume_id}")
     return True
 
 
