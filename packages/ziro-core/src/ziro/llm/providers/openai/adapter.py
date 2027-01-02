@@ -91,7 +91,9 @@ class OpenAIAdapter(LLMAdapter):
         if isinstance(self._gate, CatalogCapabilities) and self._gate.ollama_address:
             from openai import APIConnectionError, APITimeoutError
 
-            if isinstance(exc, APIConnectionError) and not isinstance(exc, APITimeoutError):
+            from ziro.llm.providers.openai.local_ollama import OllamaRefused
+
+            if isinstance(exc, (OllamaRefused, APIConnectionError)) and not isinstance(exc, APITimeoutError):
                 from ziro.llm.not_connected import NotConnected
 
                 raise NotConnected(f"Ollama does not answer at {self._gate.ollama_address}. "
@@ -129,6 +131,7 @@ class OpenAIAdapter(LLMAdapter):
         from langchain_openai import ChatOpenAI
 
         from ziro.llm.adapter import routing_hints_enabled
+        from ziro.llm.catalog_models import CatalogCapabilities
         from ziro.llm.providers.openai import catalog
 
         kwargs: dict = {}
@@ -142,6 +145,16 @@ class OpenAIAdapter(LLMAdapter):
             effort = "none" if gate.thinks_by_default(model) else ""
         if effort and effort != "off" and limits.supports_parameter(model, "reasoning"):
             kwargs["reasoning_effort"] = effort
+
+        if isinstance(gate, CatalogCapabilities) and gate.ollama_address:
+            from ziro.llm.providers.openai.local_ollama import (
+                AsyncOllamaClient,
+                OllamaClient,
+                is_loopback,
+            )
+
+            if is_loopback(gate.ollama_address):
+                kwargs.update(http_client=OllamaClient(), http_async_client=AsyncOllamaClient())
 
         static, templates = split_session_headers(connection.headers or {})
         chat_model = ChatOpenAI(

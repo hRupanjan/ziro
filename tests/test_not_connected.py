@@ -833,3 +833,49 @@ async def test_repl_banner_shows_resolved_model_and_provider(
     await _repl(monkeypatch, ["/quit"])
     out = capsys.readouterr().out
     assert f"plain / {MODEL} (deepseek)" in out and "${PLANNING_MODEL}" not in out
+
+
+@pytest.mark.parametrize("failure", ["refused", "timeout", "server", "remote", "hosted"])
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_only_a_local_ollama_refusal_skips_retries(
+    server: Server, monkeypatch: pytest.MonkeyPatch, failure: str, use_async: bool,
+) -> None:
+    from openai import APIConnectionError, APITimeoutError, InternalServerError
+    from ziro.core.retry import RetryConfig
+
+    # Count HTTP requests through both the SDK and the runnable, without backoff.
+    monkeypatch.setattr("openai._base_client.BaseClient._calculate_retry_timeout", lambda *a, **kw: 0)
+    provider = "ollama"
+    if failure == "hosted":
+        provider = "openai"
+        monkeypatch.setenv("OPENAI_API_KEY", OLD)
+    elif failure == "remote":
+        row = catalog_entry("ollama")
+        assert row
+        save_sign_in(row, key=None, base_url="http://remote.example:11434", models=["gemma4:latest"])
+    else:
+        _ollama()
+    expected: type[Exception] = NotConnected
+    if failure == "server":
+        server.status = 503
+        expected = InternalServerError
+    elif failure == "timeout":
+        server.failure = httpx.ConnectTimeout("slow")
+        expected = APITimeoutError
+    else:
+        server.failure = httpx.ConnectError("All connection attempts failed")
+        server.failure.__cause__ = ConnectionRefusedError()
+        if failure == "hosted":
+            expected = APIConnectionError
+    adapter = registry.build_adapter(provider, model="gemma4:latest",
+                                     retry_cfg=RetryConfig(exponential_jitter=False))
+    with pytest.raises(expected) as error:
+        if use_async:
+            await adapter.ainvoke("hi")
+        else:
+            adapter.invoke("hi")
+    if failure == "refused":
+        assert str(error.value) == OLLAMA_DOWN
+        assert 1 <= len(server.chats) <= 2
+    else:
+        assert len(server.chats) == 9
