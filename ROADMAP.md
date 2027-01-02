@@ -24,6 +24,10 @@ updated when they do. For what has already shipped, see the
   Zen/Go from a list and sign in, instead of typing addresses and keys into a
   settings page.
   [#331](https://github.com/hRupanjan/ziro/issues/331)
+- **Usage stats.** `/usage` shows the tokens used in a chat or over time, how much
+  came from the cache, and the cost where the provider reports it. Apps built on
+  the SDK get the same numbers as events.
+  [#334](https://github.com/hRupanjan/ziro/issues/334)
 - **Local guardrails that are quick to set up** and fast enough to leave on.
   [#297](https://github.com/hRupanjan/ziro/issues/297)
 - **Subagent steering.** Redirect a background subagent while it runs.

@@ -2131,6 +2131,14 @@ soft F47.
 
 ---
 
+## 5l. Batch 13 (F62): usage stats
+
+### F62: Usage Stats
+
+**Full specification: [#334](https://github.com/hRupanjan/ziro/issues/334).** `/usage` and `ziro usage` show tokens by period and model, with a bar for cached input, new input and output, and the cost a provider reports. The SDK reports each model call to its host through `on_usage` and stores nothing.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -2206,6 +2214,7 @@ soft F47.
 > - F59: [#259](https://github.com/hRupanjan/ziro/issues/259)
 > - F60: [#296](https://github.com/hRupanjan/ziro/issues/296)
 > - F61: [#331](https://github.com/hRupanjan/ziro/issues/331)
+> - F62: [#334](https://github.com/hRupanjan/ziro/issues/334)
 >
 
 > **Replan 2026-07-03:** rows 1–6 below (F1–F18) plus F24/F25/F26/F27 are
@@ -2254,6 +2263,7 @@ soft F47.
 > | 15 | F59 Agent Teams (lead, teammates, mailbox, shared task list) ([#259](https://github.com/hRupanjan/ziro/issues/259)) | D | 15 | F45, F58; soft F47 | XL |
 > | 15 | F60 Programmatic Tool Calling ([#296](https://github.com/hRupanjan/ziro/issues/296)) | D | 15 | runtime spike; soft F47, F57 | L |
 > | TBD | F61 Provider Login ([#331](https://github.com/hRupanjan/ziro/issues/331)) | B | TBD | F57 (shipped) | TBD |
+> | TBD | F62 Usage Stats ([#334](https://github.com/hRupanjan/ziro/issues/334)) | E | TBD | #208 (shipped) | TBD |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and
