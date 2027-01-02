@@ -9,15 +9,17 @@ MUST NOT import ``ziro.core.config`` (it freezes env at import; the wizard has
 to be able to run before config is ever imported)."""
 from __future__ import annotations
 
+import io
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
+from dotenv.parser import parse_stream
 from loguru import logger
 
-from ziro.state.fileio import atomic_write_text
+from ziro.state.fileio import atomic_write_text, file_lock, read_text_retry
 
 if TYPE_CHECKING:
     from ziro.llm.models import ProviderSpec
@@ -141,6 +143,60 @@ def read_env_file(path: Path | None = None) -> dict[str, str]:
     return {k: v for k, v in dotenv_values(p).items() if v is not None}
 
 
+_HOME_ENV: dict[Path, tuple[tuple[int, int], dict[str, str]]] = {}  # path -> (mtime and size, values)
+
+
+def _home_env() -> dict[str, str]:
+    """The values in this home's ``.env``, cached until the file changes."""
+    path = user_env_path()
+    try:
+        st = path.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+        if path not in _HOME_ENV or _HOME_ENV[path][0] != stamp:
+            # python-dotenv reports a line it cannot parse on stderr, and keys are read on the graph thread
+            text = "".join(b.original.string for b in parse_stream(io.StringIO(read_text_retry(path))) if not b.error)
+            _HOME_ENV[path] = (stamp, {k: v for k, v in dotenv_values(stream=io.StringIO(text)).items() if v})
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:  # the values read before stay in use
+        logger.warning("{} could not be read ({})", path, type(exc).__name__)
+    return _HOME_ENV[path][1] if path in _HOME_ENV else {}
+
+
+def home_env_value(name: str) -> str:
+    """``name`` in this home's ``.env``, read from the file itself: ``os.environ`` can hold
+    another layer's value for the same name."""
+    return _home_env().get(name, "")
+
+
+KeyOrigin = Literal["exported", "home", "project"]
+_ORIGINS: dict[str, tuple[str, KeyOrigin]] = {}  # name -> (the value a .env file put in os.environ, which file)
+
+
+def env_origin(name: str) -> KeyOrigin | None:
+    """Where the value now in ``os.environ`` came from, None when unset. A ziro started by ziro
+    inherits the home's values, so an equal value counts as the home's."""
+    value = os.environ.get(name)
+    if not value:
+        return None
+    recorded = _ORIGINS.get(name)
+    if recorded is not None and recorded[0] == value:
+        return recorded[1]
+    return "home" if home_env_value(name) == value else "exported"
+
+
+def write_env_file(updates: dict[str, str], path: Path | None = None) -> Path:
+    """Merge ``updates`` into the user env file (atomic, under its lock) and nothing else:
+    ``os.environ`` stays as it is. An empty value removes the name."""
+    p = path or user_env_path()
+    with file_lock(p):
+        before = read_env_file(p)
+        data = {k: v for k, v in {**before, **updates}.items() if v or k not in updates}
+        if data != before:
+            atomic_write_text(p, "".join(f"{k}={v}\n" for k, v in data.items()), secret=True)
+    return p
+
+
 def persist_env(updates: dict[str, str], *, path: Path | None = None) -> Path:
     """Merge ``updates`` into the user env file (atomic) AND apply them to
     ``os.environ`` so the current process sees them immediately (the engine
@@ -149,37 +205,40 @@ def persist_env(updates: dict[str, str], *, path: Path | None = None) -> Path:
 
     F57: a provider API key (``provider_key_names``) goes to the process
     default secret store instead when the host installed a writable one (the
-    CLI's encrypted store), and leaves both the file and ``os.environ``. With
-    the plain env default, or when the store refuses (no credential store), it
-    is written to the file, as before F57."""
+    CLI's encrypted store), and leaves the file. With the plain env default,
+    or when the store refuses (no credential store), it is written to the file,
+    as before F57. With a store, ``os.environ`` never loses a key the user exported."""
     from ziro.secrets import SecretStoreError, WritableSecretStore, default_secret_store
 
     p = path or user_env_path()
-    data = read_env_file(p)
     default = default_secret_store()
     store = default if path is None and isinstance(default, WritableSecretStore) else None
     secret_names = provider_key_names() if store is not None else set()
+    in_file, in_env = dict(updates), dict(updates)
     for key, value in updates.items():
-        if store is not None and key in secret_names:
-            try:
-                if value:
-                    store.set(key, value)
-                else:
-                    store.delete(key)
-            except SecretStoreError as exc:
-                logger.warning("{} kept in {}: {}", key, p, exc)
+        if store is None or key not in secret_names:
+            continue
+        if env_origin(key) in ("exported", "project"):
+            del in_env[key]
+        try:
+            if value:
+                store.set(key, value)
             else:
-                data.pop(key, None)
-                os.environ.pop(key, None)
-                continue
+                store.delete(key)
+        except SecretStoreError as exc:
+            logger.warning("{} kept in {}: {}", key, p, exc)
+            if value and key in in_env:
+                _ORIGINS[key] = (value, "home")
+        else:
+            in_file[key] = ""
+            if key in in_env:
+                in_env[key] = ""
+    write_env_file(in_file, p)
+    for key, value in in_env.items():
         if value:
-            data[key] = value
             os.environ[key] = value
         else:
-            data.pop(key, None)
             os.environ.pop(key, None)
-    lines = "".join(f"{k}={v}\n" for k, v in data.items())
-    atomic_write_text(p, lines, secret=True)
     return p
 
 
@@ -228,26 +287,38 @@ def _load_env_files() -> None:
     from ziro.core.paths import _is_dev_checkout, find_project_root
 
     user_env = user_env_path()  # before a project's .env can name another home
+
+    def load(path: Path, origin: KeyOrigin) -> None:
+        before = set(os.environ)
+        load_dotenv(path)
+        for name in set(os.environ) - before:
+            _ORIGINS[name] = (os.environ.get(name, ""), origin)
+
     if _is_dev_checkout():
         # Walk up from the CWD (not the module location) so tests that chdir
         # into a tmp dir stay isolated while repo-subdir runs still find .env.
         found = find_dotenv(usecwd=True)
         if found:
-            load_dotenv(found)
+            load(Path(found), "home" if Path(found).resolve() == user_env.resolve() else "project")
     else:
         proj = find_project_root()
         if proj is not None:
             from ziro.core import trust
 
             if trust.is_trusted(proj):
-                load_dotenv(proj / ".env")
+                load(proj / ".env", "project")
     if user_env.is_file():
-        load_dotenv(user_env)
+        load(user_env, "home")
+        # A value inherited from a ziro that loaded this file: record it now, the file can change
+        # while this process runs.
+        for name, value in _home_env().items():
+            if env_origin(name) == "home":
+                _ORIGINS[name] = (value, "home")
 
 
 def resolve_api_key(provider: str | None = None) -> str:
     """The API key for ``provider`` (default: the global default provider) resolved
-    from ANY env layer (project ``.env``, exported vars, ``~/.ziro/.env``) — not just
+    from the secret store and any env layer (project ``.env``, exported vars, ``~/.ziro/.env``) — not just
     the user file ``read_env_file`` sees. Empty string when unset. Use THIS (not
     ``read_env_file``) to detect an already-configured key, so a dev-mode key living
     in the repo ``.env`` / the process env is honoured instead of re-prompted."""

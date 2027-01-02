@@ -171,8 +171,10 @@ You can store other keys too, such as `GITHUB_TOKEN`. An [MCP server](/guides/mc
   they can ask the credential store too. That includes shell commands an agent runs outside a
   [sandbox](/guides/shell-and-files#run-commands-in-a-sandbox).
 
-  `ziro secrets set` can also read the value from standard input. An environment variable with the
-  same name wins over the stored key. Langfuse keys and `DATABASE_URL` stay in `.env`.
+  `ziro secrets set` can also read the value from standard input. A stored provider key wins
+  over an exported one with the same name. For other names, such as `GITHUB_TOKEN`, the environment wins. See
+  [Where values come from](/reference/environment#where-values-come-from). Langfuse keys and `DATABASE_URL` stay
+  in `.env`.
 
   To move keys out of an older `.env`, run `ziro secrets migrate`. It leaves the old file as
   `.env.bak`. Delete that once Ziro works.
@@ -223,7 +225,7 @@ You can store other keys too, such as `GITHUB_TOKEN`. An [MCP server](/guides/mc
   `<key>` is the folder name and a short code. Outside a project, the data is in `~/.ziro/data/`.
 
   A real environment variable wins over a trusted project's `.env`, and that wins over
-  `~/.ziro/.env`. Some names count only as [real environment
+  `~/.ziro/.env`. Provider API keys have [their own order](/reference/environment#where-values-come-from). Some names count only as [real environment
   variables](/reference/environment#names-that-no-env-file-can-set).
 
   <Visibility for="agents">

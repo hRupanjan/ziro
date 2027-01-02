@@ -64,7 +64,7 @@ Settings files are the better place. Use a variable for a server, for CI or for 
 | Variable | For |
 | --- | --- |
 | `ZIRO_LLM_PROVIDER` | Default provider |
-| `<PROVIDER>_API_KEY` | Key. Better: the secret store |
+| `<PROVIDER>_API_KEY` | Key, used when this home has none. Better: the secret store, which wins |
 | `<PROVIDER>_MODEL` | Default model |
 | `<PROVIDER>_PLANNING_MODEL`, `_EXECUTION_MODEL`, `_FAST_EXECUTION_MODEL` | Tiers |
 | `ZIRO_REASONING_EFFORT` | Default effort |

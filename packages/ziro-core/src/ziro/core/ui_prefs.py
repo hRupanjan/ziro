@@ -23,6 +23,9 @@ PREFS_PATH = resolve_user_data_dir() / "ui_prefs.json"
 # The per-workspace output style selection: {<workspace key>: <style id>}.
 OUTPUT_STYLES_KEY = "output_styles"
 
+# The providers whose "stored login wins over the exported key" notice was shown.
+KEY_NOTICES_KEY = "key_override_notices"
+
 
 def load_prefs() -> dict[str, Any]:
     try:
@@ -71,6 +74,15 @@ def get_show_thread_in_footer() -> bool:
 
 def set_show_thread_in_footer(value: bool) -> None:
     _update_prefs(lambda d: d.__setitem__("show_thread_in_footer", bool(value)))
+
+
+def key_notices_shown() -> set[str]:
+    shown = load_prefs().get(KEY_NOTICES_KEY)
+    return {label for label in shown if isinstance(label, str)} if isinstance(shown, list) else set()
+
+
+def mark_key_notices_shown(labels: list[str]) -> None:
+    _update_prefs(lambda d: d.__setitem__(KEY_NOTICES_KEY, sorted(key_notices_shown().union(labels))))
 
 
 def get_output_style_pref(workspace: Path) -> str | None:
