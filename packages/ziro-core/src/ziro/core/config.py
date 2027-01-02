@@ -100,7 +100,7 @@ def headless_problem(agent: str | None = None, thread_id: str | None = None, mod
     name = row.name if row else provider
     if not provider_ready(provider):
         if provider == "openrouter" and not (stored_provider or pinned or chosen or os.getenv(DEFAULT_PROVIDER_ENV)):
-            return "No provider is connected. Run `ziro login`."
+            return "No provider is connected. Run `ziro login`, or export a key such as OPENROUTER_API_KEY."
         if provider in PROVIDER_ENV or (row is None and provider in load_custom_providers()):
             return (f"{provider_env(provider)['key']} is not set. Run `ziro login {provider}`, or export the key.")
         return f"{name} is not connected. Run `ziro login {provider}`."

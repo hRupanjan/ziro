@@ -445,7 +445,7 @@ def test_headless_after_ollama_logout(monkeypatch: pytest.MonkeyPatch, capsys: p
     with pytest.raises(SystemExit) as stop:
         main.main()
     assert stop.value.code == 1
-    assert capsys.readouterr().err.strip() == "error: No provider is connected. Run `ziro login`."
+    assert capsys.readouterr().err.strip() == "error: No provider is connected. Run `ziro login`, or export a key such as OPENROUTER_API_KEY."
 
 
 def test_headless_ollama_down(
