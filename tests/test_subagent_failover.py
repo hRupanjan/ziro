@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from ziro.core.agent_models import ToolPolicy
 from ziro.subagents.models import SpawnPolicy
 from ziro.subagents.orchestrator import SpawnContext, run_subagent
 from ziro.tools.registry import ToolRegistry
@@ -31,7 +32,7 @@ def _wire(monkeypatch):
     monkeypatch.setattr("ziro.subagents.orchestrator.resolve_parent_rights", lambda *a, **k: set())
     monkeypatch.setattr("ziro.subagents.orchestrator._is_allowed_child", lambda *a, **k: True)
     monkeypatch.setattr("ziro.subagents.orchestrator.get_subagent_profile",
-                        lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None})())
+                        lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None, "load_tool_policy": lambda self: ToolPolicy()})())
     monkeypatch.setattr("ziro.subagents.orchestrator._persist_transcript", lambda *a, **k: None)
     return built
 

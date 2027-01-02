@@ -159,8 +159,8 @@ async def _run_skill_fork(
     if child_id == FORK_AGENT_ID and policy.allowed_children:
         policy = policy.model_copy(update={"allowed_children": [*policy.allowed_children, FORK_AGENT_ID]})
     ctx = dataclasses.replace(spawn_ctx, subagents=_ForkLibrary(base, extra))
-    # the skill's disallowed-tools also bind this child's descendants (their rights come from
-    # spawn_ctx.parent_core, not from the child), exactly as for an inline # run
+    # the skill's disallowed-tools also bind this child's descendants (one may declare a tool
+    # this child does not hold), exactly as for an inline # run
     configurable = dict(config.get("configurable") or {})
     thread_id = configurable["thread_id"] = str(configurable.get("thread_id") or "_default")
     # D56: a forked `#` run sends no tagged human message, so the skill run is

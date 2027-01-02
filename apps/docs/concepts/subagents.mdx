@@ -41,8 +41,10 @@ your chat.
 
 ## What a child may do
 
-**Never more than its parent.** It gets only the tools that its own file names and that the
-parent may use too. It cannot start another child and cannot ask you questions.
+**Its own tools, within the parent's permissions.** It gets the tools its file names, even ones
+the parent has not loaded. If the file names none, it gets the parent's tools. A tool the parent is
+not allowed to use never reaches the child. It cannot start another child and cannot ask you
+questions.
 
 If it needs your approval, the prompt appears in your chat.
 
@@ -56,8 +58,10 @@ If it needs your approval, the prompt appears in your chat.
   <kbd>Ctrl</kbd>+<kbd>R</kbd> to open it.
 
   <Visibility for="agents">
-    A child's tools are the intersection of what its file declares and what the parent may use
-    now. `default` and `coder` have the delegation tools as core tools, the other agents load
+    A child's tools are what its file declares in `tools` and `namespaces`, or the parent's current
+    tools when it has neither key, minus its `disallowed_tools`. The parent's permissions judge a
+    declared tool the parent does not hold: `ask` or `deny` withholds it, and so does the parent's
+    `denylist`. A tool switched off for the session cannot be declared back. `default` and `coder` have the delegation tools as core tools, the other agents load
     them when they need them. A shell command of a child passes the command rules of the child
     and of its parents.
   </Visibility>
@@ -99,7 +103,8 @@ the shipped one, so repeat the children you want to keep.
   | Key | Meaning |
   | --- | --- |
   | `name`, `description` | What the parent reads when it chooses a child |
-  | `tools`, `namespaces` | Single tools, or whole namespaces such as `fs` |
+  | `tools`, `namespaces` | Single tools, or whole namespaces such as `fs` or `fs:*`. Without both keys: the parent's tools. `tools: []`: none |
+  | `disallowed_tools` | Tools or namespaces to take away, such as `shell:*`. Works with and without `tools` |
   | `skills` | The only skills this child sees |
   | `model`, `provider`, `reasoning_effort` | The model, best as a tier such as `${EXECUTION_MODEL}` |
   | `requires` | What the model must be able to do: `vision`, `reasoning`, `long_context` |
@@ -109,7 +114,7 @@ the shipped one, so repeat the children you want to keep.
 
   A project can carry its own files in `<project>/.ziro/.subagents/`. Until you
   [trust](/guides/configuration#trust-gate) the project, such a file cannot replace an existing
-  child, and its model settings and hooks are ignored.
+  child, its model settings and hooks are ignored, and it gets only tools the parent already holds.
 </Accordion>
 
 <Accordion title="Settings of the parent" id="settings">

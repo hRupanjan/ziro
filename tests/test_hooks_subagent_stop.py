@@ -1,6 +1,7 @@
 import asyncio
 import sys
 
+from ziro.core.agent_models import ToolPolicy
 from ziro.hooks.models import HookDecision, HookEvent
 from ziro.tools.registry import ToolRegistry
 
@@ -77,7 +78,7 @@ def test_run_subagent_fires_subagent_stop_with_real_payload(monkeypatch):
     monkeypatch.setattr("ziro.subagents.orchestrator._is_allowed_child", lambda *a, **k: True)
     monkeypatch.setattr(
         "ziro.subagents.orchestrator.get_subagent_profile",
-        lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None})(),
+        lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None, "load_tool_policy": lambda self: ToolPolicy()})(),
     )
     monkeypatch.setattr("ziro.subagents.orchestrator._persist_transcript", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -113,7 +114,7 @@ def _stub_child(monkeypatch):
     monkeypatch.setattr("ziro.subagents.orchestrator._is_allowed_child", lambda *a, **k: True)
     monkeypatch.setattr(
         "ziro.subagents.orchestrator.get_subagent_profile",
-        lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None})(),
+        lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None, "load_tool_policy": lambda self: ToolPolicy()})(),
     )
     monkeypatch.setattr("ziro.subagents.orchestrator._persist_transcript", lambda *a, **k: None)
     monkeypatch.setattr("ziro.subagents.orchestrator.resolve_subagent_run_config", lambda *a, **k: (["m/ok"], None))

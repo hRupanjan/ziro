@@ -4,6 +4,7 @@ import sys
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+from ziro.core.agent_models import ToolPolicy
 from ziro.hooks import HookRegistry, HookRunner
 from ziro.hooks.models import HookDecision, HookEvent, HooksConfig, HookSpec
 
@@ -93,7 +94,7 @@ def _run_scout(monkeypatch):
     for path, val in [("get_child_graph", lambda *a, **k: Child()), ("resolve_parent_rights", lambda *a, **k: set()),
                       ("_is_allowed_child", lambda *a, **k: True), ("_persist_transcript", lambda *a, **k: None),
                       ("resolve_subagent_run_config", lambda *a, **k: (["m/ok"], "high")),
-                      ("get_subagent_profile", lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None})())]:
+                      ("get_subagent_profile", lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None, "load_tool_policy": lambda self: ToolPolicy()})())]:
         monkeypatch.setattr(f"ziro.subagents.orchestrator.{path}", val)
     ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=ToolRegistry(), parent_core=[], runner=runner)
     ch = object()
@@ -191,7 +192,7 @@ def _spawn(monkeypatch, runner, child):
     for path, val in [("get_child_graph", lambda *a, **k: child), ("resolve_parent_rights", lambda *a, **k: set()),
                       ("_is_allowed_child", lambda *a, **k: True), ("_persist_transcript", lambda *a, **k: None),
                       ("resolve_subagent_run_config", lambda *a, **k: (["m/ok"], None)),
-                      ("get_subagent_profile", lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None})())]:
+                      ("get_subagent_profile", lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None, "load_tool_policy": lambda self: ToolPolicy()})())]:
         monkeypatch.setattr(f"ziro.subagents.orchestrator.{path}", val)
     ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=ToolRegistry(), parent_core=[], runner=runner)
     cfg = {"configurable": {"thread_id": "p1", "provider": "openrouter", "user_id": "u", "agent_id": "parent"}}

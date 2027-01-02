@@ -139,19 +139,19 @@ async def test_hitl_parent_child_graph_binds_no_withheld_tools(monkeypatch):
     assert not {"run_shell", "write_file"} & bound
 
 
-async def test_child_declaring_tool_parent_lacks_is_not_bound(monkeypatch):
-    """The older widening case: no ceiling involved, the parent just never held it."""
+async def test_child_gets_a_declared_tool_the_parent_lacks_but_is_allowed(monkeypatch):
+    """The parent never held either: its policy allows writes and default-denies shell."""
     allow_all = SpawnCeiling(
         policy=PermissionPolicy(default_action="allow"),
         modes_config=None,
         mutating_globs=(),
         agent_id="default",
     )
-    bound, _ = await _bound_tools(
+    bound, withheld = await _bound_tools(
         monkeypatch, parent_core=["fs:read_file"], ceiling=allow_all
     )
-    assert "read_file" in bound
-    assert not {"run_shell", "write_file"} & bound
+    assert {"read_file", "write_file"} <= bound
+    assert "run_shell" not in bound and withheld == ["shell:run_shell"]
 
 
 def test_view_hands_out_only_allowed_tools():

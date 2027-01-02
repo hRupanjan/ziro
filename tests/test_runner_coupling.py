@@ -143,7 +143,7 @@ def test_wire_graph_passes_resolved_pair_not_profile_pin(monkeypatch):
     r._store, r._checkpointer, r._registry = object(), object(), object()
     r._build_config = lambda: {}
     r.profile.load_hooks_config = lambda: None
-    r.profile.load_tool_policy = lambda: type("P", (), {"core_tools": []})()
+    r.profile.load_tool_policy = lambda: type("P", (), {"core_tools": [], "denylist": []})()
     monkeypatch.setattr("ziro.graph.graph.build_hook_runner", lambda *a, **kw: HookRunner(HookRegistry({})))
     monkeypatch.setattr("ziro.tools.bootstrap.register_subagent_tools", lambda *a: None)
     seen: dict = {}

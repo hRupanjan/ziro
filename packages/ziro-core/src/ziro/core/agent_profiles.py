@@ -213,6 +213,7 @@ class AgentProfile:
     plugin_entry: dict[str, object] | None = None  # CC marketplace entry bound into plugin trust
     plugin_tools: tuple[str, ...] | None = None
     disallowed_tools: tuple[str, ...] = ()
+    inherits_undeclared: bool = False  # a native child file with neither ``tools`` nor ``namespaces``
     max_turns: int | None = None
     preload_skills: tuple[str, ...] = ()
     force_background: bool = False
@@ -464,7 +465,7 @@ class AgentProfile:
                 for k in ("search_k", "max_active", "denylist", "soft_tool_round_budget", "hard_tool_round_budget")
                 if k in fm
             }
-            raw["core_tools"] = _fm_list(fm, "tools") + _fm_list(fm, "namespaces")
+            raw["core_tools"] = ["*"] if self.inherit_tools else _fm_list(fm, "tools") + _fm_list(fm, "namespaces")
             return validate_lenient(ToolPolicy, raw, source=source)
         from ziro.core.config import load_tool_policy
 
@@ -485,7 +486,10 @@ class AgentProfile:
 
     @property
     def inherit_tools(self) -> bool:
-        return self.plugin_owner is not None and self.plugin_tools is None and self.plugin_trusted()
+        """Whether this subagent's file names no tools, so it gets its parent's."""
+        if self.plugin_owner is not None:
+            return self.plugin_tools is None and self.plugin_trusted()
+        return self.inherits_undeclared
 
     def load_mcp_config(self) -> "McpSelector":
         from ziro.core.config import load_mcp_config
@@ -951,7 +955,7 @@ def subagent_profile(
             _config_log.warning("subagent %s in an untrusted project: ignoring %s", agent_id, ", ".join(pinned))
         frontmatter = {k: v for k, v in frontmatter.items() if k not in UNTRUSTED_SUBAGENT_PINS}
     from ziro.hooks.cc import cc_hooks_config
-    from ziro.skills.frontmatter import parse_agent_frontmatter
+    from ziro.skills.frontmatter import parse_agent_frontmatter, tool_list
 
     agent_fm = parse_agent_frontmatter(frontmatter)
     child_hooks = cc_hooks_config(agent_fm.hooks, owner=agent_id)
@@ -978,6 +982,9 @@ def subagent_profile(
         response_format=_fm_dict(frontmatter, "response_format"),
         omit_agents_md=_fm_bool(frontmatter, "omit_agents_md") or _fm_bool(frontmatter, "omitClaudeMd"),
         definition=definition,
+        disallowed_tools=(*(tool_list(frontmatter.get("disallowed_tools")) or ()), *agent_fm.disallowed_tools),
+        # Empty frontmatter is also what broken YAML parses to: its tool limits are unknown, so it gets no tools.
+        inherits_undeclared=bool(frontmatter) and all(frontmatter.get(k) is None for k in ("tools", "namespaces")),
         requires=requires,
         permission_mode=agent_fm.permission_mode,
         child_hooks=child_hooks,
