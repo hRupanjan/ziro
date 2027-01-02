@@ -818,3 +818,18 @@ except ValueError as exc:
     assert not result.stdout and "internal" not in result.stderr
     log = next(tmp_path.rglob("repl.log")).read_text(encoding="utf-8")
     assert "Traceback" in log and "ValueError: internal" in log
+
+
+async def test_repl_banner_shows_resolved_model_and_provider(
+    server: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ziro.core.paths import resolve_user_root
+
+    _agent(provider="deepseek")
+    settings = resolve_user_root() / "agents/plain/settings.yaml"
+    settings.write_text(settings.read_text(encoding="utf-8").replace(MODEL, '"${PLANNING_MODEL}"'), encoding="utf-8")
+    monkeypatch.setenv("DEEPSEEK_PLANNING_MODEL", MODEL)
+    _sign_in()
+    await _repl(monkeypatch, ["/quit"])
+    out = capsys.readouterr().out
+    assert f"plain / {MODEL} (deepseek)" in out and "${PLANNING_MODEL}" not in out

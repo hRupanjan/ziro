@@ -52,7 +52,7 @@ REPL_THEME = RichTheme(
 
 def render_banner(
     agent_id: str, model: str, user_id: str, thread_id: str,
-    effort: str | None = None, name: str | None = None,
+    effort: str | None = None, name: str | None = None, provider: str | None = None,
 ) -> Group:
     """The REPL startup banner: amber rule, ZIRO wordmark, dim session lines.
 
@@ -63,6 +63,8 @@ def render_banner(
     head.append("ZIRO", style="wordmark")
     head.append("    ")
     head.append(f"{name or agent_id} / {model or 'env default'}", style="agent")
+    if provider:
+        head.append(f" ({provider})", style="agent")
     if effort:
         head.append(f"  ·  think: {effort}", style="meta")
     session = Text(f"user {user_id}  ·  thread {thread_id}", style="meta")
@@ -534,11 +536,12 @@ async def chat(
 
             console.print(render_banner(
                 session.profile.agent_id,
-                session.profile.model or "env default",
+                session.active_model or "env default",
                 user_id,
                 session.thread_id,
                 effort=session.reasoning_effort,
                 name=session.profile.name,
+                provider=session.active_provider,
             ))
             console.print("[meta]Type /help for commands, /quit to exit.[/meta]\n")
             # Marketplace notices (extra-marketplace prompt, policy-blocked plugins): the REPL
