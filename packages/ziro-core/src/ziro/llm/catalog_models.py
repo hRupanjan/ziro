@@ -120,7 +120,7 @@ def _opencode(item: object, model: str) -> ModelInfo | None:
     )
 
 
-def _ollama_root(base_url: str) -> str:
+def ollama_root(base_url: str) -> str:
     return base_url.rstrip("/").removesuffix("/v1").rstrip("/")
 
 
@@ -160,7 +160,7 @@ def ollama_running_context(
     """The context length of ``model`` as it runs now; None when it does not run or nothing answers."""
     try:
         with _client(_OLLAMA_TIMEOUT_S, transport) as client:
-            return _running(_json(client.get(f"{_ollama_root(base_url)}/api/ps"))).get(_ollama_name(model))
+            return _running(_json(client.get(f"{ollama_root(base_url)}/api/ps"))).get(_ollama_name(model))
     except Exception as exc:  # noqa: BLE001
         logger.info("ollama did not say what is running ({})", _reason(exc))
         return None
@@ -170,11 +170,39 @@ def ollama_load(base_url: str, model: str, *, transport: httpx.BaseTransport | N
     """Ask Ollama to load ``model`` (a request without a prompt). Waits until it has: run it off the UI thread."""
     try:
         with _client(_OLLAMA_LOAD_S, transport) as client:
-            _json(client.post(f"{_ollama_root(base_url)}/api/generate", json={"model": model}))
+            _json(client.post(f"{ollama_root(base_url)}/api/generate", json={"model": model}))
         return True
     except Exception as exc:  # noqa: BLE001
         logger.info("ollama did not load the model ({})", _reason(exc))
         return False
+
+
+def ollama_model(name: str, shown: object, length: int | None = None) -> ModelInfo | None:
+    """One Ollama model from its ``/api/show`` answer (None: not described) and the context ``length``
+    it runs with. None for a model that cannot chat."""
+    context = length or _OLLAMA_CONTEXT
+    for key, value in details.items() if isinstance(details := _dig(shown, "model_info"), dict) else ():
+        if key.endswith(".context_length") and (own := _count(value)):
+            context = min(context, own)
+    # Ollama has no output limit of its own; the reply shares the window with the question.
+    limits = ModelInfo(name, context, max(1, context // 4))
+    if not isinstance(capabilities := _dig(shown, "capabilities"), list):
+        return limits
+    if "completion" not in capabilities:
+        return None
+    efforts: frozenset[str] = frozenset()
+    thinks = False
+    if "thinking" in capabilities:
+        values = _dig(shown, "thinking", "values")
+        if values is None or True in _items(values):
+            efforts = _SWITCH_LEVELS
+        efforts = _levels(values) or efforts
+        thinks = bool(efforts) and _dig(shown, "thinking", "default") is not False
+    return ModelInfo(
+        name, limits.context, limits.max_output,
+        frozenset({"text", "image"} if "vision" in capabilities else {"text"}),
+        "tools" in capabilities, efforts, thinks,
+    )
 
 
 class CatalogCapabilities:
@@ -194,7 +222,7 @@ class CatalogCapabilities:
     ) -> None:
         self._entry = entry
         self._ollama = entry.models == "ollama"
-        self._root = _ollama_root(base_url)
+        self._root = ollama_root(base_url)
         self._key_env = key_env
         self._fallback = [m for m in models if isinstance(m, str) and m]
         self._saved_context = _count(context_length)
@@ -295,32 +323,7 @@ class CatalogCapabilities:
             with ThreadPoolExecutor(4) as pool:
                 shown = list(pool.map(show, models))
         return [info for (name, _), answer in zip(models, shown)
-                if (info := self._ollama_info(name, answer, running.get(_ollama_name(name))))]
-
-    def _ollama_info(self, name: str, shown: object, running: int | None) -> ModelInfo | None:
-        context = running or self._saved_context or _OLLAMA_CONTEXT
-        for key, value in details.items() if isinstance(details := _dig(shown, "model_info"), dict) else ():
-            if key.endswith(".context_length") and (own := _count(value)):
-                context = min(context, own)
-        # Ollama has no output limit of its own; the reply shares the window with the question.
-        limits = ModelInfo(name, context, max(1, context // 4))
-        if not isinstance(capabilities := _dig(shown, "capabilities"), list):
-            return limits
-        if "completion" not in capabilities:
-            return None
-        efforts: frozenset[str] = frozenset()
-        thinks = False
-        if "thinking" in capabilities:
-            values = _dig(shown, "thinking", "values")
-            if values is None or True in _items(values):
-                efforts = _SWITCH_LEVELS
-            efforts = _levels(values) or efforts
-            thinks = bool(efforts) and _dig(shown, "thinking", "default") is not False
-        return ModelInfo(
-            name, limits.context, limits.max_output,
-            frozenset({"text", "image"} if "vision" in capabilities else {"text"}),
-            "tools" in capabilities, efforts, thinks,
-        )
+                if (info := ollama_model(name, answer, running.get(_ollama_name(name)) or self._saved_context))]
 
     def _info(self, model: str) -> ModelInfo:
         found = self._answers()
@@ -329,7 +332,7 @@ class CatalogCapabilities:
 
     def _unknown(self, model: str) -> ModelInfo:
         # A window guessed too large loses the start of a chat in silence, so Ollama's is never unknown.
-        known = self._ollama_info(model, None, None) if self._ollama else None
+        known = ollama_model(model, None, self._saved_context) if self._ollama else None
         return known or ModelInfo(model)
 
     # --- answers ---

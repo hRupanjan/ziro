@@ -1,3 +1,4 @@
+import contextlib
 import asyncio
 import builtins
 import getpass
@@ -28,6 +29,8 @@ class _Console:
 
 class _FakeReplInput:
     """Stands in for the REPL's ONE reader: hands the queued answers to the prompt."""
+
+    private_input = contextlib.nullcontext
 
     def __init__(self, answers=()):
         self.answers = list(answers)

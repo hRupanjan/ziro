@@ -8,10 +8,11 @@ loop to await (rebuilds are async). Utility handlers print or write directly.
 from __future__ import annotations
 
 import asyncio
+import getpass
 import sys
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal, TypeVar, cast
 
 from rich.console import Console
 from rich.markup import escape
@@ -33,6 +34,10 @@ if TYPE_CHECKING:
     from ziro.plugins.models import Plugin
 
     from ziro.memory.provider import MemoryEntry, MemoryIndex, MemoryItem, MemoryProvider, Scope
+    from ziro_cli.cli.login import Ask, Say
+    from ziro_cli.repl_input import ReplInput
+
+_T = TypeVar("_T")
 
 
 # ----- non-mutating utilities -----
@@ -901,7 +906,8 @@ def _secrets(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
         async def _ask_and_store() -> None:
             try:
-                value = (await asyncio.to_thread(repl_input.ask, f"{name} (input hidden): ", secret=True)).strip()
+                with repl_input.private_input():
+                    value = (await asyncio.to_thread(repl_input.ask, f"{name} (input hidden): ", secret=True)).strip()
             except (EOFError, KeyboardInterrupt):
                 console.print("cancelled", markup=False)
                 return
@@ -917,65 +923,165 @@ def _secrets(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _terminal(session: ChatSession, console: Console, command: str) -> "ReplInput | None":
+    """The REPL's one input reader, or None after telling the user which ``command`` to run instead. A
+    second reader (``input``, ``getpass``) would race it, and a typed key could reach the model."""
+    repl_input = session.repl_input
+    if repl_input is None or not sys.stdin.isatty():
+        console.print(f"Run `{command}` in a terminal.", markup=False)
+        return None
+    return repl_input
+
+
+async def _sign_in_step(
+    session: ChatSession, console: Console, repl_input: "ReplInput", step: "Callable[[Ask, Say], _T]",
+) -> "_T | None":
+    """Run a step of ``ziro_cli.cli.login`` in a thread, asking on the REPL's reader. None when the user
+    left it or it failed, which is said here."""
+    from ziro_cli.onboarding.login import SignInError
+
+    left = False
+
+    def ask(question: str, hidden: bool) -> str:
+        if left:  # /stop ended the command while the thread was busy: the next line is a chat line
+            raise EOFError
+        return repl_input.ask(question, secret=hidden)
+
+    def say(text: str) -> None:
+        if not left:
+            console.print(text, markup=False, emoji=False, highlight=False, soft_wrap=True)
+
+    try:
+        with repl_input.private_input():
+            return await asyncio.to_thread(step, ask, say)
+    except (EOFError, KeyboardInterrupt):
+        say("Stopped.")
+    except (SignInError, getpass.GetPassWarning) as exc:
+        say(str(exc))
+    finally:
+        left = True
+    return None
+
+
+async def _after_login(session: ChatSession) -> None:
+    """The chat goes on with the login it has now, on its own provider and model (D7)."""
+    from ziro.llm.custom import provider_ready
+
+    active = (session.active_provider, session.active_model)
+    # The defaults can have moved: a chat that never picked a pair would follow them.
+    if active[0] and (session._thread_pair()[:2] != active or not await asyncio.to_thread(provider_ready, active[0])):
+        session.hold_pair()
+    await session.rebind()
+
+
+async def _login_coro(session: ChatSession, console: Console, repl_input: "ReplInput", provider: str | None) -> None:
+    from ziro.hooks.model_switch import ModelSwitchRefused
+    from ziro_cli.cli.login import run_login
+    from ziro_cli.onboarding.login import SignInError, provider_name, save_default_pair
+
+    active = (session.active_provider, session.active_model or "") if session.active_provider else None
+    pair = await _sign_in_step(
+        session, console, repl_input, lambda ask, say: run_login(provider, ask=ask, say=say, active=active))
+    if pair is None:
+        await _after_login(session)
+        return
+    label, model = pair
+    try:
+        await session.rebuild_for_model(
+            model, label, source="picker",
+            approve=lambda req: asyncio.wrap_future(session.approval_queue.push(req, scope="session")))
+    except ModelSwitchRefused as exc:
+        console.print(f"Model switch refused: {exc}", style="yellow", markup=False)
+        await _after_login(session)
+        return
+    try:
+        await asyncio.to_thread(save_default_pair, label, model)
+    except SignInError as exc:
+        console.print(f"This chat uses {provider_name(label)} with {model}. It is not the default: {exc}",
+                      style="yellow", markup=False)
+        return
+    console.print(f"This chat and new chats use {provider_name(label)} with {model}.", style="green", markup=False)
+
+
+def _login(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/login [provider] (F61): the steps of ``ziro login``, then this chat and the default follow the pick."""
+    from ziro_cli.cli.login import NO_KEY_ARGUMENT
+
+    parts = arg.split()
+    if len(parts) > 1:
+        console.print(f"usage: /login [provider]. {NO_KEY_ARGUMENT}", markup=False)
+    elif repl_input := _terminal(session, console, "ziro login"):
+        session.pending_coro = _login_coro(session, console, repl_input, parts[0] if parts else None)
+    return CommandResult()
+
+
+def _logout(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/logout [provider] (F61): the chat keeps its provider and model, and waits when they are signed out."""
+    from ziro_cli.cli.login import run_logout
+
+    parts = arg.split()
+    if len(parts) > 1:
+        console.print("usage: /logout [provider]", markup=False)
+    elif repl_input := _terminal(session, console, "ziro logout"):
+        async def _run() -> None:
+            await _sign_in_step(session, console, repl_input, lambda ask, say: run_logout(
+                parts[0] if parts else None, ask=ask, say=say, active=session.active_provider))
+            await _after_login(session)
+
+        session.pending_coro = _run()
+    return CommandResult()
+
+
 def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """REPL /settings: numbered sections over input(); persists via env_store,
-    then queues the safe live rebinds (key/model → llm rebuild; langfuse →
-    reset handler; DATABASE_URL → next-launch notice)."""
-    import getpass as _getpass
+    """REPL /settings: numbered sections, asked on the REPL's reader. The provider, its key and the model
+    are /login; the others persist via env_store (langfuse → reset handler; DATABASE_URL →
+    next-launch notice)."""
+    repl_input = _terminal(session, console, "ziro setup")
+    if repl_input is not None:
+        session.pending_coro = _settings_coro(session, arg, console, repl_input)
+    return CommandResult()
 
-    from ziro.state.env_store import persist_env, read_env_file
 
-    console.print("[bold]Settings[/bold]  1. api key  2. default model  "
-                  "3. langfuse  4. database url  5. show thread id in footer  "
-                  "(Enter = done)")
-    picked = (arg or input("Section [done]: ")).strip()
-    if picked == "1":
-        key = _getpass.getpass("OpenRouter API key (hidden, Enter keeps): ").strip()
-        if key:
-            persist_env({"OPENROUTER_API_KEY": key})
-            from ziro_cli.secrets_store import plaintext_key_notice
+async def _settings_coro(session: ChatSession, arg: str, console: Console, repl_input: "ReplInput") -> None:
+    from ziro.state.env_store import persist_env
 
-            if notice := plaintext_key_notice():  # F57: saved in plaintext, no credential store
-                console.print(notice, style="yellow", markup=False)
-            model = session.active_model or session.profile.model or \
-                read_env_file().get("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
-            session.pending_coro = session.rebuild_for_model(model)
-            console.print("[dim]key saved, rebinding the model with it[/dim]")
-    elif picked == "2":
-        model = input("Default model id (Enter keeps): ").strip()
-        if model:
-            persist_env({"OPENROUTER_MODEL": model})
-            if session.profile.model is None:
-                session.pending_coro = session.rebuild_for_model(model)
-                console.print(f"[dim]default model → {model} (rebinding)[/dim]")
-            else:
-                console.print(f"[dim]default model → {model} (this agent pins "
-                              f"{session.profile.model}; default applies elsewhere)[/dim]")
-    elif picked == "3":
-        pub = input("LANGFUSE_PUBLIC_KEY (blank clears): ").strip()
-        sec = _getpass.getpass("LANGFUSE_SECRET_KEY (hidden, blank clears): ").strip()
-        host = input("LANGFUSE_HOST (blank keeps): ").strip()
-        updates = {"LANGFUSE_PUBLIC_KEY": pub, "LANGFUSE_SECRET_KEY": sec}
-        if host:
-            updates["LANGFUSE_HOST"] = host
-        persist_env(updates)
-        session.reset_langfuse()
-        console.print("[dim]langfuse updated, tracer reset[/dim]")
-    elif picked == "4":
-        url = input("DATABASE_URL (blank clears): ").strip()
-        persist_env({"DATABASE_URL": url})
-        console.print("[yellow]DATABASE_URL saved, applies on the next launch "
-                      "(the persistence backend cannot hot-swap).[/yellow]")
-    elif picked == "5":
-        from ziro.core.ui_prefs import get_show_thread_in_footer, set_show_thread_in_footer
+    async def ask(question: str, secret: bool = False) -> str:
+        return (await asyncio.to_thread(repl_input.ask, question, secret=secret)).strip()
 
-        current = get_show_thread_in_footer()
-        ans = input(f"Show thread id in footer [{'on' if current else 'off'}] "
-                     "(on/off, Enter keeps): ").strip().lower()
-        if ans in ("on", "off"):
-            set_show_thread_in_footer(ans == "on")
-            console.print(f"[dim]show thread id in footer → {ans}[/dim]")
-    return CommandResult(handled=True)
+    console.print("[bold]Settings[/bold]  1. provider, key and model  2. langfuse  3. database url  "
+                  "4. show thread id in footer  (Enter = done)")
+    try:
+        picked = arg or await ask("Section [done]: ")
+        if picked == "1":
+            await _login_coro(session, console, repl_input, None)
+        elif picked == "2":
+            with repl_input.private_input():
+                pub = await ask("LANGFUSE_PUBLIC_KEY (blank clears): ")
+                sec = await ask("LANGFUSE_SECRET_KEY (hidden, blank clears): ", secret=True)
+                host = await ask("LANGFUSE_HOST (blank keeps): ")
+            updates = {"LANGFUSE_PUBLIC_KEY": pub, "LANGFUSE_SECRET_KEY": sec}
+            if host:
+                updates["LANGFUSE_HOST"] = host
+            persist_env(updates)
+            session.reset_langfuse()
+            console.print("[dim]langfuse updated, tracer reset[/dim]")
+        elif picked == "3":
+            persist_env({"DATABASE_URL": await ask("DATABASE_URL (blank clears): ")})
+            console.print("[yellow]DATABASE_URL saved, applies on the next launch "
+                          "(the persistence backend cannot hot-swap).[/yellow]")
+        elif picked == "4":
+            from ziro.core.ui_prefs import get_show_thread_in_footer, set_show_thread_in_footer
+
+            current = get_show_thread_in_footer()
+            ans = (await ask(f"Show thread id in footer [{'on' if current else 'off'}] "
+                             "(on/off, Enter keeps): ")).lower()
+            if ans in ("on", "off"):
+                set_show_thread_in_footer(ans == "on")
+                console.print(f"[dim]show thread id in footer → {ans}[/dim]")
+    except (EOFError, KeyboardInterrupt):
+        console.print("[dim]Stopped.[/dim]")
+    except getpass.GetPassWarning as exc:
+        console.print(str(exc), markup=False)
 
 
 def _sidebar(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -2026,7 +2132,8 @@ def _repl_prompt_config(session: ChatSession, plugin, console: Console) -> "Awai
 
     async def _prompt() -> None:
         try:
-            await asyncio.to_thread(_prompt_on_repl, plugin, console, repl_input)
+            with repl_input.private_input():
+                await asyncio.to_thread(_prompt_on_repl, plugin, console, repl_input)
         except Exception as exc:  # noqa: BLE001 - config is optional; the command succeeded
             console.print(f"[dim]config prompt skipped: {_safe(exc)}[/dim]")
 
@@ -2470,11 +2577,19 @@ def register_builtins(registry: CommandRegistry) -> None:
                 usage="/model [id|info]", category="config")
     )
     registry.register(
+        Command("login", "Sign in to a provider and pick its model.", _login,
+                aliases=("connect",), usage="/login [provider]", interactive_only=True, category="config")
+    )
+    registry.register(
+        Command("logout", "Sign out of a provider: delete its saved key.", _logout,
+                usage="/logout [provider]", interactive_only=True, category="config")
+    )
+    registry.register(
         Command("secrets", "List, set or delete this home's secrets (values never shown).", _secrets,
                 usage="/secrets [set NAME | delete NAME]", interactive_only=True, category="config")
     )
     registry.register(
-        Command("settings", "Edit API key / model / langfuse / database.", _settings,
+        Command("settings", "Edit provider, key and model / langfuse / database.", _settings,
                 usage="/settings", category="config")
     )
     registry.register(

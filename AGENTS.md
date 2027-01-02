@@ -56,6 +56,7 @@ uv sync                                    # install deps (incl. local guardrail
 uv sync --group voice-local                # + faster-whisper STT + Piper TTS (optional F11 local voice)
 ziro                                       # first run: in-TUI setup wizard → user/thread/agent pickers → chat
 ziro setup                                 # re-run the setup wizard (prefilled)
+ziro login [provider] | ziro logout [provider]  # sign in / out (key from a hidden prompt or stdin, never argv)
 ziro upgrade [--version v|--list|--rollback]  # build the release in ~/.ziro/versions/<v>, then flip the `current` pointer
 ziro config doctor [--json] [--project DIR]  # every problem in every config file Ziro reads (exit 1 on errors)
 python -m ziro_cli.main --user <U>                     # start chat (Textual TUI on a TTY; rich REPL otherwise)
@@ -587,6 +588,16 @@ instant shell. `ziro setup` re-opens the wizard.
   `.env.bak`, created 0600). `/secrets` (REPL: asks on `session.repl_input`, never `getpass`, which
   would race the chat reader; TUI: `SecretInputScreen` masked modal). Not built: `DbSecretStore`, a TUI
   migration prompt (the TUI shows the notice).
+- **Provider login (F61)**: the steps live in `ziro_cli/onboarding/login.py` (config-free, no screen: the list, the
+  free check, save, `plan_sign_out`/`sign_out`); `ziro_cli/cli/login.py` puts them into words (`run_login`,
+  `run_logout`) for `ziro login`, the REPL's `/login`, `/logout`, `/settings` and its first-run setup. They take
+  `ask`/`say`: the REPL passes `session.repl_input.ask` from a thread, the terminal `terminal_ask`. `run_login` saves
+  the login; the CALLER saves the default pair, after the chat switched, so a refused switch changes nothing. The TUI
+  answers these commands itself. No text, error or argparse message may repeat what the user typed.
+  A signed-out provider: `llm/not_connected.py` (`NotConnectedAdapter`, and `SignOutGate`, which stops adapters that
+  were built before the sign-out); both front-ends ask `waits_for()` before each turn and keep the typed text. `keep_pair()` holds an open chat on its
+  provider when the defaults move; only a chat that never had a provider follows them.
+  An own entry whose `headers` hold `Authorization` or `x-api-key` needs no key (`custom.has_header_login`).
 - **Launch order** `compute_steps()`: `wizard` (missing key / forced) → `user` → `flavour` (≥2) → `thread`
   (if any) → `agent` (new thread + ≥2 enabled). Skip-when-trivial throughout. Headless
   (`-p`/`--json`/`chat_once`) never runs wizard/pickers — resolves `--user`/`last_user()`, fails fast.
@@ -1360,7 +1371,7 @@ list plus the files whose location surprises people.
 | `ziro/secrets.py` | F57 `SecretStore` protocol; `get_secret(name, store)` is the one way to read an API key (the CLI's file store is `ziro_cli/secrets_store.py`) |
 | `ziro/usage.py` | F62 `UsageEvent`, `UsageListener` and the process default. `ziro/llm/usage_handler.py` reports finished model calls. |
 | `ziro_cli/usage_store.py` | F62 CLI listener writes one row per completed call to `resolve_user_data_dir() / "usage.db"`. Installed by `main` and `chat_once` only. |
-| `ziro_cli/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init`, `secrets` |
+| `ziro_cli/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init`, `secrets`, `login` |
 | `ziro/io/{references,media_filter}.py`, `ziro/graph/refs_node.py`, `ziro_cli/tui/path_index.py` | `@` references, send-time media filter, ref pre-read node, picker file index |
 | `ziro_cli/tui/` | Textual front-end (`app`/`store`/`messages`/`widgets`/`theme`/`demo`, `screens/`) |
 | `ziro_cli/onboarding/` | F28 flow, torch-free + config-free |

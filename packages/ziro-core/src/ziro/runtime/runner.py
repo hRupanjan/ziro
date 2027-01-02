@@ -1109,6 +1109,46 @@ class TurnRunner:
         if data is not None:
             await self._post_model_switch(data, model)
 
+    def hold_pair(self) -> None:
+        """Store the pair this thread runs on with it, so it stays when the defaults move."""
+        self.provider_override, self.model_override = self.active_provider, self.active_model or None
+        self._persist_thread_llm()
+
+    def keep_pair(self) -> None:
+        """Hold the pair of a chat that had a provider, when the defaults moved (a login or a sign-out,
+        maybe in another ziro process) or its provider is signed out: its history must not go to
+        another provider in silence. A chat that never had one follows the defaults."""
+        if self._injected_llm is not None or self.spawn_ctx is None:
+            return
+        from ziro.llm.custom import connection_problem
+        from ziro.llm.not_connected import NotConnectedAdapter
+
+        if isinstance(self.spawn_ctx.llm, NotConnectedAdapter):
+            return
+        pair = (self.active_provider, self.active_model)
+        if self._resolve_provider_model() != pair or connection_problem(*pair, self.secret_store):
+            self.hold_pair()
+
+    async def rebind(self) -> None:
+        """Build the adapter and the graph again after a login changed. Stores nothing."""
+        self._rebuild_graph()
+
+    async def waits_for(self) -> str | None:
+        """Why this chat cannot send now (a text for the user), or None. Front-ends ask before a
+        turn; ``run_turn`` does not. A login saved since the last turn is picked up here."""
+        if self._injected_llm is not None or self.spawn_ctx is None:
+            return None
+        from ziro.llm.custom import connection_problem, sync_custom_provider
+        from ziro.llm.registry import login_changed
+
+        self.keep_pair()
+        provider, model = self._resolve_provider_model()
+        problem = connection_problem(provider, model, self.secret_store)
+        if problem is None and login_changed(self.spawn_ctx.llm, provider, self.secret_store):
+            sync_custom_provider(provider)
+            await self.rebind()
+        return problem
+
     async def _post_model_switch(self, pre_data: dict[str, object], requested: str) -> None:
         from ziro.hooks.model_switch import post_model_switch
 
@@ -1141,6 +1181,7 @@ class TurnRunner:
         kwargs — not the tool surface or MCP — so this takes the light graph-only
         path; a full _rebuild would reconnect MCP and can re-trigger OAuth and hang
         the switch (F15/F18)."""
+        self.keep_pair()
         self.reasoning_effort = effort
         self._rebuild_graph()
 

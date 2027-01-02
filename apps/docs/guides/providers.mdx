@@ -179,7 +179,7 @@ Then use `my-corp` wherever a provider name goes.
   | --- | --- | --- |
   | `style` | `openai` | `openai` or `anthropic`: the format your service speaks |
   | `base_url` | required | Its address |
-  | `headers` | none | Extra headers for every request |
+  | `headers` | none | Extra headers for every request. An `Authorization` or `x-api-key` header here is its login: no key is needed |
   | `models` | none | Model names to offer when the service's own list cannot be read |
   | `input_modalities` | `["text"]` | What its models take, for example `["text", "image"]` |
 

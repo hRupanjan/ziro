@@ -205,7 +205,7 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 
 ### API keys are stored encrypted
 
-The setup wizard and `/settings` store provider API keys (`OPENROUTER_API_KEY`,
+The setup wizard, `ziro login` and `/settings` store provider API keys (`OPENROUTER_API_KEY`,
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `<LABEL>_API_KEY` for a custom
 provider) in `secrets.enc` in your ziro home (`~/.ziro`, or `$ZIRO_HOME`), not
 in `.env`. The file is AES-GCM encrypted; its key lives in your OS credential
@@ -216,6 +216,8 @@ including API keys ziro does not use itself (such as one an MCP server reads),
 stay where they are.
 
 ```bash
+ziro login                            # pick a provider, paste its key, pick a model
+ziro logout openrouter                # delete the saved key
 ziro secrets set OPENROUTER_API_KEY   # hidden prompt, or piped on stdin
 ziro secrets list                     # names only, never values
 ziro secrets delete OPENROUTER_API_KEY
@@ -227,7 +229,7 @@ you save is written to `.env` in plaintext as before, and ziro warns at start
 with the fix: set `ZIRO_SECRETS_KEY` to the output of `ziro secrets keygen` in
 the environment ziro runs in, then run `ziro secrets migrate`. A provider key
 stored in this home is used before one exported as an environment variable;
-`ziro secrets delete <NAME>` goes back to the exported one. ziro never passes
+`ziro logout <provider>` goes back to the exported one. ziro never passes
 `ZIRO_SECRETS_KEY` on to child processes, and neither it nor
 `ZIRO_SECRET_STORES` can be set from a `.env` file.
 
@@ -341,6 +343,7 @@ Typed into a running session and dispatched before the LLM.
 | `/thread [n\|id\|new]` (`/threads`, `/resume`) | List, resume, or start threads |
 | `/new` (Ctrl+N) | Start a fresh thread |
 | `/model [id\|info]` | Switch the model, rebuilding the LLM; `info` shows its capabilities |
+| `/login [provider]` (`/connect`), `/logout [provider]` | Sign in to a provider or out of it, in the plain chat (in the full-screen chat, run `ziro login` in a terminal) |
 | `/settings` | Edit API key, model, theme, Langfuse, and database |
 | `/think <high\|medium\|low\|off>` | Set reasoning effort live |
 | `/memory` | Show and manage project memory |

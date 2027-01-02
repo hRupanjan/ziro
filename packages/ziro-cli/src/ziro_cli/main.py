@@ -393,6 +393,7 @@ async def chat(
     from ziro_cli.commands.builtins import _print_resume_history, register_builtins
     from ziro_cli.commands.registry import CommandRegistry
     from ziro_cli.commands.session import ChatSession
+    from ziro_cli.onboarding.login import login_refused
     from ziro_cli.repl_input import ReplInput
     from ziro.core.agent_profiles import select_profile
     from ziro.core.config import get_langfuse_handler
@@ -563,8 +564,18 @@ async def chat(
             # starting over. A no-op on an empty/unknown thread.
             if resumed:
                 await _print_resume_history(session, console)
-            if hasattr(session, "resume_pending"):
-                await session.resume_pending()
+            # A cut-off turn is offered once its provider is connected, not before.
+            resume_later = False
+            if problem := await session.waits_for():
+                _say_waiting(console, problem)
+                resume_later = True
+            elif hasattr(session, "resume_pending"):
+                try:
+                    await session.resume_pending()
+                except Exception as exc:  # noqa: BLE001 - only a refused login is handled here
+                    if (refused := login_refused(exc, session.active_provider or "")) is None:
+                        raise
+                    _say_waiting(console, refused)
 
             # ---- F58: the one session queue ----
             # A producer task reads the console WITHOUT blocking the event loop and
@@ -632,7 +643,8 @@ async def chat(
                 ``plain`` runs the text as a message, never as a command: a popped
                 ``steer`` is the user's correction, so a leading ``/`` or ``#`` is
                 part of it and dispatching it would lose the steer."""
-                nonlocal attach, turn_running
+                nonlocal attach, turn_running, resume_later
+                waiting_attach = attach
 
                 def _build_human() -> "HumanMessage | None":
                     """The turn's human message, or ``None`` when the line carries nothing."""
@@ -688,6 +700,15 @@ async def chat(
                         human = _build_human()
                 if human is None:
                     return False
+
+                # A chat whose provider is signed out waits: nothing is sent, commands still run.
+                if problem := await session.waits_for():
+                    attach = waiting_attach
+                    _say_waiting(console, problem)
+                    return False
+                if resume_later:
+                    resume_later = False
+                    await session.resume_pending()
 
                 # F02: interrupt-aware resume loop — a node may call interrupt() and
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
@@ -871,6 +892,15 @@ async def chat(
                         # A cancelled turn left the langfuse tracer mid-span; swap in a
                         # fresh handler so later turns trace cleanly (see reset_langfuse).
                         session.reset_langfuse()
+                    except Exception as exc:  # noqa: BLE001 - only a login problem is handled here
+                        from ziro.llm.not_connected import NotConnected
+
+                        problem = str(exc) if isinstance(exc, NotConnected) else login_refused(
+                            exc, session.active_provider or "")
+                        if problem is None:
+                            raise
+                        _say_waiting(console, problem)
+                        should_quit = False
                     finally:
                         session.current_turn = None
                         _print_fallback_notices(console)
@@ -888,6 +918,8 @@ async def chat(
                         )
                     if should_quit:
                         break
+                    if session.thread_id != thread_before and (problem := await session.waits_for()):
+                        _say_waiting(console, problem)
             finally:
                 stop.set()
                 producer.cancel()
@@ -983,6 +1015,10 @@ async def _print_key_notices(console: Console) -> None:
         console.print(found[0], style="yellow", markup=False)
         await asyncio.to_thread(mark_key_notices_shown, found[1])
     _print_fallback_notices(console)
+
+
+def _say_waiting(console: Console, problem: str) -> None:
+    console.print(problem, style="yellow", markup=False, soft_wrap=True)
 
 
 def _print_fallback_notices(console: Console) -> None:
@@ -1621,6 +1657,14 @@ def main() -> None:
         from ziro_cli.cli.secrets import main as secrets_main
 
         raise SystemExit(secrets_main(argv[1:]))
+    if argv and argv[0] in ("login", "logout"):
+        # F61: sign in to a provider, or out of it.
+        from ziro.state.env_store import load_env_layers
+
+        load_env_layers()
+        from ziro_cli.cli.login import login_main, logout_main
+
+        raise SystemExit((login_main if argv[0] == "login" else logout_main)(argv[1:]))
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).
@@ -1673,11 +1717,10 @@ def main() -> None:
             print("error: no user configured. Run 'ziro' once interactively "
                   "or pass --user", file=sys.stderr)
             sys.exit(1)
-        from ziro.core.config import missing_provider_key
+        from ziro.core.config import headless_problem
 
-        if key_env := missing_provider_key(args.agent):
-            print(f"error: {key_env} is not configured. Run 'ziro' "
-                  "(or 'ziro setup') to set it", file=sys.stderr)
+        if problem := headless_problem(args.agent, args.thread):
+            print(f"error: {problem}", file=sys.stderr)
             sys.exit(1)
 
         # a language server controls how many log lines it causes: its records go to lsp.log, never to the

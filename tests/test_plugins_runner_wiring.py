@@ -134,6 +134,7 @@ class _ReplSession:
         self.ended = False
 
     async def rebuild_for_agent(self, agent_id): return None
+    async def waits_for(self): return None
     def switch_thread(self, thread_id): return None
     def request_stop(self): return False
     def reset_langfuse(self): return None

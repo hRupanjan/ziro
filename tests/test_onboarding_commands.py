@@ -53,21 +53,46 @@ def test_user_command_lists_and_switches(iso, capsys):
     assert s.user_id == "beta"
 
 
-def test_settings_command_repl_persists_and_queues_rebuild(iso, monkeypatch):
+def test_settings_command_asks_on_the_repls_reader(iso, monkeypatch):
+    """Langfuse and the database stay in /settings (the provider section is tested in test_login_cli)."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from ziro.state.env_store import read_env_file
+    from ziro_cli.commands.builtins import _settings
+
+    for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST", "DATABASE_URL"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    asked: list[bool] = []
+    answers = iter(["2", "pk-made-up", "sk-made-up", "", "3", "sqlite:///x.db"])
+
+    def ask(question, *, secret=False):
+        asked.append(secret)
+        return next(answers)
+
+    s = _session()
+    s.reset_langfuse = lambda: None  # type: ignore[method-assign]
+    s.repl_input = SimpleNamespace(ask=ask, private_input=nullcontext)  # type: ignore[assignment]
+    for _ in range(2):
+        assert _settings(s, "", Console()).handled
+        asyncio.run(s.pending_coro)
+    env = read_env_file()
+    assert (env["LANGFUSE_PUBLIC_KEY"], env["LANGFUSE_SECRET_KEY"]) == ("pk-made-up", "sk-made-up")
+    assert env["DATABASE_URL"] == "sqlite:///x.db"
+    assert asked == [False, False, True, False, False, False]
+
+
+def test_settings_command_without_a_terminal_asks_nothing(iso, capsys):
     from rich.console import Console
 
     from ziro_cli.commands.builtins import _settings
-    from ziro.state.env_store import read_env_file
 
     s = _session()
-    s.active_model = "google/gemini-2.5-flash-lite"
-    answers = iter(["2", "anthropic/claude-sonnet-4.5", ""])  # section 2 = model; then done
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
-    res = _settings(s, "", Console())
-    assert res.handled
-    assert read_env_file()["OPENROUTER_MODEL"] == "anthropic/claude-sonnet-4.5"
-    assert s.pending_coro is not None  # profile has no model pin → live rebind queued
-    s.pending_coro.close()  # not awaited in this unit test — avoid the RuntimeWarning
+    assert _settings(s, "", Console()).handled
+    assert s.pending_coro is None and "Run `ziro setup` in a terminal." in capsys.readouterr().out
 
 
 def test_threads_command_resumes_and_switches_agent(iso):

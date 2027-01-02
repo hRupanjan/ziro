@@ -17,6 +17,8 @@ ziro -p "summarize today's notes"   # answer and exit
 | Command | What it does |
 | --- | --- |
 | `ziro` | Start a chat. The first time, it runs the setup, then asks for user, flavour, chat and agent |
+| `ziro login [provider]` | Sign in to a provider and choose the model for new chats. Without a name it shows the list. Options: `--model <model>`, `--address <url>` for Ollama, `--use-exported` to connect with the key in the environment |
+| `ziro logout [provider]` | Sign out: delete the key Ziro saved for this provider in this home |
 | `ziro setup` | Run the setup again: key, provider, model, theme. What you have is filled in |
 | `ziro flavour` | Choose the flavour again, then start |
 | `ziro agents …` | List, add, change and remove agents. See [Manage agents](/reference/manage-agents) |
@@ -34,6 +36,18 @@ ziro -p "summarize today's notes"   # answer and exit
 | `ziro migrate-config` | Put an agent's older split files into one `settings.yaml`. Options: `--path <dir>`, `--dry-run`, `--delete`. See [Configuration](/guides/configuration#migrating-split-files) |
 | `ziro schema` | Write the JSON schemas of the settings files. Needs one option: `--out <dir>`, or `--write` or `--check` in a source checkout |
 | `ziro upgrade` | Install the newest version, keeping installed opt-in extras. Options: `--version <v>`, `--testpypi`, `--list`, `--rollback`, `--without-extras`. All but `--testpypi` need an install made by the [install script](/installation#upgrade) |
+
+`ziro login` asks for the key without showing it. In a script it reads the key from standard input, and a key is
+never an option or an argument:
+
+```bash
+ziro login deepseek --model deepseek-flash < key.txt
+ziro login ollama --address http://192.168.1.5:11434 --model qwen3
+ziro --home work login deepseek
+```
+
+Without a terminal, `--model` is needed unless Ziro knows a good one for the provider. A chat that is open on a
+provider you sign out of keeps its history and waits until you sign in again.
 
 To read the last seven days in a script, run the following command.
 
@@ -113,7 +127,8 @@ For `ziro -p`:
 
 `ziro config doctor` ends with 1 if it finds an error and 2 for wrong usage. `ziro config copy-chats` ends with 1
 if nothing was copied, and 2 outside a project or without `--yes` in a script. `ziro secrets` ends with 1 if the
-key store cannot be used.
+key store cannot be used. `ziro login` and `ziro logout` end with 1 if the provider refused the key or nothing could
+be saved, and 2 for wrong usage.
 
 <Accordion title="More examples">
   ```bash

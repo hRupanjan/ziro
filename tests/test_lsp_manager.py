@@ -337,7 +337,7 @@ async def test_nothing_reaches_stdout_or_stderr(tmp_path, capfd):
         m.shutdown()
     finally:
         logger.remove(hid)
-        logger.add(sys.stderr)
+        logger.add(sys.__stderr__)  # never closed, unlike the stream pytest puts in sys.stderr
     assert "LSP diagnostics" in out
     captured = capfd.readouterr()
     assert captured.out == "" and captured.err == ""

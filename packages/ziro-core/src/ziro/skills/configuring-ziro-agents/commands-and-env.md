@@ -18,6 +18,8 @@
 | `ziro agents sync-launch` | Write the agent list for VS Code |
 | `ziro config doctor [--json] [--project DIR]` | Check every settings file. Exit code 1 on errors |
 | `ziro config copy-chats [--yes]` | Copy chats after changing `data.location` |
+| `ziro login [PROVIDER] [--model M] [--address URL] [--use-exported]` | Sign in and pick the default model. The user types the key there, never in a chat |
+| `ziro logout [PROVIDER]` | Delete the saved key of a provider |
 | `ziro secrets list`, `set NAME`, `delete NAME`, `migrate`, `keygen` | Secret store of this home |
 | `ziro homes` | All homes and the names of their secrets |
 | `ziro usage [today\|7d\|30d\|all] [--json]` | Token counts and reported costs for this home (default 30 days) |
@@ -42,6 +44,7 @@ In a source checkout, put `uv run` in front.
 | --- | --- |
 | `/agent`, `/model`, `/think`, `/mode` | This chat: agent, model, effort, mode |
 | `/usage [today\|7d\|30d\|all]` | Token counts and reported costs (default this chat) |
+| `/login`, `/logout` | Sign in to a provider or out of it (`ziro --no-tui`) |
 | `/settings`, `/secrets` | Provider and key, stored secrets |
 | `/theme`, `/output-style`, `/voice` | Look and sound |
 | `/mcp`, `/lsp`, `/plugins`, `/reload-plugins` | Servers and plugins |

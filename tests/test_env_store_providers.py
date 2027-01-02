@@ -192,7 +192,7 @@ def test_default_provider_builtin_behavior_unchanged(user_home, monkeypatch):
 
 def test_default_provider_follows_the_key_that_is_set(monkeypatch):
     from ziro.core.agent_profiles import get_agent_profile
-    from ziro.core.config import get_default_provider, missing_provider_key
+    from ziro.core.config import get_default_provider, headless_problem
 
     for var in ("ZIRO_LLM_PROVIDER", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(var, raising=False)
@@ -202,7 +202,7 @@ def test_default_provider_follows_the_key_that_is_set(monkeypatch):
     # no built-in agent pins a provider, so one key of any provider is enough
     for agent in ("default", "researcher"):
         assert get_agent_profile(agent).provider is None
-        assert missing_provider_key(agent) is None
+        assert headless_problem(agent) is None
     monkeypatch.setenv("OPENROUTER_API_KEY", "x")
     assert get_default_provider() == "openrouter"
     monkeypatch.setenv("ZIRO_LLM_PROVIDER", "anthropic")  # an explicit choice always wins

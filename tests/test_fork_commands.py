@@ -440,7 +440,7 @@ def test_print_fork_session_runs_on_the_fork(monkeypatch, capsys):
 
     monkeypatch.setattr(cli_main, "_fork_session_or_exit", lambda tid: "NEW")
     monkeypatch.setattr(runner_mod, "print_once", _print_once)
-    monkeypatch.setattr(config, "missing_provider_key", lambda agent: None)
+    monkeypatch.setattr(config, "headless_problem", lambda agent, thread: None)
     monkeypatch.setattr(users, "last_user", lambda: "u")
     monkeypatch.setattr(sys, "argv", ["ziro", "-p", "hi", "--thread", "src", "--fork-session"])
     cli_main.main()

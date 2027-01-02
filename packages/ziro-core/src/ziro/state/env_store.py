@@ -116,12 +116,14 @@ def default_provider(secret_store: "SecretStore | None" = None) -> str:
     A label registered as a custom provider (Task 4) counts as known. Unset: the first
     built-in provider whose key ``secret_store`` (None: the process default) holds, then the
     first entry of ``custom_providers.json`` that is ready and has a model."""
+    from ziro.llm.catalog import catalog_entry
     from ziro.llm.custom import entry_model, load_custom_providers, provider_ready
     from ziro.secrets import get_secret
 
     p = os.environ.get(DEFAULT_PROVIDER_ENV)
     if p:
-        return p if p in _known_providers() else "openrouter"
+        # A catalog provider that is not connected is named, never swapped in silence.
+        return p if p in _known_providers() or catalog_entry(p) else "openrouter"
     for name, env in PROVIDER_ENV.items():
         if get_secret(env["key"], secret_store):
             return name

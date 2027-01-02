@@ -593,6 +593,44 @@ class ChatSession:
             await post_model_switch(
                 self._hook_runner, self.config, self.thread_id, {**data, "to_model": model})
 
+    def hold_pair(self) -> None:
+        """Store the pair this thread runs on with it, so it stays when the defaults move."""
+        from ziro.state.threads_index import set_thread_llm
+
+        set_thread_llm(self.thread_id, self.active_provider, self.active_model or None)
+
+    def keep_pair(self) -> None:
+        """Hold the pair of a chat that had a provider, when the defaults moved or its provider is
+        signed out. Twin of ``TurnRunner.keep_pair``."""
+        from ziro.llm.custom import connection_problem
+        from ziro.llm.not_connected import NotConnectedAdapter
+
+        if self.llm is None or not self.active_provider or isinstance(self.llm, NotConnectedAdapter):
+            return
+        pair = (self.active_provider, self.active_model or "")
+        if self._thread_pair()[:2] != pair or connection_problem(*pair):
+            self.hold_pair()
+
+    async def rebind(self) -> None:
+        """Build the adapter and the graph again after a login changed. Stores nothing."""
+        self.active_provider, self.active_model, _ = self._thread_pair()
+        self._build_override_llm(self.active_model, self.active_provider)
+        self._bind_graph()
+
+    async def waits_for(self) -> str | None:
+        """Why this chat cannot send now (a text for the user), or None. A login saved since the
+        last turn is picked up here. Twin of ``TurnRunner.waits_for``."""
+        from ziro.llm.custom import connection_problem, sync_custom_provider
+        from ziro.llm.registry import login_changed
+
+        self.keep_pair()
+        provider, model, _ = self._thread_pair()
+        problem = connection_problem(provider, model)
+        if problem is None and login_changed(self.llm, provider):
+            sync_custom_provider(provider)
+            await self.rebind()
+        return problem
+
     async def rebuild_for_effort(self, effort: str) -> None:
         """/think <high|medium|low|off>: re-bind the LLM at a new reasoning effort and
         rebuild the graph that binds it. Tool-registry unchanged (mirrors
@@ -603,6 +641,7 @@ class ChatSession:
         provider, so it's threaded through unchanged, never re-derived here."""
         from ziro.core.config import get_default_model
 
+        self.keep_pair()
         self.reasoning_effort = effort
         model = self.active_model or self.profile.model or get_default_model(self.active_provider)
         self._build_override_llm(model, self.active_provider)

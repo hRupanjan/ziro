@@ -223,7 +223,8 @@ def test_unreadable_store_falls_back_to_the_exported_key_and_says_so(
         worker.join()
     finally:
         logger.remove(sink)
-        logger.add(sys.stderr)
+        assert sys.__stderr__ is not None
+        logger.add(sys.__stderr__)  # never closed, unlike the stream pytest puts in sys.stderr
     text = (f"OpenRouter: ziro could not read the stored login from `file` ({default_store().path} is corrupt), "
             f"so it uses the exported `{NAME}`.")
     assert sum(text in line for line in logged) == 1 and "made-up" not in "".join(logged)

@@ -214,7 +214,7 @@ def test_default_provider_falls_to_a_ready_entry(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("OPENCODE_API_KEY", "k")
     assert env_store.default_provider() == "opencode-zen"  # file order
     assert env_store.default_provider(_Store()) == "ollama"  # an agent's own store decides
-    assert env_store.api_key_present() and config.missing_provider_key() is None
+    assert env_store.api_key_present() and config.headless_problem() is None
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     assert env_store.default_provider() == "anthropic"
     monkeypatch.setenv("ZIRO_LLM_PROVIDER", "ollama")
@@ -245,14 +245,16 @@ def test_default_model_is_the_entrys_first(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_missing_key_names_the_key_or_the_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert config.missing_provider_key() == "OPENROUTER_API_KEY"
+    assert config.headless_problem() == (
+        "OPENROUTER_API_KEY is not set. Run `ziro login openrouter`, or export the key.")
     _connect("deepseek", "m")
     monkeypatch.setenv("ZIRO_LLM_PROVIDER", "deepseek")
-    assert config.missing_provider_key() == "DEEPSEEK_API_KEY"
+    not_connected = "DeepSeek is not connected. Run `ziro login deepseek`."
+    assert config.headless_problem() == not_connected
     monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
-    assert config.missing_provider_key() is None
+    assert config.headless_problem() is None
     custom.remove_custom_provider("deepseek")  # the key is there, the provider is not connected
-    assert config.missing_provider_key() == "deepseek"
+    assert config.headless_problem() == not_connected
 
 
 def test_untrusted_project_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
