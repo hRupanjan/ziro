@@ -296,6 +296,20 @@ def test_login_in_another_home(tmp_path: Path, server: Server) -> None:
 # -- the steps --------------------------------------------------------------------------------------
 
 
+def test_ollama_model_prompt_accepts_untagged_latest(server: Server) -> None:
+    assert Talk("", "qwen3", "").login("ollama") == ("ollama", "qwen3:latest")
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_ollama_window_command(platform: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    note = login.ollama_window_note(4096)
+    if platform == "win32":
+        assert "PowerShell" in note and "`$env:OLLAMA_CONTEXT_LENGTH=64000; ollama serve`" in note
+    else:
+        assert "Or start Ollama with `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`." in note
+
+
 def test_ollama_login(server: Server) -> None:
     server.loaded = False
     talk = Talk("nonsense", "http://192.168.1.5:11434/v1", "1")
@@ -306,7 +320,7 @@ def test_ollama_login(server: Server) -> None:
     assert "Type an address like" in talk.text and "without encryption" in talk.text
     assert "Loading qwen3:latest in Ollama..." in talk.text
     assert ("Ollama gives this model 4096 tokens. Ziro needs about 64000 to work well. In the Ollama app, raise the "
-            "context length in Settings. Or start Ollama with `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`.") in talk.text
+            "context length in Settings.") in talk.text
     assert " 1. qwen3:latest\n" in talk.text and " 2. plain:1b  (no tools)" in talk.text
 
     server.window = 128_000

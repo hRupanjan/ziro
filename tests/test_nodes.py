@@ -231,6 +231,7 @@ def test_agent_node_retries_returned_error_with_backoff(monkeypatch, tmp_path):
     assert fake_llm.invoke.call_count == 3
     assert slept == list(nodes_mod._RETURNED_FAILURE_BACKOFF_S)
     assert out["messages"][-1].content == "real answer"
+    fake_llm.context_window.assert_not_called()
 
 
 def test_agent_node_does_not_retry_after_partial_stream(monkeypatch, tmp_path):
@@ -251,6 +252,33 @@ def test_agent_node_does_not_retry_after_partial_stream(monkeypatch, tmp_path):
     node(state, _make_config())
 
     assert fake_llm.invoke.call_count == 1
+    fake_llm.context_window.assert_not_called()
+
+
+@pytest.mark.parametrize("window", [4096, 6300, None])
+def test_empty_reply_explains_only_a_known_context_overflow(monkeypatch, tmp_path, window):
+    import ziro.graph.nodes as nodes_mod
+    from langchain_core.messages import AIMessage
+    from ziro import compaction
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(nodes_mod.time, "sleep", lambda s: None)
+    count = MagicMock(return_value=6300)
+    monkeypatch.setattr(compaction, "count_request_tokens", count)
+    node, llm = _make_node(nodes_mod, tmp_path, {"fallback_messages": ["ordinary fallback"]})
+    llm.context_window.return_value = window
+    llm.model = "gemma4:latest"
+    llm.invoke.return_value = AIMessage(content="", response_metadata={"finish_reason": "stop"})
+    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
+    reply = node(state, _make_config())["messages"][-1]
+    assert llm.invoke.call_count == 3
+    assert reply.response_metadata == {"ziro_fallback": {"finish_reason": "stop"}}
+    if window == 4096:
+        sent = llm.invoke.call_args.args[0]
+        count.assert_called_once_with(sent[0].content, 0, sent[1:], llm.model)
+        assert "context is 4096 tokens" in reply.content and "request needs about 6300" in reply.content
+    else:
+        assert reply.content == "ordinary fallback"
 
 
 def test_agent_node_falls_back_after_last_returned_error(monkeypatch, tmp_path):

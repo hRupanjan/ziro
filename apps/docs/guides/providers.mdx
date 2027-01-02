@@ -82,6 +82,14 @@ Ziro may load the model to check how many tokens it can use at once. If the cont
 below 64,000 tokens, you can continue, but the instructions and chat may not fit. Raise the
 context length in Ollama's **Settings**, or start the server with this command.
 
+On Windows, use PowerShell.
+
+```powershell
+$env:OLLAMA_CONTEXT_LENGTH=64000; ollama serve
+```
+
+On macOS or Linux, use the terminal.
+
 ```bash
 OLLAMA_CONTEXT_LENGTH=64000 ollama serve
 ```

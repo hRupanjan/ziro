@@ -19,7 +19,7 @@ from collections.abc import Callable, Sequence
 from typing import NoReturn
 
 from ziro.llm.catalog import CatalogEntry, catalog_entry
-from ziro.llm.catalog_models import ollama_load, ollama_root, ollama_running_context
+from ziro.llm.catalog_models import ollama_load, ollama_name, ollama_root, ollama_running_context
 from ziro.llm.custom import entry_model, linked_entry, load_custom_providers, provider_ready
 from ziro.state.env_store import default_provider, provider_env
 from ziro_cli.onboarding.login import (
@@ -94,7 +94,7 @@ def _known_label(typed: str) -> str:
 
 def _pick_model(
     models: Sequence[str], ask: Ask, say: Say, *, current: str = "", notes: dict[str, str] | None = None,
-    only_listed: bool = False,
+    ollama: bool = False,
 ) -> str | None:
     """A model from ``models`` by number, name, or a few letters that narrow the list. None when the
     user leaves it."""
@@ -115,9 +115,11 @@ def _pick_model(
             return shown[int(answer) - 1]
         if answer in every:
             return answer
+        if ollama and (tagged := ollama_name(answer)) in every:
+            return tagged
         if found := [model for model in every if answer.lower() in model.lower()]:
             shown = found
-        elif only_listed or not usable_model(answer):
+        elif ollama or not usable_model(answer):
             say("That is not in the list.")
         elif not every or _asked(ask, "That is not in the list. Use it anyway? [y/N]: ").lower() in ("y", "yes"):
             return answer
@@ -205,15 +207,16 @@ def _ollama(
     save_sign_in(entry, key=None, base_url=root)
     say("Ollama is connected.")
     names = [info.id for info in result.models]
+    picked: str | None
     if model:
-        picked = next((name for name in names if name in (model, f"{model}:latest")), None)
-        if picked is None:
+        picked = model if model in names else ollama_name(model)
+        if picked not in names:
             raise SignInError("Ollama does not have that model. Get it with `ollama pull <model>`, then try again.")
     else:
         notes = {info.id: "  (no tools)" for info in result.models if info.tools is False}
         try:
             picked = _pick_model(names, ask, say, current=current if current in names else "", notes=notes,
-                                 only_listed=True)
+                                 ollama=True)
         except EOFError:
             picked = None
         if picked is None:

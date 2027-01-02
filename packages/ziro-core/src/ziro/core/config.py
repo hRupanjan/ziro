@@ -84,7 +84,7 @@ def headless_problem(agent: str | None = None, thread_id: str | None = None, mod
     from ziro.llm.capabilities import model_owner
     from ziro.llm.catalog import catalog_entry
     from ziro.llm.custom import load_custom_providers, provider_ready
-    from ziro.state.env_store import PROVIDER_ENV, provider_env
+    from ziro.state.env_store import DEFAULT_PROVIDER_ENV, PROVIDER_ENV, provider_env
     from ziro.state.threads_index import thread_llm
 
     try:
@@ -99,6 +99,8 @@ def headless_problem(agent: str | None = None, thread_id: str | None = None, mod
     row = catalog_entry(provider)
     name = row.name if row else provider
     if not provider_ready(provider):
+        if provider == "openrouter" and not (stored_provider or pinned or chosen or os.getenv(DEFAULT_PROVIDER_ENV)):
+            return "No provider is connected. Run `ziro login`."
         if provider in PROVIDER_ENV or (row is None and provider in load_custom_providers()):
             return (f"{provider_env(provider)['key']} is not set. Run `ziro login {provider}`, or export the key.")
         return f"{name} is not connected. Run `ziro login {provider}`."

@@ -129,14 +129,14 @@ def ollama_root(base_url: str) -> str:
     return base_url.rstrip("/").removesuffix("/v1").rstrip("/")
 
 
-def _ollama_name(model: str) -> str:
+def ollama_name(model: str) -> str:
     """Ollama reads a name without a tag as ``:latest``, and lists it that way."""
     return model if ":" in model.rpartition("/")[2] else f"{model}:latest"
 
 
 def _running(answer: object) -> dict[str, int]:
     return {
-        _ollama_name(name): length for m in _items(_dig(answer, "models"))
+        ollama_name(name): length for m in _items(_dig(answer, "models"))
         if isinstance(name := _dig(m, "name"), str) and (length := _count(_dig(m, "context_length")))
     }
 
@@ -165,7 +165,7 @@ def ollama_running_context(
     """The context length of ``model`` as it runs now; None when it does not run or nothing answers."""
     try:
         with _client(_OLLAMA_TIMEOUT_S, transport) as client:
-            return _running(_json(client.get(f"{ollama_root(base_url)}/api/ps"))).get(_ollama_name(model))
+            return _running(_json(client.get(f"{ollama_root(base_url)}/api/ps"))).get(ollama_name(model))
     except Exception as exc:  # noqa: BLE001
         logger.info("ollama did not say what is running ({})", _reason(exc))
         return None
@@ -243,6 +243,10 @@ class CatalogCapabilities:
         self._shown: dict[tuple[str, str], object] = {}  # (name, digest) -> /api/show, which only a new digest changes
 
     # --- reading ---
+
+    @property
+    def ollama_address(self) -> str:
+        return self._root if self._ollama else ""
 
     def _answers(self) -> dict[str, ModelInfo]:
         """The models by id; empty when the provider gave no answer yet."""
@@ -328,11 +332,11 @@ class CatalogCapabilities:
             with ThreadPoolExecutor(4) as pool:
                 shown = list(pool.map(show, models))
         return [info for (name, _), answer in zip(models, shown)
-                if (info := ollama_model(name, answer, running.get(_ollama_name(name)) or self._saved_context))]
+                if (info := ollama_model(name, answer, running.get(ollama_name(name)) or self._saved_context))]
 
     def _info(self, model: str) -> ModelInfo:
         found = self._answers()
-        info = found.get(model) or (found.get(_ollama_name(model)) if self._ollama else None)
+        info = found.get(model) or (found.get(ollama_name(model)) if self._ollama else None)
         return info or self._unknown(model)
 
     def _unknown(self, model: str) -> ModelInfo:

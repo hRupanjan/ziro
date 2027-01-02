@@ -10,6 +10,7 @@ import contextlib
 import io
 import ipaddress
 import os
+import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -209,8 +210,10 @@ def ollama_address(text: str) -> str:
 
 def ollama_window_note(length: int | None) -> str:
     if length and length < _WINDOW:
+        command = (f"in PowerShell with `$env:OLLAMA_CONTEXT_LENGTH={_WINDOW}; ollama serve`"
+                   if sys.platform == "win32" else f"with `OLLAMA_CONTEXT_LENGTH={_WINDOW} ollama serve`")
         return (f"Ollama gives this model {length} tokens. Ziro needs about {_WINDOW} to work well. In the Ollama app, "
-                f"raise the context length in Settings. Or start Ollama with `OLLAMA_CONTEXT_LENGTH={_WINDOW} ollama serve`.")
+                f"raise the context length in Settings. Or start Ollama {command}.")
     return ""
 
 

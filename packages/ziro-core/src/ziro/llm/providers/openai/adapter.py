@@ -84,8 +84,19 @@ class OpenAIAdapter(LLMAdapter):
         # Another in-flight call can disable usage while this request waits.
         return kwargs, bool(getattr(self._chat_model, "stream_usage", False))
 
-    def _drop_rejected_option(self, exc: BaseException, kwargs: dict, stream_usage: bool) -> bool:
-        """Each retry removes one option that was still enabled for this request."""
+    def _retry_after_error(self, exc: BaseException, kwargs: dict, stream_usage: bool) -> bool:
+        """Explain a stopped Ollama server, or retry without a rejected request option."""
+        from ziro.llm.catalog_models import CatalogCapabilities
+
+        if isinstance(self._gate, CatalogCapabilities) and self._gate.ollama_address:
+            from openai import APIConnectionError, APITimeoutError
+
+            if isinstance(exc, APIConnectionError) and not isinstance(exc, APITimeoutError):
+                from ziro.llm.not_connected import NotConnected
+
+                raise NotConnected(f"Ollama does not answer at {self._gate.ollama_address}. "
+                                   "Start Ollama, then send the message again.") from exc
+
         if "prompt_cache_key" in kwargs and _rejects_cache_key(exc):
             if not self._cache_key_state["rejected"]:
                 self._cache_key_state["rejected"] = True
@@ -166,7 +177,7 @@ class OpenAIAdapter(LLMAdapter):
             try:
                 return self._runnable.invoke(messages, config, **kwargs)
             except Exception as exc:
-                if not self._drop_rejected_option(exc, kwargs, stream_usage):
+                if not self._retry_after_error(exc, kwargs, stream_usage):
                     raise
 
     async def ainvoke(
@@ -177,7 +188,7 @@ class OpenAIAdapter(LLMAdapter):
             try:
                 return await self._runnable.ainvoke(messages, config, **kwargs)
             except Exception as exc:
-                if not self._drop_rejected_option(exc, kwargs, stream_usage):
+                if not self._retry_after_error(exc, kwargs, stream_usage):
                     raise
 
     def stream(
@@ -192,7 +203,7 @@ class OpenAIAdapter(LLMAdapter):
                     yield chunk
                 return
             except Exception as exc:
-                if started or not self._drop_rejected_option(exc, kwargs, stream_usage):
+                if started or not self._retry_after_error(exc, kwargs, stream_usage):
                     raise
 
     async def astream(
@@ -207,7 +218,7 @@ class OpenAIAdapter(LLMAdapter):
                     yield chunk
                 return
             except Exception as exc:
-                if started or not self._drop_rejected_option(exc, kwargs, stream_usage):
+                if started or not self._retry_after_error(exc, kwargs, stream_usage):
                     raise
 
     def bind_tools(self, tools: list[BaseTool]) -> "OpenAIAdapter":
