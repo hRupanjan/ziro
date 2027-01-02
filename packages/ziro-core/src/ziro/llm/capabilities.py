@@ -45,6 +45,17 @@ def provider_of_model(model: str) -> str | None:
     return None
 
 
+def model_owner(model: str, active: str) -> str:
+    """Only native providers use the model name to switch hosts."""
+    from ziro.llm.catalog import catalog_entry
+    from ziro.llm.model_tiers import TIER_TOKENS
+
+    entry = catalog_entry(active)
+    if entry and entry.builtin and model not in TIER_TOKENS:
+        return provider_of_model(model) or active
+    return active
+
+
 def list_models(provider: str | None = None) -> list[str]:
     """The active provider's own model list, live from its source."""
     return _caps(provider).list_models()

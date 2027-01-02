@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from tests.provider_pairs import model_choices
 from ziro.runtime.runner import TurnRunner
 
 
@@ -150,3 +151,75 @@ def test_wire_graph_passes_resolved_pair_not_profile_pin(monkeypatch):
                         lambda *a, **kw: seen.update(kw))
     r._wire_graph(object())
     assert (seen["provider"], seen["model"]) == ("anthropic", "claude-opus-4-8")
+
+
+@model_choices
+def test_model_choice_survives_resume_agent_change_and_restart(
+    monkeypatch, tmp_path, active, model, explicit, expected,
+):
+    from unittest.mock import AsyncMock
+
+    from ziro.state import threads_index
+
+    monkeypatch.setattr(threads_index, "index_path", lambda: tmp_path / "threads.json")
+    tid = "u_default_aaaa1111"
+    threads_index.set_thread_llm(tid, active, "previous")
+    runner = TurnRunner("u", agent=None, interactive=True, thread_id=tid, profile=_Profile())
+    monkeypatch.setattr(runner, "_rebuild_graph", lambda: None)
+    monkeypatch.setattr(runner, "_rebuild", AsyncMock())
+
+    class OtherProfile(_Profile):
+        agent_id = "other"
+        provider = "another-proxy"
+        model = "other-model"
+
+    monkeypatch.setattr("ziro.core.agent_profiles.get_agent_profile", lambda _: OtherProfile())
+    asyncio.run(runner.switch_model(model, explicit))
+    assert (runner.provider_override, runner.model_override) == (expected, model)
+    asyncio.run(runner.switch_agent("other"))
+    assert (runner.active_provider, runner.active_model) == (expected, model)
+    assert threads_index.thread_llm(tid) == (expected, model)
+    restarted = TurnRunner("u", agent=None, interactive=True, thread_id=tid, profile=_Profile())
+    assert (restarted.active_provider, restarted.active_model) == (expected, model)
+
+
+def test_flavour_model_goes_to_the_flavours_provider(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from ziro.core.flavour_apply import apply_flavour
+    from ziro.core.flavours import FlavourManifest
+
+    runner = _runner(monkeypatch, provider="openai")
+    monkeypatch.setattr(runner, "rebuild_for_agent", AsyncMock())
+    monkeypatch.setattr(runner, "_rebuild_graph", lambda: None)
+    monkeypatch.setattr("ziro.state.threads_index.set_thread_llm", Mock())
+    flavour = FlavourManifest("test", "", "default", provider="opencode-zen", model="claude-x")
+    asyncio.run(apply_flavour(flavour, runner, Mock()))
+    assert (runner.active_provider, runner.active_model) == ("opencode-zen", "claude-x")
+
+
+def test_startup_model_stays_on_gateway_after_agent_change(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "opencode-zen")
+    monkeypatch.setattr("ziro.state.threads_index.set_thread_llm", Mock())
+    runner = _runner(monkeypatch, model="claude-x")
+    assert runner.active_provider == "opencode-zen"
+    monkeypatch.setattr(runner, "_rebuild", AsyncMock())
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openai")
+    monkeypatch.setattr("ziro.core.agent_profiles.get_agent_profile", lambda _: _Profile())
+    asyncio.run(runner.switch_agent("other"))
+    assert (runner.active_provider, runner.active_model) == ("opencode-zen", "claude-x")
+
+
+def test_switch_resolves_tier_once_without_guessing(monkeypatch):
+    from unittest.mock import Mock
+
+    runner = _runner(monkeypatch, provider="openai", model="initial")
+    monkeypatch.setattr(runner, "_rebuild_graph", lambda: None)
+    monkeypatch.setattr("ziro.state.threads_index.set_thread_llm", Mock())
+    monkeypatch.setenv("OPENAI_EXECUTION_MODEL", "claude-x")
+    monkeypatch.setattr("ziro.llm.capabilities.provider_of_model", lambda _: pytest.fail("guessed a tier"))
+    asyncio.run(runner.switch_model("${EXECUTION_MODEL}"))
+    monkeypatch.setenv("OPENAI_EXECUTION_MODEL", "different")
+    assert runner._resolve_provider_model() == ("openai", "claude-x")

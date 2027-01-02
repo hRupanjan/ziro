@@ -801,7 +801,7 @@ def test_switch_thread_no_rebuild_when_resolved_pair_unchanged(monkeypatch):
     no llm/graph rebuild (mirrors TurnRunner.switch_thread's no-op branch)."""
     monkeypatch.setattr("ziro.core.config.get_default_provider", lambda *_: "openrouter")
     monkeypatch.setattr(
-        "ziro.core.config.compatible_model", lambda pinned, provider: "default/model"
+        "ziro.core.config.compatible_model", lambda pinned, provider, named_with=None: "default/model"
     )
     monkeypatch.setattr("ziro.state.threads_index.thread_llm", lambda tid: (None, None))
     s = make_session(

@@ -27,7 +27,7 @@ class FlavourSession(Protocol):
     applies identically through either front-end without a concrete import."""
 
     async def rebuild_for_agent(self, agent_id: str) -> None: ...
-    async def rebuild_for_model(self, model: str) -> None: ...
+    async def rebuild_for_model(self, model: str, provider: str | None = None) -> None: ...
     async def rebuild_for_effort(self, effort: str) -> None: ...
 
 
@@ -78,7 +78,7 @@ async def apply_flavour(
     # agent swap alone takes the model from the NEW agent's meta, so a flavour model
     # would otherwise be dead). rebuild_for_model / rebuild_for_effort exist (F14/F15).
     if manifest.model:
-        await session.rebuild_for_model(manifest.model)
+        await session.rebuild_for_model(manifest.model, manifest.provider)
     if manifest.reasoning_effort:
         await session.rebuild_for_effort(manifest.reasoning_effort)
 

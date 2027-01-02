@@ -66,6 +66,15 @@ if TYPE_CHECKING:
     from ziro.sources import ProfileLike
 
 
+def _active_pair(
+    profile: ProfileLike, model: str | None, provider: str | None, secret_store: SecretStore | None,
+) -> tuple[str, str]:
+    from ziro.core.config import compatible_model, get_default_provider
+
+    prov = provider or profile.provider or get_default_provider(secret_store)
+    return prov, model or compatible_model(profile.model, prov, profile.provider)
+
+
 def _build_compaction_node(
     profile: ProfileLike,
     registry,
@@ -101,11 +110,10 @@ def _build_compaction_node(
     from ziro.compaction.summarizer import make_summarizer
     from ziro.compaction.tokenizer import count_tokens
     from ziro.compaction.window import resolve_context_window
-    from ziro.core.config import get_default_model, get_default_provider, get_summary_llm
+    from ziro.core.config import get_summary_llm
     from ziro.graph.nodes import BASE_SYSTEM, code_only_wording, skill_discovery_wording
 
-    _prov = provider or profile.provider or get_default_provider(secret_store)
-    model = model or profile.model or get_default_model(_prov)
+    _prov, model = _active_pair(profile, model, provider, secret_store)
     window = resolve_context_window(model, cfg, _prov)
 
     summarizer = None
@@ -185,10 +193,11 @@ def _build_reflect_node(profile, store, model: str | None = None, provider: str 
     from ziro.memory.node import make_reflect_memory_node
     from ziro.memory.reflection import make_reflector
 
+    provider, model = _active_pair(profile, model, provider, secret_store)
     reflector = make_reflector(
         get_reflection_llm(
-            cfg, model or profile.model, retry_cfg=profile.load_retry_config(),
-            provider=provider or profile.provider, secret_store=secret_store, on_usage=on_usage,
+            cfg, model, retry_cfg=profile.load_retry_config(),
+            provider=provider, secret_store=secret_store, on_usage=on_usage,
         ),
         cfg,
     )
@@ -208,18 +217,16 @@ def _extraction_llm(
     does. A ``ModelRef`` carries its own provider, else the one that owns the model id,
     else the active provider.
     """
-    from ziro.core.config import get_default_model, get_default_provider
-    from ziro.llm.capabilities import provider_of_model
+    from ziro.llm.capabilities import model_owner
     from ziro.llm.model_tiers import resolve_model_token
     from ziro.llm.registry import build_adapter
 
-    active_provider = provider or profile.provider or get_default_provider(secret_store)
-    active_model = model or profile.model or get_default_model(active_provider)
+    active_provider, active_model = _active_pair(profile, model, provider, secret_store)
     ref = cfg.extract_model
     if ref is None:
         pair_provider, pair_model = active_provider, active_model
     else:
-        pair_provider = ref.provider or provider_of_model(ref.model) or active_provider
+        pair_provider = ref.provider or model_owner(ref.model, active_provider)
         pair_model = ref.model
     return build_adapter(
         pair_provider,
@@ -497,13 +504,8 @@ def build_graph(
         profile: ProfileLike selecting per-agent config (persona, tool policy,
                  guardrails). If None, the default agent (project-root config
                  files) is used — identical to single-agent behavior.
-        model: ACTIVE model id sizing the compaction window (e.g. after a
-               runtime ``/model``/provider switch). None → falls back to
-               ``profile.model or get_default_model(provider)`` — identical to
-               pre-existing behavior.
-        provider: ACTIVE provider sizing the compaction window. None → falls
-                  back to ``profile.provider`` — identical to pre-existing
-                  behavior.
+        model: Active model id, falling back to a compatible agent pin or provider default.
+        provider: Active provider, falling back to the agent or global default.
         register_interrupt_runner: whether this build should become the
                   process's active interrupt-hook runner (F30's
                   ``set_interrupt_hook_runner``). Default True for every
@@ -588,10 +590,7 @@ def build_graph(
     # compaction's master flag is off (it bounds a single oversized ToolMessage
     # regardless). When enabled, tighten it to the model's window via
     # ``resolve_tool_message_cap`` so a big tool dump scales per-model.
-    from ziro.core.config import get_default_model, get_default_provider
-
-    _prov = provider or profile.provider or get_default_provider(secret_store)
-    _model = model or profile.model or get_default_model(_prov)
+    _prov, _model = _active_pair(profile, model, provider, secret_store)
     _compaction_cfg = profile.load_compaction_config()
     if _compaction_cfg.enabled:
         from ziro.compaction.window import resolve_context_window, resolve_tool_message_cap
@@ -673,7 +672,7 @@ def build_graph(
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---
     compaction_node = _build_compaction_node(
         profile, registry, core_tools, meta_tools, store,
-        model=model, provider=provider, runner=runner, secret_store=secret_store, on_usage=on_usage, code_mode=code_mode,
+        model=_model, provider=_prov, runner=runner, secret_store=secret_store, on_usage=on_usage, code_mode=code_mode,
     )
 
     from ziro.context.node import make_context_node
@@ -694,7 +693,7 @@ def build_graph(
     # then background extraction). A genuine assistant reply routes through it; blocked
     # input and empty-reply fallback keep terminating at END (nothing worth keeping).
     memory_post_node, extractor = _build_memory_post_node(
-        profile, store, model=model, provider=provider, secret_store=secret_store, on_usage=on_usage)
+        profile, store, model=_model, provider=_prov, secret_store=secret_store, on_usage=on_usage)
     reply_end = "memory_post" if memory_post_node is not None else END
     if compaction_node is not None and extractor is not None:
         # Hand the span compaction drops to the extractor before it is lost.

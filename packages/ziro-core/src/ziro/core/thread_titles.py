@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ziro.core.config import get_summary_llm
+from ziro.core.config import compatible_model, get_default_provider, get_summary_llm
 from ziro.usage import background_call
 
 if TYPE_CHECKING:
@@ -49,9 +49,11 @@ async def maybe_title_thread(
             human=(human_text or "")[:_SNIPPET_MAX],
             reply=(reply_text or "")[:_SNIPPET_MAX],
         )
+        provider = provider or profile.provider or get_default_provider(secret_store)
         llm = get_summary_llm(
-            profile.load_compaction_config(), model=model or profile.model,
-            provider=provider or profile.provider, secret_store=secret_store, on_usage=on_usage,
+            profile.load_compaction_config(),
+            model=model or compatible_model(profile.model, provider, profile.provider),
+            provider=provider, secret_store=secret_store, on_usage=on_usage,
         )
         with background_call(thread_id):
             result = await llm.ainvoke(prompt)

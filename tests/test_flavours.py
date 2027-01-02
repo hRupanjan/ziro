@@ -142,7 +142,7 @@ class _StubSession:
     async def rebuild_for_agent(self, agent_id):
         self.calls.append(("agent", agent_id))
 
-    async def rebuild_for_model(self, model):
+    async def rebuild_for_model(self, model, provider=None):
         self.calls.append(("model", model))
 
     async def rebuild_for_effort(self, effort):
