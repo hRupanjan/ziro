@@ -16,6 +16,8 @@ the system prompt::
       - memory:save_memory
     namespaces:             # whole namespaces (expanded to all their tools)
       - rag
+    disallowed_tools:       # taken away from the above, or from the parent's tools when neither is given
+      - rag:search_rag
     skills:                 # scoped skill names (subdirs under skills/)
       - deep-research
     soul: |                 # optional → soul_prompt

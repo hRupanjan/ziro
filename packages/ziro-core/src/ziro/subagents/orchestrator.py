@@ -10,8 +10,9 @@ Safety rails (all enforced here, before any compile/LLM where possible):
     the child config carries ``depth + 1`` so grandchildren are bounded.
   * **Spawn cap** — ``len(state["subagent_runs"]) >= policy.max_spawns_per_thread`` → ``cap``.
   * **Allow/deny** — denylist + (optional) allowlist + disabled child profile → ``denied``.
-  * **Permission inheritance** — child tool rights = intersection of the child
-    profile's tool policy and the parent's *current* rights (inherit, never widen).
+  * **Tool resolution** — a child gets the tools its file declares, or its parent's
+    *current* ones when it declares none, minus its disallowed tools; never one the
+    parent is denied, and never a write/shell tool the parent would have to ask for.
   * **Recursion bound** — the child graph runs with ``recursion_limit`` so a stuck
     child surfaces as ``recursion`` instead of hanging.
   * **Thread namespacing** — child runs on ``f"{parent_thread}::sub::{agent_id}::{n}-{uuid12}"``,
@@ -209,8 +210,14 @@ def _fingerprint(rights: set[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Permission inheritance (F06 dependency): inherit, never widen
+# Tool resolution: declared tools, else the parent's; the parent's verdict gates both
 # ---------------------------------------------------------------------------
+
+def _named_tools(registry: "ToolRegistry", names: list[str]) -> set[str]:
+    """``names`` with namespace tokens expanded. Unlike ``expand`` alone, a concrete name adds no companions:
+    a tool nobody named would be reported as withheld."""
+    return {q for n in names for q in ([n] if ":" in n and not n.endswith(":*") else registry.expand([n]))}
+
 
 def resolve_parent_rights(
     state: dict,
@@ -219,17 +226,31 @@ def resolve_parent_rights(
     parent_core: list[str] | None = None,
     registry: "ToolRegistry | None" = None,
 ) -> set[str]:
-    """The parent's *current* tool rights — the hard ceiling for any child.
+    """The tools the parent holds *now*: what a child that declares none inherits.
 
-    Until plan 06's formal ``Rights`` lands, the ceiling is the parent's bound +
-    active set: its profile core tools (``parent_core``), its active deferred tools
-    (``state["active_tools"]``), and any thread-granted permissions
-    (``state["tool_permissions"]``). A child can only *narrow* this.
+    Its profile core tools (``parent_core``, namespace tokens expanded as its own graph
+    does), its active deferred tools (``state["active_tools"]``), and any thread-granted
+    permissions (``state["tool_permissions"]``). When the parent is itself a child, its
+    resolved tools (``child_tools``) replace ``parent_core``, which is the root agent's.
     """
-    rights: set[str] = set(parent_core or [])
+    own = (config.get("configurable") or {}).get("child_tools")
+    core = list(own if own is not None else parent_core or [])
+    rights = _named_tools(registry, core) if registry is not None else set(core)
     rights.update(state.get("active_tools", []) or [])
     rights.update(state.get("tool_permissions", []) or [])
     return rights
+
+
+def declared_not_held(registry: "ToolRegistry", child_profile: "ProfileLike", parent_rights: set[str]) -> frozenset[str]:
+    """Registered tools the child's file declares and the parent does not hold; the spawn ceiling judges each.
+
+    Only for a file the user vouches for: a plugin agent and a file of an untrusted project stay within
+    what the parent holds."""
+    if (getattr(child_profile, "plugin_owner", None) or getattr(child_profile, "untrusted_project", False)
+            or getattr(child_profile, "inherit_tools", False)):
+        return frozenset()
+    declared = registry.expand(list(child_profile.load_tool_policy().core_tools))
+    return frozenset(declared) & {d.qualified_name for d in registry.all_descriptors()} - parent_rights
 
 
 # A child raises permission prompts only (as in Claude Code): it never asks the user, hands off to a human, or
@@ -245,17 +266,18 @@ def resolve_child_allowed(
     inherit: bool = False,
     exclude: Iterable[str] = (),
 ) -> set[str]:
-    """Intersection of the child profile's tool policy and the parent's rights.
+    """Intersection of the child profile's tool policy and the rights the spawn allows.
 
-    The child's declared core tools are its *requested* surface; the parent's rights
-    are the ceiling. The result is what the child may bind / discover / load — never
-    wider than what the parent currently holds. Namespace tokens (``rag`` / ``rag:*``)
+    The child's declared core tools are its *requested* surface; ``parent_rights`` is the
+    ceiling: what the parent holds, plus the declared tools its permissions allow
+    (``declared_not_held``). The result is what the child may bind / discover / load.
+    Namespace tokens (``rag`` / ``rag:*``)
     in the child's policy are expanded against the full registry first.
 
     A child whose result lacks ``fs:read_file`` loses every ``lsp:*`` tool (they read source on its behalf).
 
-    ``inherit`` means the request IS the parent's rights (a trusted plugin agent with
-    no ``tools:``); it is still the ceiling, never more. ``exclude`` is subtracted
+    ``inherit`` means the request IS the parent's rights (a file with no ``tools:``);
+    it is still the ceiling, never more. ``exclude`` is subtracted
     after expansion, so ``shell:run_shell`` also drops its read/kill companions.
     """
     if inherit:
@@ -956,7 +978,7 @@ async def run_subagent(
             summary="Spawn budget exhausted for this thread.",
         )
 
-    # --- permission inheritance: child can only NARROW parent rights ---
+    # --- what the parent holds; the child's own declared tools join it below ---
     parent_core = list(getattr(spawn_ctx, "parent_core", []) or [])
     parent_rights = resolve_parent_rights(
         state, config, parent_core=parent_core, registry=spawn_ctx.registry
@@ -1085,9 +1107,12 @@ async def run_subagent(
     session_id = session_of(cfg)
     session_grants = load_session_grants(spawn_ctx.store, session_id) if session_id else set()
 
+    not_held = declared_not_held(spawn_ctx.registry, child_profile, parent_rights)
+    parent_rights |= not_held
     withheld_rights = ceiling_withheld(
         spawn_ctx.ceiling,
         parent_rights,
+        not_held=not_held,
         config=config,
         source_of=spawn_ctx.registry.source_of,
         thread_grants=set(state.get("tool_permissions") or []),
@@ -1114,7 +1139,8 @@ async def run_subagent(
     headless = cfg.get("plugins_headless", True) is not False
     if withheld_rights and not (headless and getattr(child_profile, "plugin_owner", None)):
         reported = sorted(
-            withheld_rights
+            (withheld_rights - (not_held - _named_tools(
+                spawn_ctx.registry, list(child_profile.load_tool_policy().core_tools))))  # a companion nobody named
             & resolve_child_allowed(
                 spawn_ctx.registry, child_profile.load_tool_policy(), parent_rights,
                 inherit=bool(getattr(child_profile, "inherit_tools", False)),
@@ -1138,10 +1164,11 @@ async def run_subagent(
     # PR 8: the child shares the session's LSP manager (one server per language, not per agent) only when its
     # OWN tool view holds lsp:* tools: a read-only or plugin-owned child must not start a plugin server.
     lsp_manager = cfg.get("lsp_manager")
-    if lsp_manager is not None and (owner and headless or not any(n.startswith("lsp:") for n in resolve_child_allowed(
-            spawn_ctx.registry, child_profile.load_tool_policy(), ceiling_rights,
-            inherit=bool(getattr(child_profile, "inherit_tools", False)),
-            exclude=getattr(child_profile, "disallowed_tools", ())))):
+    child_tools: set[str] = set() if owner and headless else resolve_child_allowed(
+        spawn_ctx.registry, child_profile.load_tool_policy(), ceiling_rights,
+        inherit=bool(getattr(child_profile, "inherit_tools", False)),
+        exclude=getattr(child_profile, "disallowed_tools", ()))
+    if lsp_manager is not None and not any(n.startswith("lsp:") for n in child_tools):
         lsp_manager = None
     # a descendant keeps at least its parent's narrowing; a plugin agent never sees the user's or project's notes
     child_memory = getattr(child_profile, "agent_memory", None) or cfg.get("agent_memory") or ("project" if owner else None)
@@ -1212,6 +1239,7 @@ async def run_subagent(
                 **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
                 **({"lsp_manager": lsp_manager} if lsp_manager is not None else {}),
                 "subagent_depth": depth + 1,
+                "child_tools": sorted(child_tools),   # what its own children inherit, not the root's tools
                 **({"time_window": time_window} if time_window is not None else {}),
                 "provider": active_provider,          # its own children resolve on this provider, not the root's
                 **({"route": route} if route is not None else {}),   # and on this checked pair, unless they route

@@ -71,7 +71,7 @@ persona:
     verifies claims against independent sources — use it before asserting a load-bearing
     fact you found online), `reviewer` (checks code or a design and reports findings),
     and `reflector` (structured reflection). A child
-    inherits a tool only if you currently hold it. Give each child a crisp,
+    has the tools listed for it, minus any you are not allowed. Give each child a crisp,
     self-contained brief: the goal, the inputs, and exactly what to return. Delegate the
     work, not the thinking — you stay the owner of the goal.
     When the user asks for a subagent (or several), the delegation IS the task: spawn

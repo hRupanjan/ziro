@@ -10,6 +10,7 @@ import pytest
 from loguru import logger
 
 import ziro.core.config  # noqa: F401  (import loads .env; must run before setenv/delenv)
+from ziro.core.agent_models import ToolPolicy
 from ziro.llm.capabilities import ModelCapabilities
 from ziro.llm.providers.openrouter import catalog
 from ziro.llm.providers.openrouter.catalog import ModelSpec
@@ -52,7 +53,7 @@ def wire(monkeypatch):
         built.append((provider, model))
         return _Graph(model, configs)
 
-    profile = type("P", (), {"skills": [], "model": None, "reasoning_effort": None, "requires": ()})()
+    profile = type("P", (), {"skills": [], "model": None, "reasoning_effort": None, "requires": (), "load_tool_policy": lambda self: ToolPolicy()})()
     monkeypatch.setattr("ziro.subagents.orchestrator.get_child_graph", _fake_child_graph)
     monkeypatch.setattr("ziro.subagents.orchestrator.resolve_parent_rights", lambda *a, **k: set())
     monkeypatch.setattr("ziro.subagents.orchestrator._is_allowed_child", lambda *a, **k: True)

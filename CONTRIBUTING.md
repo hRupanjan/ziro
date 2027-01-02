@@ -332,8 +332,8 @@ python -m ziro_cli.cli.manage_agents add-subagent my-scout --tools rag:search_ra
 # then edit ziro/agents/.subagents/my-scout.agent.md
 ```
 
-A subagent's rights are the **intersection** of its declared surface and the
-parent's current rights, never wider.
+A subagent gets the tools it declares, or its parent's when it declares none,
+minus its `disallowed_tools`, and never one the parent's permissions refuse.
 
 **Add an MCP server**: add an entry to `ziro/agents/<id>/mcp_servers.yaml` and
 restart the agent.

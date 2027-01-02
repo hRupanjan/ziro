@@ -323,8 +323,12 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   surface (`tools:` qualified + `ns:*`, `namespaces:` bare), scoped `skills:` allowlist. Dot-prefixed dir
   → **spawn-only, never in the picker**. Shipped: `scout`, `solver`, `reflector`, `reviewer`, `planner` (read-only),
   `tester` (shell+fs_write), `doc_writer` (fs_write), `fact_checker` (read+web), `summarizer` (read-only).
-- **Permission inheritance** = **intersection** of child's tool policy and parent's current rights (never
-  widens). Enforced by `ToolRegistry.view(allowed)` + an `allow=` predicate in the meta-tools.
+- **Tool resolution**: child gets the tools its file declares (`tools`/`namespaces`), or the parent's current
+  ones when it has neither key, minus `disallowed_tools`. A declared tool the parent does not hold is judged by
+  the spawn ceiling (`declared_not_held`): parent verdict `ask`/`deny` or its `denylist` withholds it. Plugin
+  agents and untrusted-project files stay within what the parent holds; broken frontmatter gets no tools; a
+  grandchild inherits from its own parent (`child_tools` in the config), not the root.
+  Enforced by `ToolRegistry.view(allowed)` + an `allow=` predicate in the meta-tools.
 - **Surface follows `enabled`**: `coder` and `default` list `spawn_subagent`/`dispatch_subagents` in
   `core_tools`; with `enabled: false` they are never registered, so `registry.get` drops them. Prompt text
   about delegating sits between `<!-- if subagents -->` and `<!-- end if -->` lines, which

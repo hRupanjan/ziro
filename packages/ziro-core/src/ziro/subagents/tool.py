@@ -117,6 +117,8 @@ def _enumerate_children(
             suffix = " [tools: inherited from parent]"
         else:
             suffix = f" [tools: {', '.join(tools)}]" if tools else ""
+        if banned := tuple(getattr(p, "disallowed_tools", ()) or ()):
+            suffix += f" [not: {', '.join(banned)}]"
         requires = tuple(getattr(p, "requires", ()) or ())
         if requires:
             suffix += f" [requires: {', '.join(requires)}]"

@@ -199,9 +199,7 @@ class ToolRegistry:
     def view(self, allowed: set[str]) -> "ToolRegistry":
         """Return a restricted facade exposing only the ``allowed`` qualified names.
 
-        F09 permission inheritance: ``allowed`` is the intersection of the child
-        profile's tool policy and the parent's *current* rights (inherit, never
-        widen). The facade shares the SAME ``_tools`` backing dict (no duplication);
+        F09: ``allowed`` is what ``resolve_child_allowed`` gave the child. The facade shares the SAME ``_tools`` backing dict (no duplication);
         only ``_descriptors`` and ``_allow`` are narrowed, so a child's
         ``search_tools`` / ``load_tools`` (via the allow predicate) can never surface
         or activate an out-of-rights tool, and ``get`` / ``select`` only hand out
@@ -224,6 +222,7 @@ class ToolRegistry:
         - ``"ns:*"`` or a bare ``"ns"`` (no colon) — a namespace → expanded to every
           qualified name registered under that namespace (in *this* registry/view, so
           a restricted view only yields the tools it actually exposes).
+        - ``"*"`` — every tool of this registry/view (a child that inherits its tools).
 
         A concrete name also pulls in its ``COMPANIONS``.
 
@@ -245,9 +244,9 @@ class ToolRegistry:
                 ns = name
             elif name.endswith(":*"):
                 ns = name[:-2]
-            if ns is not None:
+            if ns is not None or name == "*":
                 for q in sorted(self._descriptors):
-                    if self._descriptors[q].namespace == ns:
+                    if name == "*" or self._descriptors[q].namespace == ns:
                         _add(q)
             else:
                 _add(name)

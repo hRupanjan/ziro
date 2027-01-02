@@ -86,8 +86,8 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   top of its members.
 - **Subagents**: delegate a self-contained subtask to a child agent in isolated
   context. Each is a single-file `*.agent.md` definition (persona plus scoped
-  tools and skills) whose permissions are intersected with the parent's, never
-  widened. Nine ship built in, including `scout`, `solver`, `reviewer`, `tester`,
+  tools and skills). A child gets the tools its file names, or its parent's, and
+  never one the parent is not allowed to use. Nine ship built in, including `scout`, `solver`, `reviewer`, `tester`,
   and `fact_checker`. Children can run in the background and report back
   unprompted when they finish.
 - **Execution modes**: switch an agent live between `normal`, `plan` (read-only,

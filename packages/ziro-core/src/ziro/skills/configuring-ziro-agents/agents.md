@@ -130,7 +130,8 @@ You are Log Reader. You work alone: everything you need is in the task.
 | `name`, `description`, `enabled` | The parent chooses by `description`, so say when to use it |
 | `model`, `provider`, `reasoning_effort` | Prefer a tier such as `${EXECUTION_MODEL}`. The doctor warns about a fixed model id |
 | `requires` | What the model must have: `vision`, `reasoning`, `long_context` |
-| `tools`, `namespaces` | Exact names or `ns:*`, and whole namespaces |
+| `tools`, `namespaces` | Exact names or `ns:*`, and whole namespaces. Without both keys: the parent's tools. `tools: []`: none. A tool the parent must ask for or is denied is withheld |
+| `disallowed_tools` | Names or `ns:*` to take away from the declared or inherited tools |
 | `skills` | Limit the skills it can find. Empty or absent: all |
 | `soul`, `fallback_messages` | As in `persona` |
 | `permissionMode` | `default`, `plan`, `acceptEdits`, `auto`, `dontAsk` and others. Never wider than the parent's mode |

@@ -8,9 +8,10 @@ inside ``run_subagent`` to strip the offending tools from the rights a child may
 inherit.
 
 The verdict is fail-closed: loading the parent's durable grants with a broken
-store yields NO grants (more withholding), never "no ceiling". Only the mutating
-surface is evaluated; a read-only ask-gated tool (an MCP tool under
-``mcp_default_ask``) passes through, where the child's own policy still gates it.
+store yields NO grants (more withholding), never "no ceiling". Of the tools the
+parent holds only the mutating surface is evaluated; a read-only ask-gated one (an MCP
+tool under ``mcp_default_ask``) passes through, where the child's own policy still gates
+it. A tool the child declares and the parent does NOT hold is always evaluated.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ class SpawnCeiling:
     modes_config: "ModesConfig | None"
     mutating_globs: tuple[str, ...]
     agent_id: str
+    denylist: tuple[str, ...] = ()  # the parent's ``tools.denylist``: never handed to a child that declares one
 
 
 def default_spawn_ceiling() -> SpawnCeiling:
@@ -71,11 +73,13 @@ def build_spawn_ceiling(profile: object) -> SpawnCeiling:
         tuple(modes_config.mutating_globs) if modes_config else DEFAULT_MUTATING_GLOBS
     )
     agent_id: str = getattr(profile, "agent_id", "default")
+    load_tools = getattr(profile, "load_tool_policy", None)
     return SpawnCeiling(
         policy=policy,
         modes_config=modes_config,
         mutating_globs=mutating_globs,
         agent_id=agent_id,
+        denylist=tuple(load_tools().denylist) if callable(load_tools) else (),
     )
 
 
@@ -88,20 +92,26 @@ def ceiling_withheld(
     thread_grants: set[str],
     durable_grants: set[str],
     session_grants: frozenset[str] = frozenset(),
+    not_held: frozenset[str] = frozenset(),
 ) -> set[str]:
     """The tools the ceiling strips from a spawn's inherited rights.
 
     A name is withheld when it matches ``mutating_globs`` or the policy's
     ``dangerous_default_deny`` AND its parent verdict (mode overlay included) is
-    ``ask`` or ``deny``. Non-risky names are never evaluated, so a read-only
-    ask-gated tool passes through untouched.
+    ``ask`` or ``deny``. Other names the parent holds are never evaluated, so a read-only
+    ask-gated tool passes through untouched. ``not_held`` names (declared by the child, not
+    held by the parent) are withheld on ``ask`` or ``deny`` whatever they match, and when
+    the parent's ``denylist`` names them.
     """
     from ziro.permissions.mode import apply_mode, resolve_spec
 
     spec = resolve_spec(config, ceiling.modes_config)
     withheld: set[str] = set()
     for qname in qnames:
-        risky = any(fnmatch.fnmatchcase(qname, g) for g in ceiling.mutating_globs) or any(
+        if qname in not_held and qname in ceiling.denylist:
+            withheld.add(qname)
+            continue
+        risky = qname in not_held or any(fnmatch.fnmatchcase(qname, g) for g in ceiling.mutating_globs) or any(
             fnmatch.fnmatchcase(qname, g) for g in ceiling.policy.dangerous_default_deny
         )
         if not risky:
