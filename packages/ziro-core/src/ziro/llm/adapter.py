@@ -17,11 +17,11 @@ import secrets
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import BaseMessage, BaseMessageChunk
-from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
 
 from ziro.core.retry import RetryConfig
@@ -145,6 +145,11 @@ def routing_hints_enabled() -> bool:
 
 class LLMAdapter(ABC):
     """Provider-agnostic chat-model interface."""
+
+    client_attr: ClassVar[str] = ""
+    provider_name: ClassVar[str] = ""
+    _retry_cfg: RetryConfig
+    _runnable: Runnable
 
     @classmethod
     def supported_efforts(cls, model: str) -> frozenset[str]:

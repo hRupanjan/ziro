@@ -4,10 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Mapping, cast
 
 from ziro.guardrails.models import GuardrailDecision, PolicyConfig, PolicyRule
+from ziro.usage import background_call
 
 if TYPE_CHECKING:
     from ziro.guardrails.models import GuardrailBackend
     from ziro.secrets import SecretStore
+    from ziro.usage import UsageListener
 
 
 class GuardrailEvaluator:
@@ -21,6 +23,7 @@ class GuardrailEvaluator:
         policies: PolicyConfig,
         extra_backends: "Mapping[str, GuardrailBackend] | None" = None,
         secret_store: "SecretStore | None" = None,
+        on_usage: "UsageListener | None" = None,
     ) -> GuardrailEvaluator:
         """``extra_backends`` (monorepo phase 3) are consumer-supplied backend
         OBJECTS keyed by rule-backend name — merged over the config-built ones so
@@ -28,7 +31,7 @@ class GuardrailEvaluator:
         from ziro.guardrails.backends import make_backend
 
         built: "dict[str, GuardrailBackend]" = {
-            name: cast("GuardrailBackend", make_backend(cfg, secret_store))
+            name: cast("GuardrailBackend", make_backend(cfg, secret_store=secret_store, on_usage=on_usage))
             for name, cfg in policies.backends.items()
         }
         if extra_backends:
@@ -41,9 +44,12 @@ class GuardrailEvaluator:
     def evaluate_output(self, text: str) -> tuple[bool, str, str]:
         return self._run_rules(text, self._policies.output_rules)
 
-    def _run_one_group(self, text: str, backend: "GuardrailBackend", group: list[PolicyRule]) -> tuple[bool, str, str]:
+    def _run_one_group(
+        self, text: str, backend: "GuardrailBackend", group: list[PolicyRule], thread_id: str | None,
+    ) -> tuple[bool, str, str]:
         inputs = [backend.prepare_input(r, text) for r in group]
-        decisions: list[GuardrailDecision] = backend.batch(inputs)
+        with background_call(thread_id):
+            decisions: list[GuardrailDecision] = backend.batch(inputs)
         for rule, decision in zip(group, decisions):
             if rule.severity == "block" and not decision.allowed:
                 return True, decision.reason, rule.name
@@ -65,19 +71,23 @@ class GuardrailEvaluator:
                 backend_groups[rule.backend] = (backend, [])
             backend_groups[rule.backend][1].append(rule)
 
+        # Forward just the id. Copying the graph context would stream judge output into the chat.
+        from ziro.llm.usage_handler import running_thread_id
+
+        thread_id = running_thread_id()
         groups = list(backend_groups.values())
 
         if len(groups) == 1:
             backend, group = groups[0]
             try:
-                return self._run_one_group(text, backend, group)
+                return self._run_one_group(text, backend, group, thread_id)
             except Exception as exc:
                 return True, f"Guardrail backend error: {exc}", "backend_error"
 
         # Multiple backends: run concurrently, report first block in declaration order.
         with ThreadPoolExecutor(max_workers=len(groups)) as executor:
             futures = [
-                executor.submit(self._run_one_group, text, backend, group)
+                executor.submit(self._run_one_group, text, backend, group, thread_id)
                 for backend, group in groups
             ]
 

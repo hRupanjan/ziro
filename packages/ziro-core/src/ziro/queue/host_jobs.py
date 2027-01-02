@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from ziro.secrets import SecretStore
+    from ziro.usage import UsageListener
     from ziro.sources import ProfileLike, SkillLibrary, SubagentLibrary
 
 
@@ -35,6 +36,7 @@ class HostJobBinding:
     profile: "ProfileLike"
     llm: "BaseChatModel"
     secret_store: "SecretStore | None" = None  # F57: the agent's store, for the job's other key reads
+    on_usage: "UsageListener | None" = None
 
 
 _HOST_JOBS: dict[str, HostJobBinding] = {}

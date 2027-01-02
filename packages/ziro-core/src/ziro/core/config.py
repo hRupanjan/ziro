@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from ziro.core.retry import RetryConfig
     from ziro.spec import PluginConfig
     from ziro.secrets import SecretStore
+    from ziro.usage import UsageListener
 
 
 def _load_env() -> None:
@@ -772,6 +773,7 @@ def get_reflection_llm(
     retry_cfg: "RetryConfig | None" = None,
     provider: str | None = None,
     secret_store: "SecretStore | None" = None,
+    on_usage: "UsageListener | None" = None,
 ):
     """Clean, tool-free LLMAdapter for the memory reflection pass — mirrors
     ``get_summary_llm``.
@@ -793,6 +795,7 @@ def get_reflection_llm(
         temperature=0.0,
         retry_cfg=retry_cfg,
         secret_store=secret_store,
+        on_usage=on_usage,
     )
 
 
@@ -838,6 +841,7 @@ def get_summary_llm(
     retry_cfg: "RetryConfig | None" = None,
     provider: str | None = None,
     secret_store: "SecretStore | None" = None,
+    on_usage: "UsageListener | None" = None,
 ):
     """Build a clean, tool-free LLMAdapter for running-summary generation.
 
@@ -859,6 +863,7 @@ def get_summary_llm(
         temperature=0.0,
         retry_cfg=retry_cfg,
         secret_store=secret_store,
+        on_usage=on_usage,
     )
 
 
@@ -869,6 +874,7 @@ def get_llm(
     retry_cfg: "RetryConfig | None" = None,
     provider: str | None = None,
     secret_store: "SecretStore | None" = None,
+    on_usage: "UsageListener | None" = None,
 ):
     """Build the chat LLMAdapter.
 
@@ -914,10 +920,14 @@ def get_llm(
         reasoning_effort=effort,
         retry_cfg=retry_cfg,
         secret_store=secret_store,
+        on_usage=on_usage,
     )
 
 
-def get_agent_llm(profile, reasoning_effort: str | None = None, secret_store: "SecretStore | None" = None):
+def get_agent_llm(
+    profile, reasoning_effort: str | None = None, secret_store: "SecretStore | None" = None,
+    on_usage: "UsageListener | None" = None,
+):
     """Build the chat LLMAdapter for an ``AgentProfile`` with a model-aware output
     cap, the agent's retry policy, and the agent's LLM provider.
 
@@ -947,6 +957,7 @@ def get_agent_llm(profile, reasoning_effort: str | None = None, secret_store: "S
         retry_cfg=profile.load_retry_config(),
         provider=provider,
         secret_store=secret_store,
+        on_usage=on_usage,
     )
 
 

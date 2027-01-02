@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Annotated, Mapping, Union
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
+from ziro.usage import UsageListener, check_usage_listener
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -200,3 +202,7 @@ class AgentSpec:
     extractor: "ExtractFn | None" = None
     # F57: where this agent reads API keys. Set, only this store is read (not the process env).
     secret_store: "SecretStore | None" = None
+    on_usage: UsageListener | None = None
+
+    def __post_init__(self) -> None:
+        check_usage_listener(self.on_usage)

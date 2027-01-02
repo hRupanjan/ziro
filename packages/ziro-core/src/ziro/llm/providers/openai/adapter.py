@@ -46,6 +46,9 @@ class OpenAIAdapter(LLMAdapter):
     ``base_url``), with retry applied once at construction (and re-applied on
     ``bind_tools``)."""
 
+    client_attr = "_chat_model"
+    provider_name = "openai"
+
     @classmethod
     def supported_efforts(cls, model: str) -> frozenset[str]:
         return frozenset({"off", "low", "medium", "high"})

@@ -12,10 +12,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ziro.core.config import get_summary_llm
+from ziro.usage import background_call
 
 if TYPE_CHECKING:
     from ziro.core.agent_profiles import AgentProfile
     from ziro.secrets import SecretStore
+    from ziro.usage import UsageListener
 
 TITLE_PROMPT = (
     "Give this conversation a short title (3-6 words, no quotes, no trailing "
@@ -28,6 +30,7 @@ async def maybe_title_thread(
     thread_id: str, profile: "AgentProfile", human_text: str, reply_text: str,
     *, provider: str | None = None, model: str | None = None,
     secret_store: "SecretStore | None" = None,
+    on_usage: "UsageListener | None" = None,
 ) -> None:
     """Best-effort, never raises. No-op unless the index entry exists and is
     still fallback-titled (an "llm" title is final; a failed attempt retries
@@ -48,9 +51,10 @@ async def maybe_title_thread(
         )
         llm = get_summary_llm(
             profile.load_compaction_config(), model=model or profile.model,
-            provider=provider or profile.provider, secret_store=secret_store,
+            provider=provider or profile.provider, secret_store=secret_store, on_usage=on_usage,
         )
-        result = await llm.ainvoke(prompt)
+        with background_call(thread_id):
+            result = await llm.ainvoke(prompt)
         from ziro.graph.state import extract_text
 
         set_title(thread_id, extract_text(result.content))

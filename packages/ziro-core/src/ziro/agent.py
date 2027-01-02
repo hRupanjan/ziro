@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from langgraph.checkpoint.base import BaseCheckpointSaver
     from langgraph.store.base import BaseStore
     from ziro.secrets import SecretStore
+    from ziro.usage import UsageListener
 
     from ziro.compaction.models import CompactionConfig
     from ziro.agents_md import AgentsMdConfig
@@ -190,6 +191,7 @@ class Agent:
                 extra["checkpointer"] = spec.checkpointer
             effort = effort or spec.reasoning_effort
             extra["secret_store"] = spec.secret_store
+            extra["on_usage"] = spec.on_usage
         self._runner = TurnRunner(
             self._user,
             agent=self._agent_arg,
@@ -586,6 +588,7 @@ class Agent:
                     profile=runner.profile,
                     llm=runner._build_llm(),
                     secret_store=runner.secret_store,
+                    on_usage=runner.on_usage,
                 )
             )
             self._handles.add(host_handle)
@@ -696,7 +699,7 @@ class Agent:
         graph = build_graph(
             r._build_llm(), r._store, None, registry=r._registry, profile=r.profile,
             model=r.active_model, provider=r.active_provider,
-            hook_runner=getattr(r, "_hook_runner", None), secret_store=r.secret_store,
+            hook_runner=getattr(r, "_hook_runner", None), secret_store=r.secret_store, on_usage=r.on_usage,
         )
         return graph.with_config(
             {"configurable": _bound_configurable(r.profile, gate, events=self._events)})
@@ -768,6 +771,7 @@ def create_agent(
     skill_discovery: "SkillDiscovery | None" = None,
     skill_catalog_limits: tuple[int, int] | None = None,
     secret_store: "SecretStore | None" = None,
+    on_usage: "UsageListener | None" = None,
     name: str = "custom",
     description: str = "",
     user: Optional[str] = None,
@@ -794,12 +798,13 @@ def create_agent(
     API key this agent reads comes from (main model, summarizer, reflection, titles,
     guardrails, hook prompts, subagents); when given, the process env is not read
     for keys. ``None`` uses the process default store (env unless the host set one
-    with ``ziro.secrets.set_default_secret_store``)."""
+    with ``ziro.secrets.set_default_secret_store``). ``on_usage=`` receives one
+    event per finished model call and overrides the process default listener."""
     field_kwargs = (
         llm, system_prompt, soul_prompt, tools, guardrails, memory, checkpointer,
         compaction, permissions, subagents, mcp_servers, hooks, reasoning_effort,
         plugins, context, extractor, agents_md, sources, skills, agents, skill_discovery,
-        skill_catalog_limits, secret_store,
+        skill_catalog_limits, secret_store, on_usage,
     )
     if spec is not None:
         if any(v is not None for v in field_kwargs) or name != "custom" or description:
@@ -843,6 +848,7 @@ def create_agent(
                 skill_catalog_limits if skill_catalog_limits is not None else (30, 6000)
             ),
             secret_store=secret_store,
+            on_usage=on_usage,
         )
     _validate_sources(spec)
     return Agent(spec, user=user, thread=thread, on_interrupt=on_interrupt)
