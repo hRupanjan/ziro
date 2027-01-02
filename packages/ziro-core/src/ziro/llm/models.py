@@ -58,6 +58,13 @@ class CapabilitySource(Protocol):
     def input_modalities(self, model: str) -> frozenset[str] | None: ...
 
 
+class GatedSource(CapabilitySource, Protocol):
+    """A source that knows its models well enough to decide what an adapter may send."""
+
+    def efforts(self, model: str) -> frozenset[str]: ...  # thinking levels the model takes; empty: none, or unknown
+    def thinks_by_default(self, model: str) -> bool: ...
+
+
 @dataclass(frozen=True)
 class ProviderSpec:
     """Everything the registry needs to build and describe one provider.
@@ -68,10 +75,14 @@ class ProviderSpec:
     the adapter's heavy provider-SDK imports. Only ``build_adapter`` calls the
     loader, so importing an LLM SDK (e.g. ``langchain_openai`` → torch) happens
     exactly when a turn actually builds an adapter, never when reading a model's
-    capabilities."""
+    capabilities.
+
+    ``gate`` is set when the provider has a model list of its own that the adapter must
+    follow. None: the adapter keeps its native rules."""
 
     name: str
     adapter_loader: Callable[[], type["LLMAdapter"]]
     capabilities: CapabilitySource
     connection: ConnectionResolver
     stub: bool = False
+    gate: GatedSource | None = None

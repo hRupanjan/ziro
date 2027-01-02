@@ -23,7 +23,7 @@ from ziro.llm.adapter import (
     session_headers,
     split_session_headers,
 )
-from ziro.llm.models import Connection, GenParams
+from ziro.llm.models import Connection, GatedSource, GenParams
 
 
 # The refusal wording must sit next to the key: "Unrecognized request argument supplied: prompt_cache_key",
@@ -59,6 +59,7 @@ class OpenAIAdapter(LLMAdapter):
         retry_cfg: RetryConfig | None = None,
         header_templates: dict[str, str] | None = None,
         routing_hints: bool = False,
+        gate: GatedSource | None = None,
     ):
         self._chat_model = chat_model
         self._retry_cfg = retry_cfg or RetryConfig()
@@ -70,6 +71,7 @@ class OpenAIAdapter(LLMAdapter):
         # F54: prompt_cache_key per call; a dict so bind_tools copies share the drop.
         self._routing_hints = routing_hints
         self._cache_key_state = {"rejected": False}
+        self._gate = gate
 
     def _call_options(self, config: RunnableConfig | None) -> tuple[dict, bool]:
         kwargs: dict = {}
@@ -107,6 +109,7 @@ class OpenAIAdapter(LLMAdapter):
         connection: Connection,
         params: GenParams,
         retry_cfg: RetryConfig | None = None,
+        gate: GatedSource | None = None,
     ) -> "OpenAIAdapter":
         """Construct the underlying ``ChatOpenAI`` with this package's
         catalog-gated kwargs, then wrap it. ``ChatOpenAI`` is imported here (not
@@ -118,12 +121,15 @@ class OpenAIAdapter(LLMAdapter):
         from ziro.llm.providers.openai import catalog
 
         kwargs: dict = {}
-        if params.max_tokens and catalog.supports_parameter(model, "max_completion_tokens"):
+        limits = gate or catalog
+        if params.max_tokens and limits.supports_parameter(model, "max_completion_tokens"):
             kwargs["max_completion_tokens"] = params.max_tokens
-        if params.temperature is not None and catalog.supports_parameter(model, "temperature"):
+        if params.temperature is not None and limits.supports_parameter(model, "temperature"):
             kwargs["temperature"] = params.temperature
         effort = (params.reasoning_effort or "").strip().lower()
-        if effort and effort != "off" and catalog.supports_parameter(model, "reasoning"):
+        if gate is not None and effort in ("off", "none"):
+            effort = "none" if gate.thinks_by_default(model) else ""
+        if effort and effort != "off" and limits.supports_parameter(model, "reasoning"):
             kwargs["reasoning_effort"] = effort
 
         static, templates = split_session_headers(connection.headers or {})
@@ -135,7 +141,7 @@ class OpenAIAdapter(LLMAdapter):
             stream_usage=True,
             **kwargs,
         )
-        return cls(chat_model, retry_cfg, templates, routing_hints=routing_hints_enabled())
+        return cls(chat_model, retry_cfg, templates, routing_hints=routing_hints_enabled(), gate=gate)
 
     @property
     def model(self) -> str:
@@ -222,6 +228,7 @@ class OpenAIAdapter(LLMAdapter):
         new._fallback_session = self._fallback_session
         new._routing_hints = self._routing_hints
         new._cache_key_state = self._cache_key_state
+        new._gate = self._gate
         if hasattr(self, "_ziro_build"):
             setattr(new, "_ziro_build", getattr(self, "_ziro_build"))
         return new
@@ -229,14 +236,14 @@ class OpenAIAdapter(LLMAdapter):
     def context_window(self) -> int | None:
         from ziro.llm.providers.openai.catalog import get_context_length
 
-        return get_context_length(self.model)
+        return self._gate.context_length(self.model) if self._gate else get_context_length(self.model)
 
     def max_output_tokens(self) -> int | None:
         from ziro.llm.providers.openai.catalog import get_max_completion_tokens
 
-        return get_max_completion_tokens(self.model)
+        return self._gate.max_completion_tokens(self.model) if self._gate else get_max_completion_tokens(self.model)
 
     def supports(self, parameter: str) -> bool | None:
         from ziro.llm.providers.openai.catalog import supports_parameter
 
-        return supports_parameter(self.model, parameter)
+        return (self._gate.supports_parameter if self._gate else supports_parameter)(self.model, parameter)

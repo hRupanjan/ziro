@@ -27,7 +27,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ziro.core.paths import resolve_user_data_dir, resolve_user_root
+from ziro.core.version import ziro_version
 from ziro.llm.catalog import CATALOG, CatalogEntry, catalog_entry
+from ziro.llm.catalog_models import CatalogCapabilities, catalog_cache_path
 from ziro.llm.models import Connection, ProviderSpec
 from ziro.secrets import SecretStore, get_secret
 from ziro.state.env_store import persist_env, provider_env
@@ -326,12 +328,13 @@ class CustomCapabilities:
 
 
 def gateway_session_headers(base_url: str) -> dict[str, str]:
-    """Session headers a known gateway requires, as ``{thread_id}`` templates.
-    OpenCode Zen rejects any request without ``x-opencode-session``
-    (400 MissingSessionID), so its endpoints get one per conversation."""
+    """Headers a known gateway asks for. OpenCode rejects a request without
+    ``x-opencode-session`` (400 MissingSessionID), so its endpoints get one per
+    conversation: a hash, because a thread id can carry the user's name. It also
+    asks a client to name itself."""
     host = urlparse(base_url or "").hostname or ""
     if host == "opencode.ai" or host.endswith(".opencode.ai"):
-        return {"x-opencode-session": "{thread_id}"}
+        return {"x-opencode-session": "{session_hash}", "User-Agent": f"ziro/{ziro_version()}"}
     return {}
 
 
@@ -344,14 +347,20 @@ class CustomConnection:
     def __init__(self, label: str, base_url: str, headers: dict[str, str]) -> None:
         self._key_env = provider_env(label)["key"]
         self._base_url = base_url or None
-        self._headers = {**gateway_session_headers(base_url), **(headers or {})}
+        written = {name.lower() for name in headers or {}}
+        defaults = {k: v for k, v in gateway_session_headers(base_url).items() if k.lower() not in written}
+        self._headers = {**defaults, **(headers or {})}
+        self._row = None if "authorization" in written else linked_entry(label)
 
     def resolve(self, secret_store: "SecretStore | None" = None) -> Connection:
-        return Connection(
-            api_key=get_secret(self._key_env, secret_store) if self._key_env else NO_KEY,
-            base_url=self._base_url,
-            headers=dict(self._headers),
-        )
+        key = get_secret(self._key_env, secret_store) if self._key_env else NO_KEY
+        headers = dict(self._headers)
+        row = self._row
+        # The Anthropic client adds an exported ANTHROPIC_AUTH_TOKEN to every request, whatever
+        # the host. This provider's own key in its place keeps that token from leaving.
+        if row and (row.bearer or (row.style == "anthropic" and os.environ.get("ANTHROPIC_AUTH_TOKEN"))):
+            headers["Authorization"] = f"Bearer {key or NO_KEY}"
+        return Connection(api_key=key, base_url=self._base_url, headers=headers)
 
 
 def _loader_for(style: str) -> Callable[[], "type[LLMAdapter]"]:
@@ -372,6 +381,21 @@ def _loader_for(style: str) -> Callable[[], "type[LLMAdapter]"]:
 
 def _spec_for(label: str, cfg: dict) -> ProviderSpec:
     style = cfg.get("style", "openai")
+    if row := linked_entry(label):
+        source = CatalogCapabilities(
+            row,
+            base_url=cfg.get("base_url", ""),
+            key_env=row.key_env,
+            models=cfg.get("models", []),
+            context_length=cfg.get("context_length"),
+        )
+        return ProviderSpec(
+            name=label,
+            adapter_loader=_loader_for(style),
+            capabilities=source,
+            connection=CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})),
+            gate=source,
+        )
     return ProviderSpec(
         name=label,
         adapter_loader=_loader_for(style),
@@ -413,8 +437,10 @@ def sync_custom_provider(label: str) -> None:
     from ziro.llm.registry import _PROVIDERS, note_credentials_changed
 
     if label not in _BUILTIN_LABELS:
-        with contextlib.suppress(OSError):  # Windows refuses while a reader has it open
-            _model_cache_path(label).unlink()
+        caches = [_model_cache_path(label)] + ([catalog_cache_path(label)] if catalog_entry(label) else [])
+        for cache in caches:
+            with contextlib.suppress(OSError):  # Windows refuses while a reader has it open
+                cache.unlink()
         try:
             _PROVIDERS[label] = _spec_for(label, load_custom_providers()[label])
         except Exception:  # noqa: BLE001 - no entry, or a malformed one, which startup skips too

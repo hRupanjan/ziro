@@ -137,9 +137,10 @@ def build_adapter(
     spec = get_provider(provider)
     conn = spec.connection.resolve(secret_store)
     adapter_cls = spec.adapter_loader()
+    gate = spec.gate
     resolved_effort = clamp_effort(
         reasoning_effort,
-        adapter_cls.supported_efforts(model),
+        adapter_cls.supported_efforts(model) if gate is None else gate.efforts(model) | {"off"},
         provider=spec.name,
         model=model,
     )
@@ -148,9 +149,10 @@ def build_adapter(
         reasoning_effort=resolved_effort,
         temperature=temperature,
     )
-    adapter = adapter_cls.build(
-        model=model, connection=conn, params=params, retry_cfg=retry_cfg
-    )
+    if gate is None:  # an adapter from elsewhere may not know the argument
+        adapter = adapter_cls.build(model=model, connection=conn, params=params, retry_cfg=retry_cfg)
+    else:
+        adapter = adapter_cls.build(model=model, connection=conn, params=params, retry_cfg=retry_cfg, gate=gate)
     if client_attr := getattr(adapter, "client_attr", ""):
         from ziro.llm.usage_handler import UsageHandler, attach_usage
 

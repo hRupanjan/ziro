@@ -454,7 +454,12 @@ Graph is provider-agnostic. Top level = cross-provider infra only; each provider
   with `bind_tools_uncallable` (tool_choice none; the agent node drops a call the model makes anyway).
   `cache.enabled` / `cache.ttl` (`5m`|`1h`); a refused marker is dropped after one retry.
   opencode.ai
-  endpoints get `x-opencode-session` by default (else 400 MissingSessionID).
+  endpoints get `x-opencode-session` by default (else 400 MissingSessionID): `{session_hash}`, the cache routing key,
+  never the raw id; a header the user wrote wins.
+- **Gate (F61)**: an entry linked to a catalog row reads its provider's own model list (`ziro/llm/catalog_models.py`,
+  24 h on disk, Ollama 30 s in memory, no request at import, a caller waits 5 s at most). `ProviderSpec.gate` hands
+  that source to the adapter, which then sends only levels the model has, and turns thinking off explicitly for
+  `off`/`none` when the model thinks by default. No gate (the native three, the user's own entries): native rules.
 - **`ziro/core/config.py`** stays a thin wrapper: `get_llm()`/`get_agent_llm()`/`get_summary_llm()`/
   `get_reflection_llm()` resolve env precedence + `profile.provider`, then delegate to `build_adapter`.
   Global default `ZIRO_LLM_PROVIDER` (unknown→openrouter). Cross-provider knobs `ZIRO_*`
