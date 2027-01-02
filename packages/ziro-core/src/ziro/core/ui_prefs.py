@@ -59,6 +59,15 @@ def _update_prefs(change: Callable[[dict[str, Any]], bool | None]) -> bool:
         return False
 
 
+def setup_pending() -> bool:
+    """A first-run login is usable before the user finishes choosing a default pair."""
+    return load_prefs().get("setup_pending") is True
+
+
+def set_setup_pending(value: bool) -> None:
+    _update_prefs(lambda d: d.__setitem__("setup_pending", value))
+
+
 def get_theme_pref() -> str | None:
     v = load_prefs().get("theme")
     return v if isinstance(v, str) else None

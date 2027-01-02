@@ -134,6 +134,7 @@ def is_stop_command(line: str) -> bool:
 # ``memory`` is deliberately absent: ``/memory forget`` mutates the store at once,
 # so a mid-turn ``/memory`` queues until the turn ends.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
+    "login", "connect", "logout",
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
     "mode", "tasks", "usage", "lsp", "fork", "side", "steer", "queue",
@@ -977,7 +978,7 @@ async def _after_login(session: ChatSession) -> None:
 async def _login_coro(session: ChatSession, console: Console, repl_input: "ReplInput", provider: str | None) -> None:
     from ziro.hooks.model_switch import ModelSwitchRefused
     from ziro_cli.cli.login import run_login
-    from ziro_cli.onboarding.login import SignInError, provider_name, save_default_pair
+    from ziro_cli.onboarding.login import SignInError, default_save_error, provider_name, save_default_pair
 
     active = (session.active_provider, session.active_model or "") if session.active_provider else None
     pair = await _sign_in_step(
@@ -997,8 +998,7 @@ async def _login_coro(session: ChatSession, console: Console, repl_input: "ReplI
     try:
         await asyncio.to_thread(save_default_pair, label, model)
     except SignInError as exc:
-        console.print(f"This chat uses {provider_name(label)} with {model}. It is not the default: {exc}",
-                      style="yellow", markup=False)
+        console.print(default_save_error(label, model, exc), style="yellow", markup=False)
         return
     console.print(f"This chat and new chats use {provider_name(label)} with {model}.", style="green", markup=False)
 

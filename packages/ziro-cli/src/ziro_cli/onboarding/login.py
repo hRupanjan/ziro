@@ -35,6 +35,8 @@ from ziro_cli.secrets_store import (
 
 _CHECK_TIMEOUT_S = 8.0
 _TOP_UP = {"deepseek": "https://platform.deepseek.com/top_up"}
+_WINDOW = 64_000  # the context ziro needs to work well
+GO_NOTE = "The key must come from a workspace with OpenCode Go. The check cannot tell."
 ODD_KEY = "That does not look like a key: it is empty, or has a space or an unusual character in it. Copy it again."
 
 GROUP_TITLES: dict[str, str] = {
@@ -205,6 +207,13 @@ def ollama_address(text: str) -> str:
     return f"{url.scheme}://{url.netloc}{path}"
 
 
+def ollama_window_note(length: int | None) -> str:
+    if length and length < _WINDOW:
+        return (f"Ollama gives this model {length} tokens. Ziro needs about {_WINDOW} to work well. In the Ollama app, "
+                f"raise the context length in Settings. Or start Ollama with `OLLAMA_CONTEXT_LENGTH={_WINDOW} ollama serve`.")
+    return ""
+
+
 def address_warning(base_url: str) -> str:
     """What the user must know about plain ``http`` to another computer, else empty."""
     url = urlsplit(base_url)
@@ -315,6 +324,10 @@ def usable_model(name: str) -> bool:
         stream=io.StringIO(f"M={name}\n")) == {"M": name}
 
 
+def default_save_error(label: str, model: str, error: SignInError) -> str:
+    return f"This chat uses {provider_name(label)} with {model}. It is not the default: {error}"
+
+
 def save_default_pair(label: str, model: str) -> None:
     """Make a picked model the default for new chats: first in its entry, then the two settings.
     Raises ``SignInError``."""
@@ -334,6 +347,10 @@ def save_default_pair(label: str, model: str) -> None:
         if label not in PROVIDER_ENV:
             update_custom_providers(first)
         persist_env({DEFAULT_PROVIDER_ENV: label, provider_env(label)["model"]: model})
+        from ziro.core.ui_prefs import set_setup_pending, setup_pending
+
+        if setup_pending():
+            set_setup_pending(False)
 
 
 def save_own_provider(

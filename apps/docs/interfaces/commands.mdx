@@ -148,6 +148,8 @@ Anything else you type during a turn waits and is sent when the turn ends.
 
 | Command | What it does |
 | --- | --- |
+| `/login [provider]` or `/connect [provider]` | Sign in and pick a model for this chat and new chats |
+| `/logout [provider]` | Sign out of a provider. In full-screen chat, press Enter twice to confirm |
 | `/settings` | Edit provider, API key, models, Langfuse keys, database URL and theme |
 | `/secrets [set NAME \| delete NAME]` | List secret names, or set or delete one. Values are never shown |
 | `/model [id\|info]` | Choose a model, switch by id, or show what the model can do |
@@ -168,7 +170,7 @@ Anything else you type during a turn waits and is sent when the turn ends.
 
   <Visibility for="agents">
     The `/settings` panel of the terminal UI has every item above, one model per tier, and a switch
-    that shows the thread id in the bottom line. The menu of the plain chat is shorter: API key,
+    that shows the thread id in the bottom line. The plain chat menu includes providers,
     default model, Langfuse, database URL and the thread id switch. `/theme <name>` is remembered
     for the next session.
   </Visibility>

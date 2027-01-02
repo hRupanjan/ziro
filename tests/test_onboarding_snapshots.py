@@ -25,6 +25,7 @@ class _ScreenApp(App):
 
 @pytest.fixture(autouse=True)
 def iso(tmp_path, monkeypatch):
+    monkeypatch.setattr("ziro.core.ui_prefs.PREFS_PATH", tmp_path / "prefs.json")
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
     (tmp_path / "ws").mkdir()
@@ -47,7 +48,11 @@ def iso(tmp_path, monkeypatch):
 def test_wizard_snapshot(snap_compare):
     from ziro_cli.tui.screens.wizard import WizardScreen
 
-    assert snap_compare(_ScreenApp(WizardScreen), terminal_size=(100, 32))
+    async def ready(pilot):
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+    assert snap_compare(_ScreenApp(WizardScreen), terminal_size=(100, 32), run_before=ready)
 
 
 def test_thread_picker_snapshot(snap_compare):
@@ -87,3 +92,61 @@ def test_voice_setup_snapshot(snap_compare):
     ]
     assert snap_compare(_ScreenApp(lambda: VoiceSetupScreen(missing)),
                         terminal_size=(100, 32))
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_provider_list_snapshot(snap_compare, monkeypatch, connected):
+    from ziro_cli.tui.screens.login import ProviderListScreen
+
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    if connected:
+        monkeypatch.setenv("OPENROUTER_API_KEY", "made-up")
+    active = ("openrouter", "one") if connected else None
+
+    async def loaded(pilot):
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+    assert snap_compare(_ScreenApp(lambda: ProviderListScreen(active=active, mode="login" if connected else "setup")),
+                        terminal_size=(80, 24), run_before=loaded)
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "ollama", "openai"])
+def test_login_snapshot(snap_compare, monkeypatch, provider):
+    from ziro_cli.secrets_store import save_credential
+    from ziro_cli.tui.screens.login import KeyScreen, OllamaScreen, ProviderListScreen, SignOutScreen
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    if provider == "openai":
+        save_credential("OPENAI_API_KEY", "made-up")
+    mode = "logout" if provider == "openai" else "login"
+
+    async def opened(pilot):
+        import asyncio
+
+        async with asyncio.timeout(5):
+            while not isinstance(pilot.app.screen, (KeyScreen, OllamaScreen, SignOutScreen)):
+                await pilot.pause()
+        if provider == "openai":
+            await pilot.press("enter")
+        await pilot.pause()
+
+    assert snap_compare(_ScreenApp(lambda: ProviderListScreen(start=provider, mode=mode)),
+                        terminal_size=(80, 24), run_before=opened)
+
+
+def test_settings_snapshot(snap_compare):
+    from ziro_cli.tui.screens.wizard import SettingsScreen
+
+    assert snap_compare(_ScreenApp(SettingsScreen), terminal_size=(80, 24))
+
+
+def test_config_help_snapshot(snap_compare):
+    from ziro_cli.commands.builtins import register_builtins
+    from ziro_cli.commands.registry import CommandRegistry
+    from ziro_cli.tui.screens.info_modals import HelpModal
+
+    registry = CommandRegistry()
+    register_builtins(registry)
+    commands = [c for c in registry.core_commands() if c.category == "config"]
+    assert snap_compare(_ScreenApp(lambda: HelpModal(commands)), terminal_size=(100, 36))
