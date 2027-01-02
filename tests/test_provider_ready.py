@@ -245,6 +245,7 @@ def test_default_model_is_the_entrys_first(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_missing_key_names_the_key_or_the_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "openrouter")
     assert config.headless_problem() == (
         "OPENROUTER_API_KEY is not set. Run `ziro login openrouter`, or export the key.")
     _connect("deepseek", "m")

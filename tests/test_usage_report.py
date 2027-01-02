@@ -15,7 +15,9 @@ from ziro_cli.usage_report import (ModelUsage, UsageReadError, UsageReport, pars
                                    period_start, read_usage, render_usage, split_cells)
 from ziro_cli.usage_store import UsageStore
 
-EVENT = UsageEvent(123, "T", "T", "chat", "p", "m", 100, 25, 10, 5, 0.045)
+# Windows cannot convert timestamps near the Unix epoch to local time.
+BASE = 1_700_000_000
+EVENT = UsageEvent(BASE + 123, "T", "T", "chat", "p", "m", 100, 25, 10, 5, 0.045)
 UNKNOWN = replace(EVENT, input_tokens=None, cached_tokens=None, cache_write_tokens=None,
                   output_tokens=None, cost_usd=None)
 
@@ -58,7 +60,7 @@ def test_chat_includes_subagents_and_not_jobs_or_forks(tmp_path, monkeypatch):
     store.record(replace(EVENT, thread_id="T::sub::1", kind="subagent"))
     store.record(replace(EVENT, thread_id="job::1", root_thread="job::1", kind="background"))
     store.record(replace(EVENT, thread_id="fork", root_thread="fork"))
-    started = datetime.fromtimestamp(100).astimezone()
+    started = datetime.fromtimestamp(BASE + 100).astimezone()
     monkeypatch.setattr(threads_index, "load_index", lambda: {"T": {"created_at": started.isoformat()}})
     report = read_usage("chat", thread_id="T", path=path)
     assert report.calls_by_kind == {"chat": 1, "subagent": 1, "background": 0}
@@ -86,7 +88,7 @@ def test_partial_cost_and_json(tmp_path):
     assert report.cost_usd == 0.09
     assert report.calls_without_cost == 2
     assert report.to_json() == {
-        "period": "all", "since": None, "recording_started": datetime.fromtimestamp(123).astimezone().isoformat(),
+        "period": "all", "since": None, "recording_started": datetime.fromtimestamp(EVENT.ts).astimezone().isoformat(),
         "calls": 4, "calls_by_kind": {"chat": 3, "subagent": 0, "background": 1},
         "calls_without_counts": 2, "input_tokens": 200, "cached_tokens": 50, "cache_write_tokens": 20,
         "output_tokens": 10, "cost_usd": 0.09, "calls_without_cost": 2,
@@ -207,7 +209,7 @@ def test_special_cases(tmp_path):
     assert "█" not in text and "Cost" not in text
     assert text.endswith(f"Recording started on {report.recording_started:%Y-%m-%d}.")
     for start, show in ((100, True), (200, False)):
-        chat = replace(report, period="chat", chat_started=datetime.fromtimestamp(start).astimezone())
+        chat = replace(report, period="chat", chat_started=datetime.fromtimestamp(BASE + start).astimezone())
         assert ("Recording started" in render_usage(chat, width=84).plain) == show
     UsageStore(path).record(EVENT)
     text = render_usage(read_usage("all", path=path), width=84).plain

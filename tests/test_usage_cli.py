@@ -50,7 +50,7 @@ def test_installation_and_home(entry, monkeypatch, tmp_path: Path):
     assert listener is not None
     path = selected / "usage.db"
     assert not path.exists()
-    listener(UsageEvent(1, None, None, "background", "p", "m", None, None, None, None, None))
+    listener(UsageEvent(1_700_000_001, None, None, "background", "p", "m", None, None, None, None, None))
     assert path.is_file()
     assert not (tmp_path / "usage.log").exists()
     assert not original.exists()
@@ -145,7 +145,7 @@ def test_queue_job_is_recorded(turn, monkeypatch):
 def test_usage_home_and_json(before, tmp_path, monkeypatch, capsys):
     home = tmp_path / "custom"
     usage_store.UsageStore(home / "usage.db").record(
-        UsageEvent(1, "T", "T", "chat", "p", "m", 100, 25, 0, 5, 0.12345678))
+        UsageEvent(1_700_000_001, "T", "T", "chat", "p", "m", 100, 25, 0, 5, 0.12345678))
     select = ["--home", str(home)]
     args = ["usage", "all", "--json"]
     monkeypatch.setattr(sys, "argv", ["ziro", *(select + args if before else args + select)])
@@ -183,7 +183,7 @@ def test_usage_ascii_and_light_imports(tmp_path):
     import subprocess
 
     usage_store.UsageStore(tmp_path / "usage.db").record(
-        UsageEvent(1, "T", "T", "chat", "p", "m", 100, 25, 0, 5, None))
+        UsageEvent(1_700_000_001, "T", "T", "chat", "p", "m", 100, 25, 0, 5, None))
     code = """
 import sys
 from ziro_cli.main import main

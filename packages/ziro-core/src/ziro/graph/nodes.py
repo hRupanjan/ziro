@@ -754,7 +754,7 @@ def make_agent_node(
                 json.dumps(state.get("active_tools", [])),
             )
         except Exception:
-            pass
+            bound_bytes = 0
 
         # ``llm`` is an LLMAdapter — already retry-wrapped at construction (see
         # ziro.llm.providers.openrouter.adapter.OpenrouterAdapter.build). Binding
@@ -904,6 +904,15 @@ def make_agent_node(
                 fallback = random.choice(fallback_messages)
             else:
                 fallback = fallback_messages
+            if not streamed:
+                from ziro.compaction import count_request_tokens
+
+                window = budget_llm.context_window()
+                if isinstance(window, int) and window > 0:
+                    needed = count_request_tokens(prompt, bound_bytes, clean_messages + steer_msgs + tail, budget_llm.model)
+                    if needed > window:
+                        fallback = (f"This model's context is {window} tokens, but the request needs about {needed}. "
+                                    "Raise the model's context length, or pick a model with a larger one.")
             # Keep why the model gave nothing. The warning above is lost when the
             # graph runs off the main thread (a background subagent), so this rides
             # the message itself into the checkpoint and subagent transcript.

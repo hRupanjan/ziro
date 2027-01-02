@@ -55,11 +55,14 @@ class Server:
     def __init__(self) -> None:
         self.chats: list[httpx.Request] = []
         self.status = 200
+        self.failure: httpx.TransportError | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if not request.url.path.endswith(("/messages", "/chat/completions")):
             return httpx.Response(503)
         self.chats.append(request)
+        if self.failure:
+            raise self.failure
         if self.status != 200:
             return httpx.Response(self.status, json={"error": {"type": "authentication_error", "message": "no"}})
         return _anthropic(json.loads(request.content).get("stream", False))
@@ -420,12 +423,90 @@ async def test_a_first_login_elsewhere_gets_the_chat_going(server: Server) -> No
     assert set(server.keys()) == {NEW}
 
 
+# -- Ollama -----------------------------------------------------------------------------------------
+
+
+OLLAMA_DOWN = "Ollama does not answer at http://localhost:12345. Start Ollama, then send the message again."
+
+
+def _ollama() -> None:
+    row = catalog_entry("ollama")
+    assert row is not None
+    save_sign_in(row, key=None, base_url="http://localhost:12345", models=["gemma4:latest"])
+    save_default_pair("ollama", "gemma4:latest")
+
+
+def test_headless_after_ollama_logout(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from ziro_cli import main
+
+    _ollama()
+    _sign_out("ollama")
+    monkeypatch.setattr("sys.argv", ["ziro", "--user", "u", "-p", "hi"])
+    with pytest.raises(SystemExit) as stop:
+        main.main()
+    assert stop.value.code == 1
+    assert capsys.readouterr().err.strip() == "error: No provider is connected. Run `ziro login`, or export a key such as OPENROUTER_API_KEY."
+
+
+def test_headless_ollama_down(
+    server: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ziro_cli import main
+
+    _ollama()
+    server.failure = httpx.ConnectError("down")
+    monkeypatch.setenv("ZIRO_MAX_RETRIES", "1")
+    monkeypatch.setattr("sys.argv", ["ziro", "--user", "u", "--agent", _agent(), "-p", "hi"])
+    with pytest.raises(SystemExit) as stop:
+        main.main()
+    assert stop.value.code == 1
+    assert OLLAMA_DOWN in capsys.readouterr().err
+
+
+async def test_repl_ollama_down_keeps_prompt(
+    server: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    _agent()
+    _ollama()
+    server.failure = httpx.ConnectError("down")
+    monkeypatch.setenv("ZIRO_MAX_RETRIES", "1")
+    await _repl(monkeypatch, ["hi", "again", "/quit"])
+    assert capsys.readouterr().out.count(OLLAMA_DOWN) == 2
+
+
+async def test_tui_reports_the_ollama_address(server: Server) -> None:
+    from ziro.core.retry import RetryConfig
+    from ziro_cli.tui.app import ZiroTUI
+
+    _ollama()
+    server.failure = httpx.ConnectError("down")
+    adapter = registry.build_adapter("ollama", model="gemma4:latest", retry_cfg=RetryConfig(enabled=False))
+    with pytest.raises(NotConnected) as failure:
+        adapter.invoke("hi")
+    app = ZiroTUI(runner=_FakeRunner())  # type: ignore[arg-type]
+    async with app.run_test(size=(140, 40)) as pilot:
+        app._report_turn_error(failure.value)
+        await pilot.pause()
+        assert OLLAMA_DOWN in " ".join(_transcript_text(app).split())
+
+
+def test_ollama_timeout_is_not_a_stopped_server(server: Server) -> None:
+    from openai import APITimeoutError
+    from ziro.core.retry import RetryConfig
+
+    _ollama()
+    server.failure = httpx.ReadTimeout("slow")
+    adapter = registry.build_adapter("ollama", model="gemma4:latest", retry_cfg=RetryConfig(enabled=False))
+    with pytest.raises(APITimeoutError):
+        adapter.invoke("hi")
+
+
 # -- headless ---------------------------------------------------------------------------------------
 
 
 def test_headless_problem(monkeypatch: pytest.MonkeyPatch) -> None:
     _agent("pinned", provider="deepseek")
-    assert config.headless_problem() == (
+    assert config.headless_problem(_agent("explicit", provider="openrouter")) == (
         "OPENROUTER_API_KEY is not set. Run `ziro login openrouter`, or export the key.")
     monkeypatch.setenv("OPENROUTER_API_KEY", OLD)
     assert config.headless_problem() is None
