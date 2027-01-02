@@ -7,6 +7,7 @@ stay torch-free."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 
@@ -29,6 +30,13 @@ _CAPS = AnthropicCapabilities()
 # (output_config.effort). The older thinking={"type":"enabled","budget_tokens":N} is
 # REJECTED by these models ("thinking.type.enabled is not supported for this model").
 _THINKING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+_REFUSES_TEMPERATURE = re.compile(
+    r"""\btemperature[`'"]? (?:is )?(?:deprecated|not supported|unsupported)\b""", re.IGNORECASE,
+)
+_REFUSES_DISABLED = re.compile(
+    r"""\bthinking cannot be disabled\b|\breasoning_effort ['"]none['"] is not supported\b""", re.IGNORECASE,
+)
 
 
 def mark_messages(messages: Sequence[BaseMessage], ttl: CacheTtl, system_only: bool = False) -> list[BaseMessage]:
@@ -76,14 +84,25 @@ class AnthropicAdapter(LLMAdapter):
         real = [m for m in messages if isinstance(m, BaseMessage)]
         return mark_messages(real, self._cache_ttl, self._uncallable) if len(real) == len(messages) else messages
 
-    def _drop_marker(self, exc: BaseException) -> bool:
-        """Stop marking after an endpoint refused the marker; ``True`` to retry once."""
-        if not cache.rejects_marker(exc):
+    def _drop_refused(self, exc: BaseException, marked: bool) -> bool:
+        """Retry once per refused field. Bound copies share both the client and the marker state."""
+        if marked and cache.rejects_marker(exc):
+            if not self._cache_state["rejected"]:
+                self._cache_state["rejected"] = True
+                logger.warning("{}: endpoint rejected cache_control; sending requests without it", self.model)
+            return True
+        if getattr(exc, "status_code", None) != 400:
             return False
-        if not self._cache_state["rejected"]:
-            self._cache_state["rejected"] = True
-            logger.warning("{}: endpoint rejected cache_control; sending requests without it", self.model)
-        return True
+        message = str(exc)
+        if _REFUSES_TEMPERATURE.search(message) and self._chat_client.temperature is not None:
+            self._chat_client.temperature = None
+            logger.warning("{}: endpoint rejected temperature. Sending requests without it", self.model)
+            return True
+        if _REFUSES_DISABLED.search(message) and self._chat_client.thinking == {"type": "disabled"}:
+            self._chat_client.thinking = None
+            logger.warning("{}: endpoint refused to disable thinking. Using its default", self.model)
+            return True
+        return False
 
     def _call_kwargs(self, config: RunnableConfig | None) -> dict:
         if not self._header_templates:
@@ -105,7 +124,9 @@ class AnthropicAdapter(LLMAdapter):
             # Adaptive thinking + effort control — the API these models accept.
             kwargs["thinking"] = {"type": "adaptive"}
             kwargs["output_config"] = {"effort": effort}
-        elif params.temperature is not None:
+        elif params.temperature is not None and (
+            gate is None or gate.supports_parameter(model, "temperature") is not False
+        ):
             # temperature is disallowed together with thinking, so only when off.
             kwargs["temperature"] = params.temperature
         if gate is not None and effort in ("off", "none") and gate.thinks_by_default(model):
@@ -138,47 +159,48 @@ class AnthropicAdapter(LLMAdapter):
         return self._runnable
 
     def invoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
-        sent = self._prepare(messages)
-        try:
-            return self._runnable.invoke(sent, config, **self._call_kwargs(config))
-        except Exception as exc:
-            if sent is messages or not self._drop_marker(exc):
-                raise
-            return self._runnable.invoke(messages, config, **self._call_kwargs(config))
+        while True:
+            sent = self._prepare(messages)
+            try:
+                return self._runnable.invoke(sent, config, **self._call_kwargs(config))
+            except Exception as exc:
+                if not self._drop_refused(exc, sent is not messages):
+                    raise
 
     async def ainvoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
-        sent = self._prepare(messages)
-        try:
-            return await self._runnable.ainvoke(sent, config, **self._call_kwargs(config))
-        except Exception as exc:
-            if sent is messages or not self._drop_marker(exc):
-                raise
-            return await self._runnable.ainvoke(messages, config, **self._call_kwargs(config))
+        while True:
+            sent = self._prepare(messages)
+            try:
+                return await self._runnable.ainvoke(sent, config, **self._call_kwargs(config))
+            except Exception as exc:
+                if not self._drop_refused(exc, sent is not messages):
+                    raise
 
     def stream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> Iterator[BaseMessageChunk]:
-        sent = self._prepare(messages)
-        started = False
-        try:
-            for chunk in self._runnable.stream(sent, config, **self._call_kwargs(config)):
-                started = True
-                yield chunk
-        except Exception as exc:
-            if started or sent is messages or not self._drop_marker(exc):
-                raise
-            yield from self._runnable.stream(messages, config, **self._call_kwargs(config))
+        while True:
+            sent = self._prepare(messages)
+            started = False
+            try:
+                for chunk in self._runnable.stream(sent, config, **self._call_kwargs(config)):
+                    started = True
+                    yield chunk
+                return
+            except Exception as exc:
+                if started or not self._drop_refused(exc, sent is not messages):
+                    raise
 
     async def astream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> AsyncIterator[BaseMessageChunk]:
-        sent = self._prepare(messages)
-        started = False
-        try:
-            async for chunk in self._runnable.astream(sent, config, **self._call_kwargs(config)):
-                started = True
-                yield chunk
-        except Exception as exc:
-            if started or sent is messages or not self._drop_marker(exc):
-                raise
-            async for chunk in self._runnable.astream(messages, config, **self._call_kwargs(config)):
-                yield chunk
+        while True:
+            sent = self._prepare(messages)
+            started = False
+            try:
+                async for chunk in self._runnable.astream(sent, config, **self._call_kwargs(config)):
+                    started = True
+                    yield chunk
+                return
+            except Exception as exc:
+                if started or not self._drop_refused(exc, sent is not messages):
+                    raise
 
     def bind_tools(self, tools: list[BaseTool]) -> "AnthropicAdapter":
         return self._bound(tools)

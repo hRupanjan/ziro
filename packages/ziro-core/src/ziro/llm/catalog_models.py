@@ -54,7 +54,8 @@ class ModelInfo:
     modalities: frozenset[str] | None = None
     tools: bool | None = None
     efforts: frozenset[str] = frozenset()
-    thinks: bool = False  # also when a request does not ask for it
+    thinks: bool = False  # send an explicit opt-out for off/none
+    temperature: bool | None = None
 
 
 class _Refused(Exception):
@@ -113,10 +114,14 @@ def _opencode(item: object, model: str) -> ModelInfo | None:
         return None
     limits = [n for key in ("context", "input") if (n := _count(_dig(item, "limit", key)))]
     tools = _dig(item, "capabilities", "tools", "supported")
+    temperature = _dig(item, "capabilities", "temperature")
     return ModelInfo(
         model, min(limits, default=None), _count(_dig(item, "limit", "output")),
         _kinds(_dig(item, "modalities", "input")), tools if isinstance(tools, bool) else None,
         _levels(_dig(item, "capabilities", "reasoning", "effort")),
+        # OpenCode models can think even without a default or a list of effort levels.
+        thinks=_dig(item, "capabilities", "reasoning", "supported") is True,
+        temperature=temperature if isinstance(temperature, bool) else None,
     )
 
 
@@ -352,7 +357,9 @@ class CatalogCapabilities:
         return self._info(model).max_output
 
     def supports_parameter(self, model: str, parameter: str) -> bool | None:
-        if parameter in ("max_tokens", "max_completion_tokens", "temperature"):
+        if parameter == "temperature":
+            return self._entry.models != "opencode" or self._info(model).temperature is not False
+        if parameter in ("max_tokens", "max_completion_tokens"):
             return True
         if parameter == "tool_choice":
             return False if self._ollama else None  # Ollama ignores it
