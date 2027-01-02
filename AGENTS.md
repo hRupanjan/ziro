@@ -468,7 +468,8 @@ Graph is provider-agnostic. Top level = cross-provider infra only; each provider
 - **Provider↔model coupling**: resolve as ONE pair, never independent (a split caused a 404). Explicit
   model wins + carries its provider (`capabilities.provider_of_model`); else provider-first
   (`config.compatible_model`). TUI `/model`/`/settings` provider switch persists to `threads.json`
-  (`threads_index.set_thread_llm`), restored on resume; rich REPL not yet provider-aware. Docs:
+  (`threads_index.set_thread_llm`), restored on resume. The rich REPL banner shows the resolved
+  pair and `/model` lists up to ten models from the active provider. Docs:
   `docs/superpowers/specs/2026-07-0{2,3,7,8}-*.md`.
 
 ## Context compaction (`ziro/compaction/`, `compaction_policy.yaml`)

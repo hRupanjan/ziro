@@ -414,16 +414,10 @@ class ModelPickerModal(ModalScreen[str | None]):
             self._refresh_options("")
 
     def _read_models(self) -> list[str]:
-        from ziro.llm.capabilities import list_models
-        from ziro_cli.onboarding.login import usable_model
+        from ziro_cli.onboarding.login import listed_models
 
-        try:
-            models = list_models(self._provider)
-        except Exception:  # an offline catalog still allows a typed model
-            models = []
-        if self._login and self._current and not self._installed_only:
-            models = [self._current, *models]
-        return [model for model in dict.fromkeys(models) if usable_model(model)]
+        current = self._current if self._login and not self._installed_only else None
+        return listed_models(self._provider, current=current)
 
     async def _load(self) -> None:
         models = await asyncio.to_thread(self._read_models)

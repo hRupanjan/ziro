@@ -681,6 +681,28 @@ def test_skills_reports_empty_library(monkeypatch):
     assert "No skills found" in con.text
 
 
+async def test_model_lists_a_short_provider_catalog_off_the_loop(monkeypatch):
+    import threading
+
+    loop_thread = threading.get_ident()
+    calls = []
+
+    def models(provider):
+        calls.append((provider, threading.get_ident()))
+        return ["invalid name", "model-0", *(f"model-{i}" for i in range(300))]
+
+    monkeypatch.setattr("ziro.llm.capabilities.list_models", models)
+    s = make_session(active_model="current", active_provider="deepseek")
+    con = FakeConsole()
+    s.commands.get("model").handler(s, "", con)
+    assert s.pending_coro is not None
+    await s.pending_coro
+    assert len(calls) == 1 and calls[0][0] == "deepseek" and calls[0][1] != loop_thread
+    assert "current (deepseek)" in con.text and "/model <name>" in con.text
+    assert "model-0" in con.text and "model-10" not in con.text and "290 more" in con.text
+    assert "invalid name" not in con.text
+
+
 def test_model_queues_pending_coro():
     s = make_session()
     res = s.commands.get("model").handler(s, "anthropic/claude-x", FakeConsole())
