@@ -63,7 +63,7 @@ def build(monkeypatch: pytest.MonkeyPatch, ttl: CacheTtl | None = "5m", model: s
           base_url: str | None = None) -> AnthropicAdapter:
     monkeypatch.setattr("ziro.llm.cache.cache_ttl", lambda: ttl)
     return AnthropicAdapter.build(model=model, connection=Connection(api_key="k", base_url=base_url or ""),
-                                  params=GenParams(max_tokens=100), retry_cfg=RetryConfig(enabled=False))
+                                  params=GenParams(max_tokens=100, temperature=0), retry_cfg=RetryConfig(enabled=False))
 
 
 def wired(adapter: AnthropicAdapter, *refuse: Exception) -> Wire:
@@ -162,7 +162,33 @@ def test_non_claude_model_on_an_anthropic_endpoint_is_marked(monkeypatch) -> Non
     assert marks(wire.payloads[0]) == 2
 
 
-def test_other_400_is_not_retried(monkeypatch) -> None:
+def test_repeated_temperature_refusal_surfaces(monkeypatch) -> None:
+    adapter = build(monkeypatch)
+    refusal = Refused(400, "temperature is not supported for this model")
+    wire = wired(adapter, refusal, refusal)
+    with pytest.raises(Refused):
+        adapter.invoke(history())
+    assert len(wire.payloads) == 2 and "temperature" not in wire.payloads[-1]
+
+
+def test_disabled_thinking_refusal_never_drops_adaptive() -> None:
+    adapter = AnthropicAdapter.build(model="claude-sonnet-5", connection=Connection(api_key="k"),
+                                     params=GenParams(max_tokens=100, reasoning_effort="high"))
+    wire = wired(adapter, Refused(400, "Thinking cannot be disabled for this model."))
+    with pytest.raises(Refused):
+        adapter.invoke(history())
+    (payload,) = wire.payloads
+    assert payload["thinking"] == {"type": "adaptive"} and payload["output_config"] == {"effort": "high"}
+
+
+@pytest.mark.parametrize("refusal", [
+    Refused(400, "prompt too long"),
+    Refused(400, "temperature must be between 0 and 1"),
+    Refused(400, "temperature is valid, but top_p is not supported"),
+    Refused(422, "temperature is deprecated for this model"),
+    Refused(400, "Thinking cannot be disabled for this model."),
+])
+def test_other_errors_are_not_retried(monkeypatch, refusal) -> None:
     adapter = build(monkeypatch).bind_tools([ping])
     wire = wired(adapter, Refused(400, "prompt is too long"))
     with pytest.raises(Refused):
@@ -184,18 +210,32 @@ def test_stream_marks_and_retries_before_the_first_chunk(monkeypatch, how) -> No
     assert [marks(p) for p in wire.payloads] == [2, 0]
 
 
-def test_a_failure_after_the_first_chunk_is_not_retried(monkeypatch) -> None:
+@pytest.mark.parametrize("refusal", [REFUSALS[0], Refused(400, "temperature is deprecated for this model")])
+@pytest.mark.parametrize("how", ["stream", "astream"])
+def test_a_failure_after_the_first_chunk_is_not_retried(monkeypatch, refusal, how) -> None:
     adapter = build(monkeypatch).bind_tools([ping])
     wire = wired(adapter)
 
     def broken(messages: list[BaseMessage], config: object = None, **kw: object) -> Iterator[AIMessageChunk]:
         wire._send(messages, kw)
         yield AIMessageChunk(content="o")
-        raise REFUSALS[0]
+        raise refusal
+
+    async def abroken(messages: list[BaseMessage], config: object = None, **kw: object) -> AsyncIterator[AIMessageChunk]:
+        for chunk in broken(messages, config, **kw):
+            yield chunk
+
+    async def drain() -> None:
+        async for _ in adapter.astream(history()):
+            pass
 
     monkeypatch.setattr(wire, "stream", broken)
+    monkeypatch.setattr(wire, "astream", abroken)
     with pytest.raises(Refused):
-        list(adapter.stream(history()))
+        if how == "stream":
+            list(adapter.stream(history()))
+        else:
+            asyncio.run(drain())
     assert len(wire.payloads) == 1
 
 

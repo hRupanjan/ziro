@@ -3,6 +3,7 @@ its own gates the request; every other provider sends what it sent before."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import Callable, Iterator
@@ -37,6 +38,7 @@ class Wire:
     """Every request the real clients send, answered in memory."""
 
     def __init__(self) -> None:
+        self.refusals: list[str] = []
         self.sent: list[httpx.Request] = []  # the chat requests
         self.lists: dict[str, object] = {
             "/models": DEEPSEEK,
@@ -51,6 +53,10 @@ class Wire:
         if (answer := self.lists.get(request.url.path)) is not None:
             return httpx.Response(200, json=answer)
         self.sent.append(request)
+        if self.refusals:
+            return httpx.Response(400, json={"type": "error", "error": {
+                "type": "invalid_request_error", "message": self.refusals.pop(0),
+            }})
         if request.url.path.endswith("/messages"):
             return _anthropic(json.loads(request.content).get("stream", False))
         return Gateway().respond(request)
@@ -169,12 +175,68 @@ def test_deepseek_levels(wire: Wire) -> None:
     assert str(wire.sent[-1].url) == "https://api.deepseek.com/anthropic/v1/messages"
 
 
-def test_opencode_thinks_only_when_asked(wire: Wire) -> None:
+def test_opencode_thinking_controls(wire: Wire) -> None:
     _connect("opencode-zen", "claude-sonnet-5-5")
     assert _sent(wire, "opencode-zen", "claude-sonnet-5-5", "medium") == ({"type": "adaptive"}, {"effort": "medium"})
-    assert _sent(wire, "opencode-zen", "claude-sonnet-5-5", "off") == (None, None)
+    assert _sent(wire, "opencode-zen", "claude-sonnet-5-5", "off") == ({"type": "disabled"}, None)
+    assert _sent(wire, "opencode-zen", "claude-sonnet-5-5", None) == (None, None)
+    assert _sent(wire, "opencode-zen", "glm-5.3", "off") == (None, None)
     assert _sent(wire, "opencode-zen", "glm-5.3", "high") == (None, None)  # the list says nothing about its levels
     assert _sent(wire, "opencode-zen", "deepseek-v4-pro", "off") == ({"type": "disabled"}, None)
+
+
+def test_opencode_background_request_uses_model_capabilities(wire: Wire) -> None:
+    _connect("opencode-go", "claude-sonnet-5-5")
+    _ask(config.get_summary_llm(CompactionConfig(), "claude-sonnet-5-5", provider="opencode-go"))
+    assert wire.body["thinking"] == {"type": "disabled"} and "temperature" not in wire.body
+
+
+_TEMPERATURE = "[invalid_request_error] `temperature` is deprecated for this model."
+_MUSE = "Upstream request failed: [invalid_request_error] reasoning_effort 'none' is not supported for model 'muse-ember-1.1'..."
+_SUBQ = "Upstream request failed: [unsupported_value] Thinking cannot be disabled for this model."
+
+
+@pytest.mark.parametrize("how", ["invoke", "ainvoke", "stream", "astream"])
+@pytest.mark.parametrize("model,refusal", [("muse-ember-1.1", _MUSE), ("subq-savant-1.5", _SUBQ)],
+                         ids=["muse", "subq"])
+def test_opencode_refusals_drop_one_field_per_retry(wire: Wire, how: str, model: str, refusal: str) -> None:
+    wire.lists["/inference/go/v1/models"] = {"data": [
+        {"id": model, "capabilities": {"reasoning": {"supported": True}}},
+    ]}
+    _connect("opencode-go", model)
+    base = registry.build_adapter("opencode-go", model=model, reasoning_effort="none", temperature=0)
+    adapter = base.bind_tools([look])
+    other = base.bind_tools([look])
+    messages = [HumanMessage("hi")]
+    wire.refusals = [_TEMPERATURE, "cache_control: unknown field", refusal]
+
+    async def drain() -> None:
+        assert [chunk async for chunk in adapter.astream(messages)]
+
+    if how == "invoke":
+        adapter.invoke(messages)
+    elif how == "ainvoke":
+        asyncio.run(adapter.ainvoke(messages))
+    elif how == "stream":
+        assert list(adapter.stream(messages))
+    else:
+        asyncio.run(drain())
+    _ask(other)
+    _ask(base)
+    bodies = [json.loads(r.content) for r in wire.sent]
+    assert [b.get("temperature", "absent") for b in bodies] == [0] + ["absent"] * 5
+    assert [b"cache_control" in r.content for r in wire.sent] == [True, True] + [False] * 4
+    assert [b.get("thinking") for b in bodies] == [{"type": "disabled"}] * 3 + [None] * 3
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "corp"])
+def test_temperature_refusal_without_gate_or_tools(wire: Wire, provider: str) -> None:
+    _own_entries()
+    adapter = registry.build_adapter(provider, model=_PAIRS[provider], temperature=0, reasoning_effort="off")
+    wire.refusals = [_TEMPERATURE]
+    _ask(adapter)
+    _ask(adapter.bind_tools([look]))
+    assert [json.loads(r.content).get("temperature", "absent") for r in wire.sent] == [0, "absent", "absent"]
 
 
 def test_ollama_model_without_thinking_gets_no_level(wire: Wire) -> None:

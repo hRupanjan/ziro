@@ -42,7 +42,7 @@ SONNET = {
     "name": "Claude Sonnet 5.5", "type": "chat", "limit": {"context": 1000000, "output": 128000},
     "cost": {"text": {"input": {"price": 2, "cache": {"read": 0.1, "write": 2.5}}, "output": {"price": 10}}},
     "modalities": {"input": ["text", "image/jpeg", "image/png", "application/pdf"], "output": ["text"]},
-    "capabilities": {"tools": {"supported": True},
+    "capabilities": {"tools": {"supported": True}, "temperature": False,
                      "reasoning": {"supported": True, "effort": ["low", "medium", "high", "xhigh", "max"]}},
 }
 BARE = {"id": "glm-5.3", "object": "model", "created": 1, "owned_by": "opencode", "name": "glm-5.3"}
@@ -131,15 +131,32 @@ def test_deepseek_fields() -> None:
 def test_opencode_fields() -> None:
     source = Server({"/inference/v1/models": {"data": [
         SONNET, {**SONNET, "id": "small-input", "limit": {"context": 400000, "input": 272000, "output": 128000}},
-        {**SONNET, "id": "deepseek-v4-pro"}, {**SONNET, "id": "plain", "capabilities": {"tools": {"supported": False}}},
+        {"id": "deepseek-v4-pro"}, {**SONNET, "id": "plain", "capabilities": {"tools": {"supported": False}}},
     ]}}).source("opencode-zen")
     assert source.context_length("claude-sonnet-5-5") == 1000000
     assert source.max_completion_tokens("claude-sonnet-5-5") == 128000
     assert source.input_modalities("claude-sonnet-5-5") == {"text", "image", "file"}
     assert source.efforts("claude-sonnet-5-5") == {"low", "medium", "high", "xhigh", "max"}
     assert source.context_length("small-input") == 272000
-    assert [source.thinks_by_default(m) for m in ("claude-sonnet-5-5", "deepseek-v4-pro")] == [False, True]
+    assert source.thinks_by_default("claude-sonnet-5-5") and source.thinks_by_default("deepseek-v4-pro")
+    assert not source.thinks_by_default("plain")
+    assert source.supports_parameter("claude-sonnet-5-5", "temperature") is False
     assert source.supports_parameter("plain", "reasoning") is source.supports_parameter("plain", "tools") is False
+
+
+def test_old_opencode_cache_picks_up_capabilities_on_refresh() -> None:
+    server = Server({"/inference/go/v1/models": {"data": [BARE]}})
+    assert server.source("opencode-go").supports_parameter("glm-5.3", "temperature") is True
+    server.answers["/inference/go/v1/models"] = {"data": [
+        {**BARE, "capabilities": {"temperature": False, "reasoning": {"supported": True}}},
+    ]}
+    cached = server.source("opencode-go")
+    assert not cached.thinks_by_default("glm-5.3") and len(server.requests) == 1
+    old = time.time() - cm._TTL_S - 60
+    os.utime(cm.catalog_cache_path("opencode-go"), (old, old))
+    fresh = server.source("opencode-go")
+    assert fresh.supports_parameter("glm-5.3", "temperature") is False
+    assert fresh.thinks_by_default("glm-5.3") and fresh.supports_parameter("glm-5.3", "reasoning")
 
 
 def test_opencode_hides_free_and_non_chat_models() -> None:
