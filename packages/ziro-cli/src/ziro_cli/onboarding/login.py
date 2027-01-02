@@ -327,6 +327,19 @@ def usable_model(name: str) -> bool:
         stream=io.StringIO(f"M={name}\n")) == {"M": name}
 
 
+def listed_models(provider: str | None, *, current: str | None = None) -> list[str]:
+    """The provider's usable model ids for either chat. Call off the event loop."""
+    from ziro.llm.capabilities import list_models
+
+    try:
+        models = list_models(provider)
+    except Exception:  # noqa: BLE001 - an offline catalog still allows a typed model
+        models = []
+    if current:
+        models = [current, *models]
+    return [model for model in dict.fromkeys(models) if usable_model(model)]
+
+
 def default_save_error(label: str, model: str, error: SignInError) -> str:
     return f"This chat uses {provider_name(label)} with {model}. It is not the default: {error}"
 

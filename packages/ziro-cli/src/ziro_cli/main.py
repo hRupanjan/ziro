@@ -52,7 +52,7 @@ REPL_THEME = RichTheme(
 
 def render_banner(
     agent_id: str, model: str, user_id: str, thread_id: str,
-    effort: str | None = None, name: str | None = None,
+    effort: str | None = None, name: str | None = None, provider: str | None = None,
 ) -> Group:
     """The REPL startup banner: amber rule, ZIRO wordmark, dim session lines.
 
@@ -63,6 +63,8 @@ def render_banner(
     head.append("ZIRO", style="wordmark")
     head.append("    ")
     head.append(f"{name or agent_id} / {model or 'env default'}", style="agent")
+    if provider:
+        head.append(f" ({provider})", style="agent")
     if effort:
         head.append(f"  ·  think: {effort}", style="meta")
     session = Text(f"user {user_id}  ·  thread {thread_id}", style="meta")
@@ -534,11 +536,12 @@ async def chat(
 
             console.print(render_banner(
                 session.profile.agent_id,
-                session.profile.model or "env default",
+                session.active_model or "env default",
                 user_id,
                 session.thread_id,
                 effort=session.reasoning_effort,
                 name=session.profile.name,
+                provider=session.active_provider,
             ))
             console.print("[meta]Type /help for commands, /quit to exit.[/meta]\n")
             # Marketplace notices (extra-marketplace prompt, policy-blocked plugins): the REPL
@@ -892,14 +895,18 @@ async def chat(
                         # A cancelled turn left the langfuse tracer mid-span; swap in a
                         # fresh handler so later turns trace cleanly (see reset_langfuse).
                         session.reset_langfuse()
-                    except Exception as exc:  # noqa: BLE001 - only a login problem is handled here
+                    except Exception as exc:  # noqa: BLE001 - report the failure and keep the chat open
                         from ziro.llm.not_connected import NotConnected
 
                         problem = str(exc) if isinstance(exc, NotConnected) else login_refused(
                             exc, session.active_provider or "")
-                        if problem is None:
-                            raise
-                        _say_waiting(console, problem)
+                        if problem is not None:
+                            _say_waiting(console, problem)
+                        else:
+                            from ziro_cli.turn_errors import turn_error_text
+
+                            console.print(f"error: {turn_error_text(exc)}", style="bold red", markup=False, soft_wrap=True)
+                            session.reset_langfuse()
                         should_quit = False
                     finally:
                         session.current_turn = None
@@ -1135,12 +1142,10 @@ def _route_usage_logging(log_dir: "Path") -> int:
 
 
 def _route_autoupdate_logging() -> None:
-    """Keep the plugin auto-update, LSP and lease-renewal log lines off the REPL's (and a ``-p`` run's) console.
+    """Send turn tracebacks and background logs to files, off the REPL and headless console.
 
-    Those threads log through loguru (they never write stderr themselves), and loguru's default
-    sink would print their lines in the middle of a prompt. Only those threads' records are
-    filtered off the default sink and sent to a file each; every other record still reaches
-    stderr. A no-op once the sinks were redirected already (the TUI removes them all)."""
+    Other records still reach stderr. A no-op once the sinks have been redirected (as in the TUI).
+    """
     import sys
 
     from loguru import logger
@@ -1162,8 +1167,12 @@ def _route_autoupdate_logging() -> None:
     def _lease(r) -> bool:
         return r["thread"].name == LEASE_THREAD_NAME
 
+    def _turn_error(r) -> bool:
+        return r["name"] == "ziro_cli.turn_errors"
+
     logger.add(sys.stderr, diagnose=False,
-               filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r) and not _lease(r))
+               filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r) and not _lease(r)
+               and not _turn_error(r))
     log_dir = resolve_workspace_data_dir() / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -1171,6 +1180,7 @@ def _route_autoupdate_logging() -> None:
         logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO", diagnose=False,
                    filter=lambda r: r["thread"].name == THREAD_NAME)
         logger.add(str(log_dir / "lsp.log"), level="INFO", diagnose=False, filter=_lsp)
+        logger.add(str(log_dir / "repl.log"), diagnose=False, filter=_turn_error)
         logger.add(str(log_dir / "leases.log"), level="INFO", diagnose=False, filter=_lease)
     except OSError:
         pass  # no log file: the threads' lines are dropped, never printed
@@ -1378,7 +1388,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
         _cancel_children()
     if resume_id:
         # Main thread, post-teardown (alt-screen released) — never from the graph bg thread.
-        print(f"\nResume:  ziro --resume {resume_id}")
+        print(f"\nResume:  ziro{_home_flag()} --resume {resume_id}")
     return True
 
 
@@ -1569,12 +1579,15 @@ def _apply_plugin_dirs(
 def _home_flag() -> str:
     """`` --home PATH`` when this run is not on the default home, so a pasted resume line finds the thread."""
     import shlex
+    import sys
     from pathlib import Path
 
     from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
 
     home = resolve_user_root()
-    return "" if home == Path.home() / CONFIG_DIRNAME else f" --home {shlex.quote(str(home))}"
+    # cmd.exe keeps single quotes as part of the path; PowerShell takes double quotes too.
+    quoted = f'"{home}"' if sys.platform == "win32" else shlex.quote(str(home))
+    return "" if home == Path.home() / CONFIG_DIRNAME else f" --home {quoted}"
 
 
 def main() -> None:

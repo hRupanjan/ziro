@@ -663,7 +663,23 @@ def _offer_voice_setup(session: ChatSession, console: Console) -> None:
 
 def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not arg:
-        console.print(f"[dim]Current model: {session.active_model}[/dim]")
+        from ziro_cli.onboarding.login import listed_models
+
+        async def _list_models() -> None:
+            provider = session.active_provider
+            suffix = f" ({provider})" if provider else ""
+            console.print(f"Current model: {session.active_model or 'none'}{suffix}", markup=False)
+            models = await asyncio.to_thread(listed_models, provider)
+            shown = models[:10]
+            if shown:
+                console.print("Available: " + ", ".join(shown), markup=False)
+                if len(models) > len(shown):
+                    console.print(f"{len(models) - len(shown)} more models not shown.", style="dim")
+            else:
+                console.print("No models listed.", style="dim")
+            console.print("Switch with /model <name>.", markup=False)
+
+        session.pending_coro = _list_models()
         return CommandResult()
     if arg.strip() == "info":
         from ziro_cli.commands.model_info import model_info_lines

@@ -119,6 +119,8 @@ class _ReplSession:
         self.thread_id = kw["thread_id"]
         self.flavour = None
         self.reasoning_effort = None
+        self.active_model = "m"
+        self.active_provider = "openai"
         self.mode = "normal"
         self.voice_on = False
         self.voice_session = None
