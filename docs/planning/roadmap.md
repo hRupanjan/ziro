@@ -2125,15 +2125,15 @@ soft F47.
 
 ## 5k. Batch 12 (F61): provider login
 
-### F61: Provider Login
+### F61: Provider Login  *(**SHIPPED** 2027-01-02)*
 
-**Built and in review.** [#331](https://github.com/hRupanjan/ziro/issues/331) adds one provider list to setup, `/login` and `ziro login`. Choose a provider and a model, switch accounts with separate homes, or use Ollama without a key. Live checks for DeepSeek, OpenCode and Ollama are still pending.
+[#331](https://github.com/hRupanjan/ziro/issues/331) adds one provider list to setup, `/login` and `ziro login`. Choose a provider and a model, switch accounts with separate homes, or use Ollama without a key. Checked live with DeepSeek, OpenCode Go and Ollama. OpenCode Zen was checked for sign-in and its model list, not for a chat.
 
 ---
 
 ## 5l. Batch 13 (F62): usage stats
 
-### F62: Usage Stats
+### F62: Usage Stats  *(**SHIPPED** 2027-01-02)*
 
 **Full specification: [#334](https://github.com/hRupanjan/ziro/issues/334).** `/usage` and `ziro usage` show tokens by period and model, with a bar for cached input, new input and output, and the cost a provider reports. The SDK reports each model call to its host through `on_usage` and stores nothing.
 
@@ -2262,8 +2262,8 @@ soft F47.
 > | 14 | F58 Message Queue Revamp + `/steer` ([#197](https://github.com/hRupanjan/ziro/issues/197)) | E | 14 | F13 (shipped); soft F47, F55 | L |
 > | 15 | F59 Agent Teams (lead, teammates, mailbox, shared task list) ([#259](https://github.com/hRupanjan/ziro/issues/259)) | D | 15 | F45, F58; soft F47 | XL |
 > | 15 | F60 Programmatic Tool Calling ([#296](https://github.com/hRupanjan/ziro/issues/296)) | D | 15 | runtime spike; soft F47, F57 | L |
-> | TBD | F61 Provider Login ([#331](https://github.com/hRupanjan/ziro/issues/331)) | B | TBD | F57 (shipped) | TBD |
-> | TBD | F62 Usage Stats ([#334](https://github.com/hRupanjan/ziro/issues/334)) | E | TBD | #208 (shipped) | TBD |
+> | TBD | F61 Provider Login ([#331](https://github.com/hRupanjan/ziro/issues/331)) **SHIPPED** | B | TBD | F57 (shipped) | TBD |
+> | TBD | F62 Usage Stats ([#334](https://github.com/hRupanjan/ziro/issues/334)) **SHIPPED** | E | TBD | #208 (shipped) | TBD |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and
