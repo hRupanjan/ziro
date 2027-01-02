@@ -4860,3 +4860,145 @@ async def test_script_prompt_shows_a_call_after_character_120():
         await pilot.press("tab", "right", "enter")
         await pilot.pause()
         assert [a.action for a in answers] == ["deny"]
+
+
+async def test_tui_usage_keys_and_click():
+    from ziro_cli.tui.screens.info_modals import UsageModal
+    from ziro_cli.usage_report import USAGE_LINE
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(50, 25)) as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/usage week")
+        assert USAGE_LINE in _transcript_text(app)
+        assert not isinstance(app.screen, UsageModal)
+        assert await app._handle_command("/usage 7d")
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, UsageModal) and modal.period == "7d"
+        await pilot.press("right", "right", "right")
+        assert modal.period == "all"
+        await pilot.click("#usage-today")
+        assert modal.period == "today"
+        await pilot.press("left", "left")
+        assert modal.period == "chat"
+        await pilot.press("escape")
+        assert not isinstance(app.screen, UsageModal)
+
+
+async def test_tui_usage_during_a_turn():
+    from ziro_cli.tui.screens.info_modals import UsageModal
+
+    runner = _BlockingRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one(ChatInput).value = "start"
+        await pilot.press("enter")
+        assert await _until(pilot, runner.started.is_set)
+        app.query_one(ChatInput).value = "/usage"
+        await pilot.press("enter")
+        assert isinstance(app.screen, UsageModal) and app.screen.period == "chat"
+        assert not app._queue.items() and app._turn_active
+        await pilot.press("escape", "ctrl+s")
+        await app.workers.wait_for_complete()
+
+
+async def test_tui_usage_slow_read_and_refresh(monkeypatch):
+    from textual.widgets import Static
+
+    from tests.test_usage_report import sketch
+    from ziro_cli import usage_report
+
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    reads = []
+
+    def read(period, *, thread_id):
+        reads.append((period, thread_id))
+        if period == "chat":
+            started.set()
+            release.wait(timeout=30)
+            finished.set()
+            return sketch()
+        if len(reads) == 2:
+            raise usage_report.UsageReadError("broken file")
+        return original(period)
+
+    original = usage_report.read_usage
+    monkeypatch.setattr(usage_report, "read_usage", read)
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/usage")
+
+        def body():
+            return str(app.screen.query_one("#usage-body", Static).render())
+
+        try:
+            assert await _until(pilot, started.is_set)
+            assert "Reading" in body() and not finished.is_set()
+            await pilot.press("right")
+            assert await _until(pilot, lambda: "Usage cannot be read: broken file." in body())
+            assert not finished.is_set()
+        finally:
+            release.set()
+        assert await _until(pilot, finished.is_set)
+        assert "broken file" in body()
+        await pilot.press("r")
+        assert await _until(pilot, lambda: "No usage recorded" in body())
+        assert [p for p, _ in reads] == ["chat", "today", "today"]
+
+
+async def test_tui_usage_reflows_on_resize(monkeypatch):
+    from rich.cells import cell_len
+    from textual.widgets import Static
+
+    from tests.test_usage_report import sketch
+    from ziro_cli import usage_report
+
+    monkeypatch.setattr(usage_report, "read_usage", lambda *args, **kwargs: sketch())
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await app._handle_command("/usage")
+        await pilot.pause()
+        body = app.screen.query_one("#usage-body", Static)
+        assert await _until(pilot, lambda: "claude-haiku" in str(body.render()))
+        for width in (50, 40, 100):
+            await pilot.resize_terminal(width, 25)
+            await pilot.pause()
+            assert "356,000" in str(body.render())
+            assert all(cell_len(line) <= body.content_size.width for line in str(body.render()).splitlines())
+            hint = app.screen.query_one("#usage-hint", Static)
+            assert cell_len(str(hint.render())) <= hint.content_size.width
+            assert app.screen.query_one("#usage-periods").region.contains_region(
+                app.screen.query_one("#usage-all").region)
+
+
+async def test_tui_usage_bar_has_distinct_theme_colours(monkeypatch):
+    from unittest.mock import Mock
+
+    from tests.test_usage_report import sketch
+    from ziro_cli import usage_report
+    from ziro_cli.tui import theme
+    from ziro_cli.tui.screens.info_modals import UsageModal
+
+    render = Mock(wraps=usage_report.render_usage)
+    monkeypatch.setattr(usage_report, "read_usage", lambda *args, **kwargs: sketch())
+    monkeypatch.setattr(usage_report, "render_usage", render)
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/usage")
+        assert await _until(pilot, lambda: render.called)
+        modal = app.screen
+        assert isinstance(modal, UsageModal)
+        bundled = [theme.load_palette(path) for path in theme.BUNDLED_THEMES.glob("*.yaml")]
+        for palette in (theme.BUILTIN_ZIRO, theme.BUILTIN_CARBON, *bundled):
+            colours = theme.to_textual_theme(palette)
+            app.register_theme(colours)
+            app.theme = colours.name
+            modal._paint()
+            styles = render.call_args.kwargs["styles"]
+            assert len(set(styles)) == 3, palette.name
+            assert styles == (colours.success, colours.accent, colours.foreground)

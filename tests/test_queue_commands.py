@@ -493,3 +493,48 @@ def test_steer_and_queue_are_registered_for_help_and_safe_while_busy():
     assert is_safe_while_busy("/steer hello") is True
     assert is_safe_while_busy("/queue") is True
     assert is_safe_while_busy("/queue drop 2") is True
+
+
+async def test_repl_usage_runs_during_a_turn(monkeypatch, capsys, tmp_path):
+    import asyncio
+
+    from tests.test_plugins_runner_wiring import _repl_stack
+    from tests.test_runner import _StubGraph
+    from ziro_cli import main, repl_input
+
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    _repl_stack(monkeypatch, [])
+    started, release = asyncio.Event(), asyncio.Event()
+    queued = []
+    put = SessionQueue.put
+    invoke = _StubGraph.ainvoke
+    observed = []
+
+    def track(self, kind, payload, **kwargs):
+        queued.append(payload)
+        return put(self, kind, payload, **kwargs)
+
+    async def hold(self, *args, **kwargs):
+        started.set()
+        await release.wait()
+        return await invoke(self, *args, **kwargs)
+
+    lines = iter(["hello", "/usage today", "/quit"])
+
+    async def read(self):
+        line = next(lines, None)
+        if line == "/usage today":
+            await started.wait()
+        if line == "/quit":
+            observed.append(capsys.readouterr().out)
+            release.set()
+        if line is None:
+            raise EOFError
+        return line
+
+    monkeypatch.setattr(SessionQueue, "put", track)
+    monkeypatch.setattr(_StubGraph, "ainvoke", hold)
+    monkeypatch.setattr(repl_input.ReplInput, "aread_chat_line", read)
+    await asyncio.wait_for(main.chat("u"), timeout=30)
+    assert "/usage today" not in queued
+    assert "No usage recorded" in observed[0]

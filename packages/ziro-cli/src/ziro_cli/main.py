@@ -609,6 +609,12 @@ async def chat(
                         stop.set()
                         break
                     if line:
+                        command, _, argument = line.partition(" ")
+                        if turn_running and command.lower() == "/usage":
+                            from ziro_cli.commands.builtins import print_usage
+
+                            await print_usage(session.thread_id, argument.strip(), console)
+                            continue
                         # /stop must take effect mid-turn, so intercept it here (the
                         # consumer only drains between turns — too late to interrupt).
                         # F58: /steer and /queue are the session queue's own commands,
@@ -1529,6 +1535,7 @@ def main() -> None:
     # headless -p branch below, which never reaches the TUI/REPL setup that used
     # to be the only caller. On Windows the default cp1252 stdout raised
     # UnicodeEncodeError on any non-latin glyph (e.g. a reply containing "✓").
+    encoding = getattr(sys.stdout, "encoding", None)
     _make_console_encoding_safe()
     # F57: the CLI is a host like any SDK embedder. It decides where secret values come from (env,
     # ZIRO_SECRET_STORES sources, the encrypted home store) before anything reads a key.
@@ -1579,6 +1586,10 @@ def main() -> None:
         from ziro_cli.cli.config import main as config_main
 
         raise SystemExit(config_main(argv[1:]))
+    if argv and argv[0] == "usage":
+        from ziro_cli.cli.usage import main as usage_main
+
+        raise SystemExit(usage_main(argv[1:], encoding=encoding))
     if argv and argv[0] == "homes":
         # F57: the homes this user has, with their secret names (never values).
         from ziro_cli.homes import homes_main

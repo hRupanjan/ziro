@@ -139,3 +139,63 @@ def test_queue_job_is_recorded(turn, monkeypatch):
     assert job["result"] == "reply-marker"
     with closing(sqlite3.connect(usage_store.usage_path())) as db:
         assert db.execute("SELECT thread_id, kind FROM usage").fetchall() == [(job["thread_id"], "background")]
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_usage_home_and_json(before, tmp_path, monkeypatch, capsys):
+    home = tmp_path / "custom"
+    usage_store.UsageStore(home / "usage.db").record(
+        UsageEvent(1, "T", "T", "chat", "p", "m", 100, 25, 0, 5, 0.12345678))
+    select = ["--home", str(home)]
+    args = ["usage", "all", "--json"]
+    monkeypatch.setattr(sys, "argv", ["ziro", *(select + args if before else args + select)])
+    with pytest.raises(SystemExit) as exit:
+        main.main()
+    assert exit.value.code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["period"] == "all" and data["calls"] == 1
+    assert data["cost_usd"] == data["models"][0]["cost_usd"] == 0.123457
+
+
+def test_usage_default_and_errors(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["ziro", "usage", "--json"])
+    with pytest.raises(SystemExit) as exit:
+        main.main()
+    assert exit.value.code == 0
+    assert json.loads(capsys.readouterr().out)["period"] == "30d"
+    path = usage_store.usage_path()
+    assert not path.exists()
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_bytes(b"corrupt file")
+    with pytest.raises(SystemExit) as exit:
+        main.main()
+    assert exit.value.code == 1
+    output = capsys.readouterr()
+    assert not output.out and "Usage cannot be read:" in output.err
+    monkeypatch.setattr(sys, "argv", ["ziro", "usage", "chat"])
+    with pytest.raises(SystemExit) as exit:
+        main.main()
+    assert exit.value.code == 2
+
+
+def test_usage_ascii_and_light_imports(tmp_path):
+    import os
+    import subprocess
+
+    usage_store.UsageStore(tmp_path / "usage.db").record(
+        UsageEvent(1, "T", "T", "chat", "p", "m", 100, 25, 0, 5, None))
+    code = """
+import sys
+from ziro_cli.main import main
+try:
+    main()
+finally:
+    assert not {"torch", "langgraph", "ziro.graph"} & sys.modules.keys()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, "usage", "all"], capture_output=True, check=True,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252", "ZIRO_HOME": str(tmp_path), "COLUMNS": "80"},
+    )
+    text = result.stdout.decode("ascii")
+    assert set(text.splitlines()[0]) == set("#=-")
+    assert "New input 75" in text

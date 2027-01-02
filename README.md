@@ -183,6 +183,8 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   and question modals, and four themes. Paints in about 1.6 seconds and is usable
   while the engine builds on a background thread; anything you type early is
   queued and runs in order.
+- **Token and cost stats** in `/usage` and `ziro usage` show cached input, new
+  input and output, plus costs when the provider reports them.
 - **Steering and branching**: correct a running turn with `/steer`, edit what
   waits in the `/queue`, branch a conversation with `/fork`, or ask a `/side`
   question that is not saved.
@@ -342,6 +344,7 @@ Typed into a running session and dispatched before the LLM.
 | `/think <high\|medium\|low\|off>` | Set reasoning effort live |
 | `/memory` | Show and manage project memory |
 | `/scratch` | Show the per-thread scratchpad |
+| `/usage [today\|7d\|30d\|all]` | Show tokens and reported costs for this chat or a period |
 | `/tasks` | List the thread's running background shells and subagents |
 | `/voice [on\|off]` | Toggle push-to-talk voice I/O |
 | `@path` | Reference a file, folder, or image inline, e.g. `explain @src/app.py and @docs/shot.png` |

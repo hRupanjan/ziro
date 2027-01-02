@@ -20,6 +20,7 @@
 | `ziro config copy-chats [--yes]` | Copy chats after changing `data.location` |
 | `ziro secrets list`, `set NAME`, `delete NAME`, `migrate`, `keygen` | Secret store of this home |
 | `ziro homes` | All homes and the names of their secrets |
+| `ziro usage [today\|7d\|30d\|all] [--json]` | Token counts and reported costs for this home (default 30 days) |
 | `ziro plugin ...` | `list`, `install`, `update`, `retrust`, `enable`, `disable`, `info`, `config`, `trust`, `untrust`, `validate`, `remove`, `marketplace` |
 | `ziro flavour` | Pick a flavour, then start |
 | `ziro migrate-config [--dry-run]` | Fold old split files into `settings.yaml`. Keeps copies ending in `.migrated` |
@@ -40,6 +41,7 @@ In a source checkout, put `uv run` in front.
 | Command | Changes |
 | --- | --- |
 | `/agent`, `/model`, `/think`, `/mode` | This chat: agent, model, effort, mode |
+| `/usage [today\|7d\|30d\|all]` | Token counts and reported costs (default this chat) |
 | `/settings`, `/secrets` | Provider and key, stored secrets |
 | `/theme`, `/output-style`, `/voice` | Look and sound |
 | `/mcp`, `/lsp`, `/plugins`, `/reload-plugins` | Servers and plugins |
