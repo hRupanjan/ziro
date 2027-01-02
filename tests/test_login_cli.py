@@ -21,7 +21,7 @@ from langgraph.store.memory import InMemoryStore
 from tests.usage_gateway import _anthropic
 from ziro.core import ui_prefs
 from ziro.llm import registry
-from ziro.llm.custom import load_custom_providers, save_custom_provider
+from ziro.llm.custom import load_custom_providers, provider_ready, save_custom_provider
 from ziro.secrets import SecretStoreError
 from ziro.state import threads_index
 from ziro.state.env_store import read_env_file, user_env_path
@@ -237,7 +237,13 @@ def test_use_exported_does_not_copy_the_key(monkeypatch: pytest.MonkeyPatch, cap
     assert login_main(["deepseek"]) == 0  # now a saved login wins over the exported key
     _stdin(monkeypatch)
     assert login_main(["deepseek", "--use-exported"]) == 1
-    assert "Run `ziro logout deepseek` first." in capfd.readouterr().err
+    assert ("To use the exported key, run `ziro logout deepseek`, then `ziro login deepseek --use-exported`."
+            in capfd.readouterr().err)
+    assert logout_main(["deepseek"]) == 0
+    assert not provider_ready("deepseek")
+    assert login_main(["deepseek", "--use-exported"]) == 0
+    assert provider_ready("deepseek") and default_store().get("DEEPSEEK_API_KEY") is None
+    assert registry.get_provider("deepseek").connection.resolve().api_key == KEY
 
 
 def test_logout_codes(monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:

@@ -13,6 +13,7 @@ import pytest
 from loguru import logger
 from ziro import redact as redact_mod
 from ziro.core import ui_prefs
+from ziro.llm.custom import save_custom_provider
 from ziro.redact import Redactor
 from ziro.state.env_store import load_env_layers, user_env_path
 from ziro_cli import secrets_store as cs
@@ -27,7 +28,7 @@ NOTICE = (f"OpenRouter: ziro now uses the login stored in this home, not the exp
 def _clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
-    for name in (NAME, "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
+    for name in (NAME, "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "OPENCODE_API_KEY"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
 
@@ -96,15 +97,40 @@ def test_notice_once_per_home_and_provider(monkeypatch: pytest.MonkeyPatch, tmp_
     assert again is not None and again[1] == ["openrouter", "anthropic"] and "made-up" not in again[0]
 
 
+@pytest.mark.parametrize(("label", "catalog", "key", "advice"), [
+    ("deepseek", "deepseek", "DEEPSEEK_API_KEY",
+     "run `ziro logout deepseek`, then `ziro login deepseek --use-exported`."),
+    ("opencode-go", "opencode-go", "OPENCODE_API_KEY",
+     "run `ziro logout opencode-go`, then `ziro login opencode-go --use-exported`."),
+    # A user's own entry can have the same label. Signing out leaves that entry in place.
+    ("deepseek", "", "DEEPSEEK_API_KEY", "run `ziro logout deepseek`."),
+])
+def test_notice_reconnects_only_linked_entries(
+    monkeypatch: pytest.MonkeyPatch, label: str, catalog: str, key: str, advice: str,
+) -> None:
+    save_custom_provider(label, style="anthropic", base_url="https://example.test", headers={}, models=[],
+                         catalog=catalog)
+    default_store().set(key, "made-up-stored")
+    monkeypatch.setenv(key, "made-up-exported")
+    notice = key_override_notice()
+    assert notice is not None and notice[1] == [label]
+    assert notice[0].endswith(f"To use the exported key, {advice}")
+
+
 def test_notice_names_another_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    save_custom_provider("deepseek", style="anthropic", base_url="https://example.test", headers={}, models=[],
+                         catalog="deepseek")
     source = MagicMock()
-    source.get = {NAME: "made-up-vault"}.get
+    source.get = {NAME: "made-up-vault", "DEEPSEEK_API_KEY": "made-up-vault-2"}.get
     monkeypatch.setenv(cs.STORES_ENV, "vault,file")
     cs._SOURCES[("vault", default_store().home)] = source
     monkeypatch.setenv(NAME, "made-up-exported")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "made-up-exported-2")
     assert key_override_notice() == (
         f"OpenRouter: ziro now uses the key from `vault`, not the exported `{NAME}`. "
-        "To use the exported key, remove it there.", ["openrouter"])
+        "To use the exported key, remove it there.\n"
+        "DeepSeek: ziro now uses the key from `vault`, not the exported `DEEPSEEK_API_KEY`. "
+        "To use the exported key, remove it there.", ["openrouter", "deepseek"])
 
 
 def test_no_notice_when_the_values_are_equal_or_from_env_files(monkeypatch: pytest.MonkeyPatch) -> None:

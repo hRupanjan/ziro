@@ -6,7 +6,7 @@
 | --- | --- |
 | `ziro` | Start. First run: setup |
 | `ziro init [--agent ID] [--flavour NAME] [--force]` | Make `.ziro/` in this folder and trust it |
-| `ziro setup` | Provider, key, model, theme |
+| `ziro setup` | Connect a provider, choose a model and a theme |
 | `ziro agents list` | All agents, their model and their folder |
 | `ziro agents add ID [--name] [--description] [--model] [--template ID] [--no-copy]` | New agent in `~/.ziro` |
 | `ziro agents remove ID` | Delete your agent, or your changes to a bundled one |
@@ -44,8 +44,8 @@ In a source checkout, put `uv run` in front.
 | --- | --- |
 | `/agent`, `/model`, `/think`, `/mode` | This chat: agent, model, effort, mode |
 | `/usage [today\|7d\|30d\|all]` | Token counts and reported costs (default this chat) |
-| `/login`, `/logout` | Sign in to a provider or out of it (`ziro --no-tui`) |
-| `/settings`, `/secrets` | Provider and key, stored secrets |
+| `/login`, `/logout` | Sign in, switch providers or sign out in full-screen or plain chat |
+| `/settings`, `/secrets` | Manage providers and settings, manage stored secrets |
 | `/theme`, `/output-style`, `/voice` | Look and sound |
 | `/mcp`, `/lsp`, `/plugins`, `/reload-plugins` | Servers and plugins |
 | `/capability add ID` | Install and switch on `shell`, `fs_write`, `webfetch`, `voice-local` or `guardrails-local` |

@@ -18,7 +18,7 @@ import { MachinePicture } from "/snippets/pictures.jsx";
 
   Ziro is built on LangGraph and ships as a Python package with a Textual terminal UI. It
   keeps long-term memory and conversation checkpoints on local disk by default. Models come
-  from OpenRouter, Anthropic, OpenAI, or a custom endpoint the user defines. Persona, tools,
+  from a [connected provider](/guides/providers) or a custom endpoint. Persona, tools,
   permissions, guardrails and compaction are all set in one YAML file per agent.
 </Visibility>
 
@@ -29,8 +29,8 @@ curl -fsSL https://ziro-agent.com/install.sh | bash
 ziro
 ```
 
-On Windows, see [Installation](/installation). The first run asks for a model key. Then you choose a user, a flavour, a thread and an
-agent, and you are in the chat.
+On Windows, see [Installation](/installation). On first run, [connect a provider](/guides/providers)
+and pick a model. Then choose a user, a flavour, a thread and an agent to start chatting.
 
 <Columns cols={2}>
   <Card title="Quickstart" icon="/icons/quickstart.svg" href="/quickstart">

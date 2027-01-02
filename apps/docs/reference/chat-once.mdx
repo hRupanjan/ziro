@@ -38,7 +38,7 @@ One JSON object on stdout, the same as `ziro -p --json`. See
 | Exit code | Meaning |
 | --- | --- |
 | 0 | The turn finished, or the message was refused with `{"error": "..."}` on stdout, for example a command that needs a session |
-| 1 | The run failed, or there is no user or API key. The reason is on stderr |
+| 1 | The run failed, or there is no user or provider connection. The reason is on stderr |
 | 2 | Wrong usage |
 | 3 | The turn stopped at its step limit. Send `continue` on the same thread |
 

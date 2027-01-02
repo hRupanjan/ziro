@@ -333,10 +333,20 @@ async def test_sign_out_of_the_open_chat_keeps_the_typed_text() -> None:
         await until(pilot, lambda: isinstance(app.screen, SignOutScreen))
         await pilot.press("enter", "enter")
         await until(pilot, lambda: app._deferred_actions)
+        # run_test can unmount the suggestions popup while the last caret message is still bubbling.
+        caret_handled = asyncio.Event()
+
+        def watch_caret(message: object) -> None:
+            if (isinstance(message, ChatInput.SelectionChanged) and message.text_area is box
+                    and message.selection == box.selection):
+                caret_handled.set()
+
+        app.message_signal.subscribe(app, watch_caret, immediate=True)
         box.value = "still typing"
         assert provider_ready("openai") and not runner.switches
         app._busy = False
         await app._drain_deferred_actions()
+        await until(pilot, caret_handled.is_set)
         assert not provider_ready("openai") and box.value == "still typing"
         assert runner.switches == [("hold", "fake-model"), ("rebind", "fake-model")]
         assert "Signed out of OpenAI" in _transcript_text(app)
@@ -442,8 +452,11 @@ async def test_mouse_sign_out_needs_two_clicks() -> None:
     save_credential("OPENAI_API_KEY", MARKER)
     app = Host(ProviderListScreen(mode="logout"))
     async with app.run_test() as pilot:
-        await until(pilot, lambda: app.screen.query_one(OptionList).option_count)
-        await pilot.click(OptionList, offset=(2, 1))
+        options = app.screen.query_one(OptionList)
+        # The list recentres as it fills. Wait until the click hits OpenAI below the group heading.
+        target = options.content_offset + (2, 1)
+        await until(pilot, lambda: options.get_style_at(*target).meta.get("option") == 1)
+        assert await pilot.click(options, offset=target)
         await until(pilot, lambda: isinstance(app.screen, SignOutScreen))
         await pilot.click("#sign-out")
         assert provider_ready("openai") and isinstance(app.screen, SignOutScreen)

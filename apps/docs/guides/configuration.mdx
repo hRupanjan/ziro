@@ -150,7 +150,7 @@ everything in it that could give an agent more access. If its files change later
 
 ## API keys
 
-`ziro setup` and `/settings` save your keys encrypted. You can also do it by hand:
+Run `ziro login` to [connect a provider](/guides/providers). To manage individual keys, use `ziro secrets`.
 
 ```bash
 ziro secrets list                      # names, not values
@@ -275,7 +275,7 @@ You can store other keys too, such as `GITHUB_TOKEN`. An [MCP server](/guides/mc
   ziro setup                          # run the setup again
   ```
 
-  In a chat, `/settings` edits provider, API key, models, theme, Langfuse and database. It counts
+  In a chat, `/settings` lets you manage providers, models, theme, Langfuse and database. It counts
   at once, except `DATABASE_URL`, which counts from the next start.
 </Accordion>
 

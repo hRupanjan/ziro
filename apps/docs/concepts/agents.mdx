@@ -149,11 +149,10 @@ permissions:
   sets a provider, so all of them follow yours. See [Providers](/guides/providers).
 
   <Visibility for="agents">
-    `meta.provider` takes `openrouter`, `anthropic`, `openai` or a custom label. The tokens are
-    `${PLANNING_MODEL}`, `${EXECUTION_MODEL}` and `${FAST_EXECUTION_MODEL}`. When no agent sets a
-    provider, `ZIRO_LLM_PROVIDER` decides, and when that is unset the first of OpenRouter,
-    Anthropic and OpenAI that has a key. Provider and model resolve as one pair: an explicit
-    model choice wins and brings its provider. Otherwise the provider decides, and the agent's
+    `meta.provider` takes a [provider name](/guides/providers#key-pages) or a custom label.
+    The tokens are `${PLANNING_MODEL}`, `${EXECUTION_MODEL}` and `${FAST_EXECUTION_MODEL}`.
+    An agent without a provider follows the [default](/guides/providers#the-coupling-rule).
+    An explicit model choice wins and brings its provider. Otherwise the provider decides, and the agent's
     pinned model is used only when it fits that provider, else the provider's default.
     Shipped values: `default`, `architect`, `product_manager`, `writer` use the planning tier,
     `coder`, `analyst` and `researcher` the execution tier.

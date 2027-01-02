@@ -23,7 +23,7 @@ export const MachinePicture = () => (
 );
 
 export const StepsPicture = () => (
-  <svg className="pic" viewBox="0 0 640 170" role="img" aria-label="Three steps: install Ziro, add one API key, ask your first question.">
+  <svg className="pic" viewBox="0 0 640 170" role="img" aria-label="Install Ziro, connect a provider and ask your first question.">
     <path className="go" pathLength="1" d="M150,62H274" />
     <path className="go go-2" pathLength="1" d="M366,62H490" />
     <circle className="hoop" cx="104" cy="62" r="44" />
@@ -33,7 +33,7 @@ export const StepsPicture = () => (
     <circle className="hoop" cx="536" cy="62" r="44" />
     <path className="ink" d="M514,46L530,62L514,78" /><circle className="lime" cx="551" cy="62" r="9" />
     <text x="104" y="148" textAnchor="middle">install</text>
-    <text x="320" y="148" textAnchor="middle">add a key</text>
+    <text x="320" y="148" textAnchor="middle">connect</text>
     <text x="536" y="148" textAnchor="middle">ask</text>
   </svg>
 );

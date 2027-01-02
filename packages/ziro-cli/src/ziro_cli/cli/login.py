@@ -27,7 +27,7 @@ from ziro_cli.onboarding.login import (
     offered_key, ollama_address, ollama_window_note, plan_sign_out, provider_name, provider_rows, save_default_pair, save_own_key,
     save_own_provider, save_sign_in, sign_out, usable_model,
 )
-from ziro_cli.secrets_store import plaintext_key_notice, sign_in_blocker, stored_login
+from ziro_cli.secrets_store import exported_key_advice, plaintext_key_notice, sign_in_blocker, stored_login
 
 Ask = Callable[[str, bool], str]  # prompt, hidden; raises EOFError to cancel
 Say = Callable[[str], None]
@@ -312,7 +312,7 @@ def _sign_in(
         if use_exported and (there := offered_key(entry)) != "exported":
             raise SignInError(
                 f"{entry.key_env} is not exported." if there is None else
-                f"Ziro uses the saved {entry.key_env}, not the exported one. Run `ziro logout {label}` first.")
+                f"Ziro uses the saved {entry.key_env}, not the exported one. {exported_key_advice(label, retry=True)}")
         key = _get_key(entry, ask, say, offer=not ready, use_exported=use_exported, interactive=interactive)
         _save_key(entry, key, say)
     elif sign_in:

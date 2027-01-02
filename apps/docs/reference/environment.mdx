@@ -20,8 +20,8 @@ which account pays. This is the same in headless runs:
 2. The `.env` of this home
 3. The real environment, then the `.env` of a trusted project
 
-To use an exported key again, run `ziro logout <provider>`. To use another account for some of your work,
-start Ziro with `ziro --home <name>`. If Ziro cannot read the stored key, it uses the exported one and tells you.
+See [how to switch to an exported key or another account](/guides/providers#which-key-does-ziro-use).
+If Ziro cannot read the stored key, it can use the exported one and warn you.
 
 ## Names that no .env file can set
 
@@ -40,8 +40,10 @@ They do not work in `~/.ziro/.env` either.
 
 | Variable | What it does |
 | --- | --- |
-| `ZIRO_LLM_PROVIDER` | Default provider: `openrouter`, `anthropic`, `openai` or a custom label. Not set: the first of these three that has a key. An unknown name means `openrouter` |
-| `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | API keys |
+| `ZIRO_LLM_PROVIDER` | [Default provider](/guides/providers#the-coupling-rule). An unknown name means `openrouter` |
+| `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | An exported key alone connects the provider |
+| `DEEPSEEK_API_KEY`, `OPENCODE_API_KEY` | [Connect the provider](/guides/providers#headless-runs-and-ci) to use an exported key. Zen and Go share the OpenCode key |
+| `DEEPSEEK_MODEL`, `OPENCODE_ZEN_MODEL`, `OPENCODE_GO_MODEL`, `OLLAMA_MODEL` | Default model for each provider |
 | `OPENROUTER_MODEL` | Default OpenRouter model. Not set: `google/gemini-2.5-flash-lite` |
 | `ANTHROPIC_MODEL` | Default Anthropic model. Not set: `claude-sonnet-5` |
 | `OPENAI_MODEL` | Default OpenAI model. Not set: `gpt-4o` |
