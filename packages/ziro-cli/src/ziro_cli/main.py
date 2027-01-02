@@ -892,14 +892,18 @@ async def chat(
                         # A cancelled turn left the langfuse tracer mid-span; swap in a
                         # fresh handler so later turns trace cleanly (see reset_langfuse).
                         session.reset_langfuse()
-                    except Exception as exc:  # noqa: BLE001 - only a login problem is handled here
+                    except Exception as exc:  # noqa: BLE001 - report the failure and keep the chat open
                         from ziro.llm.not_connected import NotConnected
 
                         problem = str(exc) if isinstance(exc, NotConnected) else login_refused(
                             exc, session.active_provider or "")
-                        if problem is None:
-                            raise
-                        _say_waiting(console, problem)
+                        if problem is not None:
+                            _say_waiting(console, problem)
+                        else:
+                            from ziro_cli.turn_errors import turn_error_text
+
+                            console.print(f"error: {turn_error_text(exc)}", style="bold red", markup=False, soft_wrap=True)
+                            session.reset_langfuse()
                         should_quit = False
                     finally:
                         session.current_turn = None
@@ -1135,12 +1139,10 @@ def _route_usage_logging(log_dir: "Path") -> int:
 
 
 def _route_autoupdate_logging() -> None:
-    """Keep the plugin auto-update, LSP and lease-renewal log lines off the REPL's (and a ``-p`` run's) console.
+    """Send turn tracebacks and background logs to files, off the REPL and headless console.
 
-    Those threads log through loguru (they never write stderr themselves), and loguru's default
-    sink would print their lines in the middle of a prompt. Only those threads' records are
-    filtered off the default sink and sent to a file each; every other record still reaches
-    stderr. A no-op once the sinks were redirected already (the TUI removes them all)."""
+    Other records still reach stderr. A no-op once the sinks have been redirected (as in the TUI).
+    """
     import sys
 
     from loguru import logger
@@ -1162,8 +1164,12 @@ def _route_autoupdate_logging() -> None:
     def _lease(r) -> bool:
         return r["thread"].name == LEASE_THREAD_NAME
 
+    def _turn_error(r) -> bool:
+        return r["name"] == "ziro_cli.turn_errors"
+
     logger.add(sys.stderr, diagnose=False,
-               filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r) and not _lease(r))
+               filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r) and not _lease(r)
+               and not _turn_error(r))
     log_dir = resolve_workspace_data_dir() / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -1171,6 +1177,7 @@ def _route_autoupdate_logging() -> None:
         logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO", diagnose=False,
                    filter=lambda r: r["thread"].name == THREAD_NAME)
         logger.add(str(log_dir / "lsp.log"), level="INFO", diagnose=False, filter=_lsp)
+        logger.add(str(log_dir / "repl.log"), diagnose=False, filter=_turn_error)
         logger.add(str(log_dir / "leases.log"), level="INFO", diagnose=False, filter=_lease)
     except OSError:
         pass  # no log file: the threads' lines are dropped, never printed

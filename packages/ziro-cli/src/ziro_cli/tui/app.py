@@ -4051,7 +4051,9 @@ class ZiroTUI(App):
         if refused:
             self._say_waiting(refused)
         else:
-            self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
+            from ziro_cli.turn_errors import turn_error_text
+
+            self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {markup_escape(turn_error_text(exc))}")
 
     async def _drive(self, human: "HumanMessage") -> None:
         if problem := await self._waits():  # a wake, a re-invoke or a command's turn

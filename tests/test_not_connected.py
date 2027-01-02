@@ -763,3 +763,58 @@ async def test_repl_chat_that_never_had_a_provider_follows_the_first_login(
     await _repl(monkeypatch, ["one", lambda: _save_elsewhere("ANTHROPIC_API_KEY", NEW), "two", "/quit"])
     assert "not connected" in capsys.readouterr().out
     assert server.chats and set(server.keys()) == {NEW}
+
+
+async def test_repl_failed_turn_keeps_history_and_drains_queued_input(
+    server: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from ziro_cli import main, repl_input
+
+    _agent()
+    _sign_in()
+    save_default_pair("deepseek", MODEL)
+    reset = Mock(return_value=None)
+    monkeypatch.setattr(config, "reset_langfuse_handler", reset)
+    monkeypatch.setattr("ziro.core.thread_titles.maybe_title_thread", AsyncMock())
+    lines: asyncio.Queue[str] = asyncio.Queue()
+    for line in ("first", "broken", "next", "/quit"):
+        lines.put_nowait(line)
+
+    original = Server.__call__
+
+    def respond(self: Server, request: httpx.Request) -> httpx.Response:
+        self.status = 404 if len(self.chats) == 1 else 200
+        return original(self, request)
+
+    monkeypatch.setattr(Server, "__call__", respond)
+    monkeypatch.setattr(repl_input.ReplInput, "aread_chat_line", lambda self: lines.get())
+    monkeypatch.setattr(main, "_route_autoupdate_logging", lambda: None)
+
+    await asyncio.wait_for(main.chat("u", agent="plain"), timeout=60)
+    out = capsys.readouterr().out
+    assert out.count("error:") == 1 and "404" in out
+    assert out.count("Agent:") == 2 and out.index("error:") < out.rindex("Agent:") < out.index("Goodbye.")
+    assert len(server.chats) == 3 and b"first" in server.chats[-1].content and b"next" in server.chats[-1].content
+    reset.assert_called_once()
+
+
+def test_repl_logs_turn_traceback_off_console(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    result = subprocess.run([sys.executable, "-c", """
+from ziro_cli.main import _route_autoupdate_logging
+from ziro_cli.turn_errors import turn_error_text
+_route_autoupdate_logging()
+try:
+    raise ValueError("internal\\nproblem")
+except ValueError as exc:
+    assert turn_error_text(exc) == "internal problem"
+"""], capture_output=True, text=True, check=True, timeout=60)
+    assert not result.stdout and "internal" not in result.stderr
+    log = next(tmp_path.rglob("repl.log")).read_text(encoding="utf-8")
+    assert "Traceback" in log and "ValueError: internal" in log
