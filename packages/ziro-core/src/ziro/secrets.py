@@ -137,7 +137,10 @@ def _read(store: SecretStore, name: str) -> str:
 
 def get_secret(name: str, store: SecretStore | None = None) -> str:
     """The value of env name ``name`` from ``store``, else from the process default. Empty when
-    unset. A passed store is the only place looked: the process env does not override it."""
+    unset, or when ``name`` is empty (a keyless provider): no store is asked. A passed store is the
+    only place looked: the process env does not override it."""
+    if not name:
+        return ""
     return _read(store if store is not None else _default, name)
 
 

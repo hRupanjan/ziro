@@ -668,3 +668,33 @@ def test_models_cache_not_a_mapping(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_models_cache_valid_is_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _project(tmp_path, monkeypatch, {"models.yaml": "cache: {enabled: true, ttl: 1h, routing_hints: false}\n"})
     assert not _mine(root)
+
+
+def test_doctor_reports_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    monkeypatch.delenv("ZIRO_PROJECT", raising=False)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    f = tmp_path / "custom_providers.json"
+
+    def got() -> dict[str, tuple[str, int | None, str, str]]:
+        return {i.path: (i.severity, i.line, i.message, i.effect) for i in run_doctor().issues if i.file == str(f)}
+
+    assert got() == {}
+    f.write_text('{\n"a": {oops', encoding="utf-8")
+    ((path, (severity, line, message, effect)),) = got().items()
+    assert (path, severity, line, effect) == ("", "error", 2, "No custom provider loads.")
+    assert message.startswith("not valid JSON")
+    f.write_text("[]", encoding="utf-8")
+    assert got()[""] == ("error", None, "expected a JSON object", E.PROVIDERS_UNREAD)
+
+    zen = {"catalog": "opencode-zen", "style": "anthropic", "base_url": "https://opencode.ai/inference/anthropic"}
+    clean = {"opencode-zen": zen, "ollama": {"catalog": "ollama", "base_url": "http://192.168.1.5:11434/v1"},
+             "deepseek": {"base_url": "https://mine.example/v1"}}
+    f.write_text(json.dumps(clean), encoding="utf-8")
+    assert got() == {}
+    f.write_text(json.dumps({"a": "text", "opencode-zen": {**zen, "base_url": "https://old.example"}}), encoding="utf-8")
+    assert got() == {
+        "a": ("warning", None, "expected an object", E.PROVIDER_SKIPPED),
+        "opencode-zen": ("warning", None, "the address differs from ziro's list", E.PROVIDER_ADDRESS),
+    }

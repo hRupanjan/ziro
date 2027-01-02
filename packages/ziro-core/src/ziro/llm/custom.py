@@ -16,6 +16,7 @@ hand-edited into this file. A label colliding with a built-in name is skipped
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -26,11 +27,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ziro.core.paths import resolve_user_data_dir, resolve_user_root
+from ziro.llm.catalog import CATALOG, CatalogEntry, catalog_entry
 from ziro.llm.models import Connection, ProviderSpec
 from ziro.secrets import SecretStore, get_secret
 from ziro.state.env_store import persist_env, provider_env
+from ziro.state.fileio import atomic_write_text, file_lock, load_json, read_text_retry
 
 _CACHE_TTL_S = 24 * 3600
+# Sent for a keyless provider: the client library refuses an empty key, and with none at
+# all it reads OPENAI_API_KEY and would send that to the address.
+NO_KEY = "no-key"
 
 if TYPE_CHECKING:
     # Annotation-only — keeps the adapter SDK import off this module's load
@@ -47,14 +53,35 @@ def custom_providers_file() -> Path:
 _BUILTIN_LABELS = {"openrouter", "anthropic", "openai"}
 
 
+class ProvidersFileError(ValueError):
+    """The providers file exists but cannot be read as entries, so nothing was written."""
+
+
 def load_custom_providers() -> dict[str, dict]:
     """Read + parse the custom-providers file. Missing file, unreadable file,
-    or non-dict JSON all degrade to ``{}`` — never raise."""
-    try:
-        data = json.loads(custom_providers_file().read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
+    or non-dict JSON all degrade to ``{}``, and an entry that is not an object is
+    dropped — never raise."""
+    return {label: cfg for label, cfg in load_json(custom_providers_file()).items() if isinstance(cfg, dict)}
+
+
+def update_custom_providers(change: Callable[[dict[str, dict]], None]) -> None:
+    """Read, ``change`` and write the file under its lock. Raises ``ProvidersFileError``
+    and leaves the file alone when it is not a JSON object: writing over it would
+    lose every entry in it."""
+    path = custom_providers_file()
+    with file_lock(path):
+        try:
+            data = json.loads(read_text_retry(path))
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError) as exc:
+            raise ProvidersFileError(f"{path} cannot be read as JSON. Fix or move the file, then try again.") from exc
+        if not isinstance(data, dict):
+            raise ProvidersFileError(f"{path} does not hold a JSON object. Fix or move the file, then try again.")
+        before = json.dumps(data)
+        change(data)
+        if json.dumps(data) != before:
+            atomic_write_text(path, json.dumps(data, indent=2), secret=True)  # extra headers can hold a credential
 
 
 def save_custom_provider(
@@ -64,14 +91,75 @@ def save_custom_provider(
     base_url: str,
     headers: dict[str, str],
     models: list[str],
+    catalog: str = "",
+    context_length: int | None = None,
 ) -> None:
-    """Write/merge one label's entry into the custom-providers file (used by
-    the wizard, Task 5)."""
-    data = load_custom_providers()
-    data[label] = {"style": style, "base_url": base_url, "headers": headers, "models": models}
-    path = custom_providers_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    """Write one label's whole entry into the custom-providers file. ``catalog``
+    links it to its catalog row (see ``linked_entry``)."""
+    entry: dict[str, object] = {"catalog": catalog} if catalog else {}
+    entry |= {"style": style, "base_url": base_url, "headers": headers, "models": models}
+    if context_length is not None:
+        entry["context_length"] = context_length
+    update_custom_providers(lambda data: data.update({label: entry}))
+
+
+def remove_custom_provider(label: str) -> bool:
+    """Drop one label's entry. True when there was one."""
+    removed: list[dict] = []
+
+    def change(data: dict[str, dict]) -> None:
+        if label in data:
+            removed.append(data.pop(label))
+
+    update_custom_providers(change)
+    return bool(removed)
+
+
+def linked_entry(label: str) -> CatalogEntry | None:
+    """The catalog row ``label``'s entry in this home's file is linked to. None for
+    the user's own entry: no ``catalog`` field, or one that is not the label itself."""
+    row = catalog_entry(label)
+    if row is None or row.builtin:
+        return None
+    return row if load_custom_providers().get(label, {}).get("catalog") == label else None
+
+
+def provider_ready(label: str, store: SecretStore | None = None) -> bool:
+    """Whether ``label`` can be used now: a native provider with a key, or an entry in
+    this home's file with the key it needs. A key alone never connects a provider."""
+    if label not in _BUILTIN_LABELS and label not in load_custom_providers():
+        return False
+    row = linked_entry(label)
+    return (row is not None and row.sign_in == "none") or bool(get_secret(provider_env(label)["key"], store))
+
+
+def entry_model(label: str) -> str:
+    """The model ``label``'s entry runs by default: its ``<STEM>_MODEL``, else the first
+    of its ``models``. Empty when none is known."""
+    if model := os.environ.get(provider_env(label)["model"]):
+        return model
+    models = load_custom_providers().get(label, {}).get("models")
+    return next((m for m in models if isinstance(m, str) and m), "") if isinstance(models, list) else ""
+
+
+def _host(base_url: object) -> str:
+    try:
+        return urlparse(str(base_url or "")).hostname or ""
+    except ValueError:
+        return ""
+
+
+def key_name_conflict(label: str, key_env: str, base_url: str) -> str | None:
+    """Another provider that reads ``key_env`` on a different host, where ``label``
+    would then send that provider's key. The native three count too."""
+    if not key_env:
+        return None
+    others = {row.id: (row.key_env, row.base_url) for row in CATALOG if row.builtin}
+    for other, cfg in load_custom_providers().items():
+        others.setdefault(other, (provider_env(other)["key"], cfg.get("base_url", "")))
+    host = _host(base_url)
+    return next((other for other, (name, url) in others.items()
+                 if other != label and name == key_env and (not host or _host(url) != host)), None)
 
 
 def commit_custom_provider(
@@ -110,17 +198,25 @@ def commit_custom_provider(
     if not models:
         raise ValueError("at least one model required")
 
-    save_custom_provider(label, style=style, base_url=base_url.strip(),
-                          headers=headers, models=models)
+    base_url = base_url.strip()
+    existing = load_custom_providers().get(label)
+    if existing is None and catalog_entry(label) is not None:
+        raise ValueError(f"'{label}' is in the provider list. Pick it there, or use another name.")
+    if existing is None or _host(existing.get("base_url")) != _host(base_url):
+        key_env = provider_env(label)["key"]
+        if other := key_name_conflict(label, key_env, base_url):
+            raise ValueError(f"'{other}' already uses {key_env} on another address. Use another name.")
+
+    save_custom_provider(label, style=style, base_url=base_url, headers=headers, models=models)
     env = provider_env(label)
     persist_env({env["key"]: api_key, env["model"]: models[0]})
 
-    # Function-local: registry.py imports THIS module at module load time
-    # (the register_custom_providers call at its bottom) — importing registry
-    # back at module scope here would be a circular import.
-    from ziro.llm.registry import _PROVIDERS
+    sync_custom_provider(label)
 
-    register_custom_providers(_PROVIDERS)
+
+def _model_cache_path(label: str) -> Path:
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", label)
+    return resolve_user_data_dir() / f"custom_{stem}_model_catalog.json"
 
 
 class CustomCapabilities:
@@ -154,8 +250,7 @@ class CustomCapabilities:
         self._base_url = (base_url or "").rstrip("/")
         self._headers = dict(headers or {})
         self._fallback = list(models)
-        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", label)
-        self._cache_path = resolve_user_data_dir() / f"custom_{stem}_model_catalog.json"
+        self._cache_path = _model_cache_path(label)
         self._cached: list[str] | None = None
 
     def list_models(self) -> list[str]:
@@ -164,7 +259,7 @@ class CustomCapabilities:
         return list(self._cached) if self._cached else list(self._fallback)
 
     def _resolve(self) -> list[str]:
-        key = get_secret(self._key_env)
+        key = get_secret(self._key_env) if self._key_env else NO_KEY
         if not key or not self._base_url:
             return []  # no credentials/endpoint → caller uses the typed fallback
         disk = self._read_disk()
@@ -244,7 +339,7 @@ class CustomConnection:
     """Resolves ``<LABEL>_API_KEY`` from env at call time, mirroring every
     other provider's connection resolver. Header values may hold ``{thread_id}``
     (filled per request by the adapter); a user-set header always wins over a
-    gateway default."""
+    gateway default. A provider with no key name gets ``NO_KEY``; no store is asked."""
 
     def __init__(self, label: str, base_url: str, headers: dict[str, str]) -> None:
         self._key_env = provider_env(label)["key"]
@@ -253,7 +348,7 @@ class CustomConnection:
 
     def resolve(self, secret_store: "SecretStore | None" = None) -> Connection:
         return Connection(
-            api_key=get_secret(self._key_env, secret_store),
+            api_key=get_secret(self._key_env, secret_store) if self._key_env else NO_KEY,
             base_url=self._base_url,
             headers=dict(self._headers),
         )
@@ -275,6 +370,24 @@ def _loader_for(style: str) -> Callable[[], "type[LLMAdapter]"]:
     return _load
 
 
+def _spec_for(label: str, cfg: dict) -> ProviderSpec:
+    style = cfg.get("style", "openai")
+    return ProviderSpec(
+        name=label,
+        adapter_loader=_loader_for(style),
+        capabilities=CustomCapabilities(
+            label=label,
+            style=style,
+            base_url=cfg.get("base_url", ""),
+            headers=cfg.get("headers", {}),
+            models=cfg.get("models", []),
+            input_modalities=cfg.get("input_modalities") or None,
+        ),
+        connection=CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})),
+        stub=False,
+    )
+
+
 def register_custom_providers(providers: dict[str, ProviderSpec]) -> None:
     """Mutate ``providers`` in place, adding one ``ProviderSpec`` per label
     loaded from the custom-providers file. A label already present (a
@@ -284,20 +397,26 @@ def register_custom_providers(providers: dict[str, ProviderSpec]) -> None:
         if label in providers:
             continue
         try:
-            style = cfg.get("style", "openai")
-            providers[label] = ProviderSpec(
-                name=label,
-                adapter_loader=_loader_for(style),
-                capabilities=CustomCapabilities(
-                    label=label,
-                    style=style,
-                    base_url=cfg.get("base_url", ""),
-                    headers=cfg.get("headers", {}),
-                    models=cfg.get("models", []),
-                    input_modalities=cfg.get("input_modalities") or None,
-                ),
-                connection=CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})),
-                stub=False,
-            )
+            providers[label] = _spec_for(label, cfg)
         except Exception:
             continue
+
+
+def sync_custom_provider(label: str) -> None:
+    """Bring this process in line with a change to ``label``'s entry or key: the live
+    entry is replaced, or removed when the file has none, its cached model list is
+    dropped, and compiled subagents are built again. A native provider only has the
+    last one."""
+    # Function-local: registry.py imports THIS module at module load time
+    # (the register_custom_providers call at its bottom) — importing registry
+    # back at module scope here would be a circular import.
+    from ziro.llm.registry import _PROVIDERS, note_credentials_changed
+
+    if label not in _BUILTIN_LABELS:
+        with contextlib.suppress(OSError):  # Windows refuses while a reader has it open
+            _model_cache_path(label).unlink()
+        try:
+            _PROVIDERS[label] = _spec_for(label, load_custom_providers()[label])
+        except Exception:  # noqa: BLE001 - no entry, or a malformed one, which startup skips too
+            _PROVIDERS.pop(label, None)
+    note_credentials_changed()

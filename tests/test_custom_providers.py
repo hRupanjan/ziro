@@ -5,7 +5,11 @@ entries reusing the native OpenAI/Anthropic adapters."""
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 import ziro.llm.custom as custom
 
@@ -255,3 +259,109 @@ def test_custom_provider_stays_in_its_own_home(tmp_path):
 
     assert _probe_fresh_process(user, home_b) == {"listed": False, "base_url": None}
     assert _probe_fresh_process(user, None) == {"listed": True, "base_url": "https://a.example/v1"}
+
+
+_DEEPSEEK = {
+    "catalog": "deepseek",
+    "style": "anthropic",
+    "base_url": "https://api.deepseek.com/anthropic",
+    "headers": {},
+    "models": ["deepseek-flash", "deepseek-v4-pro"],
+}
+
+
+@pytest.mark.parametrize("raw", [b"{oops", b'["a", "list"]', b"", b"\xff\xfe"])
+def test_broken_file_is_refused_and_left_alone(tmp_path, monkeypatch, raw):
+    f = tmp_path / "custom_providers.json"
+    f.write_bytes(raw)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    for write in (
+        lambda: custom.save_custom_provider("a", style="openai", base_url="x", headers={}, models=["m"]),
+        lambda: custom.remove_custom_provider("a"),
+    ):
+        with pytest.raises(custom.ProvidersFileError) as exc:
+            write()
+        assert str(f) in str(exc.value)
+    assert f.read_bytes() == raw
+    assert custom.load_custom_providers() == {}
+
+
+def test_remove_keeps_every_other_entry(tmp_path, monkeypatch):
+    data = {"a": {"models": ["m"]}, "b": {"x-unknown": 1}, "c": "not an object"}
+    f = _write(tmp_path, data)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    assert custom.remove_custom_provider("a") is True
+    assert json.loads(f.read_text("utf-8")) == {"b": {"x-unknown": 1}, "c": "not an object"}
+    assert custom.remove_custom_provider("a") is False
+    assert list(custom.load_custom_providers()) == ["b"]
+
+
+_WRITER = """
+import sys
+from ziro.llm.custom import save_custom_provider
+me = sys.argv[1]
+for i in range(20):
+    save_custom_provider(f"{me}-{i}", style="openai", base_url="https://x", headers={}, models=["m"])
+"""
+
+
+def test_two_writers_keep_both_entries(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    procs = [subprocess.Popen([sys.executable, "-c", _WRITER, me]) for me in ("one", "two")]
+    assert [p.wait(timeout=60) for p in procs] == [0, 0]
+    assert set(custom.load_custom_providers()) == {f"{me}-{i}" for me in ("one", "two") for i in range(20)}
+
+
+def test_saved_entry_matches_the_spec(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    custom.save_custom_provider("deepseek", catalog="deepseek", style="anthropic",
+                                base_url=_DEEPSEEK["base_url"], headers={}, models=_DEEPSEEK["models"])
+    custom.save_custom_provider("ollama", catalog="ollama", style="openai", base_url="http://127.0.0.1:11434/v1",
+                                headers={}, models=["qwen3"], context_length=64000)
+    data = json.loads((tmp_path / "custom_providers.json").read_text("utf-8"))
+    assert data == {"deepseek": _DEEPSEEK, "ollama": {
+        "catalog": "ollama", "style": "openai", "base_url": "http://127.0.0.1:11434/v1", "headers": {},
+        "models": ["qwen3"], "context_length": 64000}}
+    row = custom.linked_entry("deepseek")
+    assert row is not None and row.id == "deepseek"
+
+
+def test_old_files_load_the_same(tmp_path, monkeypatch):
+    """Entries without ``catalog`` stay the user's own, a catalog id as the label included."""
+    data = {
+        "acme": {"style": "openai", "base_url": "https://api.acme/v1", "headers": {"X-Org": "foo"}, "models": ["lg"]},
+        "deepseek": {"style": "openai", "base_url": "https://api.deepseek.com/v1", "headers": {}, "models": ["v3"]},
+        "ollama": {"style": "openai", "base_url": "http://localhost:11434/v1", "headers": {}, "models": ["q"],
+                   "input_modalities": ["text", "image"]},
+        "OpenCode": {"style": "openai", "base_url": "https://opencode.ai/zen/v1", "headers": {}, "models": ["k"]},
+    }
+    _write(tmp_path, data)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    assert custom.load_custom_providers() == data
+    providers: dict = {}
+    custom.register_custom_providers(providers)
+    for label, cfg in data.items():
+        assert custom.linked_entry(label) is None
+        key = f"{label.upper()}_API_KEY"
+        monkeypatch.setenv(key, f"sk-{label}")
+        conn = providers[label].connection.resolve()
+        assert (conn.api_key, conn.base_url) == (f"sk-{label}", cfg["base_url"])
+        monkeypatch.delenv(key)
+        assert providers[label].connection.resolve().api_key == ""
+
+
+def test_link_needs_the_same_label(tmp_path, monkeypatch):
+    _write(tmp_path, {
+        "x": {**_DEEPSEEK}, "deepseek": {**_DEEPSEEK, "catalog": "nope"},
+        "opencode-go": {"catalog": "opencode-zen"}, "openai": {"catalog": "openai"}, "ollama": {"catalog": ["ollama"]},
+    })
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    for label in ("x", "deepseek", "opencode-go", "openai", "ollama", "missing"):
+        assert custom.linked_entry(label) is None, label
+
+
+def test_file_is_on_the_fixed_deny_list(tmp_path):
+    from ziro.core.resources import effective_fs_deny_paths
+    from ziro.fs.models import FsConfig
+
+    assert "custom_providers.json" in effective_fs_deny_paths(FsConfig(deny_paths=[]))
