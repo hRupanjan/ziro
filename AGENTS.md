@@ -526,7 +526,7 @@ instant shell. `ziro setup` re-opens the wizard.
   renderers drive. Backing state lives in `ziro/state/`; screens in `ziro_cli/tui/screens/` (`wizard.py`,
   `pickers.py` — reused by the launch flow AND in-chat `/user`/`/thread`/`/agent`).
 - **State files**: `~/.ziro/.env`, `~/.ziro/secrets.enc` + `ziro-home.json` (F57), `~/.ziro/users.json`,
-  `<DATA_DIR>/threads.json` (thread meta; checkpoints own content).
+  `~/.ziro/usage.db` (F62, per-home model call counts), `<DATA_DIR>/threads.json` (thread meta; checkpoints own content).
 - **Secret store (F57)** Core `ziro/secrets.py` knows only HOW to ask for a key, never where it lives: the
   `SecretStore` protocol (`get`, `names`; `WritableSecretStore` adds `set`/`delete`), `EnvSecretStore` (the
   default), `ChainSecretStore`, `set_default_secret_store`, and `get_secret(name, store=None)`. A passed store
@@ -1343,6 +1343,7 @@ list plus the files whose location surprises people.
 | `ziro/state/` | `env_store` (env layers), `threads_index`, `projects_index`, `users` |
 | `ziro/secrets.py` | F57 `SecretStore` protocol; `get_secret(name, store)` is the one way to read an API key (the CLI's file store is `ziro_cli/secrets_store.py`) |
 | `ziro/usage.py` | F62 `UsageEvent`, `UsageListener` and the process default. `ziro/llm/usage_handler.py` reports finished model calls. |
+| `ziro_cli/usage_store.py` | F62 CLI listener writes one row per completed call to `resolve_user_data_dir() / "usage.db"`. Installed by `main` and `chat_once` only. |
 | `ziro_cli/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init`, `secrets` |
 | `ziro/io/{references,media_filter}.py`, `ziro/graph/refs_node.py`, `ziro_cli/tui/path_index.py` | `@` references, send-time media filter, ref pre-read node, picker file index |
 | `ziro_cli/tui/` | Textual front-end (`app`/`store`/`messages`/`widgets`/`theme`/`demo`, `screens/`) |
